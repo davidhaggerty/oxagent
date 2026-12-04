@@ -1,0 +1,33 @@
+[package]
+name = "mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "MCP (Model Context Protocol) client — connects operator-configured MCP servers and exposes their tools as OxAgent Tools"
+
+[dependencies]
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+dashmap = "6"
+reqwest = { workspace = true, default-features = false, features = ["json", "rustls-tls", "stream"] }
+futures = { workspace = true }
+bytes = { workspace = true }
+# Local dependencies
+shared = { path = "../shared" }
+tools = { path = "../tools" }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+axum = { workspace = true }
+# Test-only: builds a `ToolContext` with a real approval policy for the
+# mutation-gate tests. Excluded from the arch gate (dev-deps only).
+config = { path = "../config" }

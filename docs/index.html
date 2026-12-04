@@ -1,0 +1,1034 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OxAgent — Local-first coding-agent platform</title>
+  <meta name="description" content="Work with coding agents in OxAgent Desktop or the CLI, and compare local and hosted models with OxMark.">
+  <style>
+    :root {
+      --paper: #fff3e6;
+      --card: #fffbf5;
+      --ink: #1e1c18;
+      --muted: #6b5f51;
+      --line: #cbb69e;
+      --blue: #2f6fed;
+      --teal: #16887a;
+      --coral: #d95d46;
+      --orange: #cd6916;
+      --link: #b8432e;
+      --orange-light: #f5cba7;
+      --gold: #b87a1a;
+      --gold-light: #f0dbb0;
+      --green: #3d8b4a;
+      --bark: #5c3d2e;
+      --bark-light: #8b6b4f;
+      --shadow: rgba(52, 40, 30, 0.14);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background:
+        /* fine wood-grain lines */
+        repeating-linear-gradient(
+          90deg,
+          transparent,
+          transparent 58px,
+          rgba(92, 61, 46, 0.035) 58px,
+          rgba(92, 61, 46, 0.035) 60px
+        ),
+        repeating-linear-gradient(
+          0deg,
+          transparent,
+          transparent 38px,
+          rgba(92, 61, 46, 0.025) 38px,
+          rgba(92, 61, 46, 0.025) 40px
+        ),
+        /* subtle warm ply */
+        repeating-linear-gradient(
+          90deg,
+          transparent,
+          transparent 120px,
+          rgba(88, 55, 35, 0.03) 120px,
+          rgba(88, 55, 35, 0.03) 122px
+        ),
+        repeating-linear-gradient(
+          0deg,
+          transparent,
+          transparent 80px,
+          rgba(88, 55, 35, 0.02) 80px,
+          rgba(88, 55, 35, 0.02) 82px
+        ),
+        /* base warmth */
+        linear-gradient(165deg, #f2e3d0, #fff7ed 45%, #f0ebe3);
+      min-height: 100vh;
+    }
+
+    /* ── Hero ──────────────────────────────────────────────── */
+    .hero {
+      text-align: center;
+      padding: 56px 20px 40px;
+      position: relative;
+    }
+
+    /* ox-horn decorative swoops */
+    .hero::before,
+    .hero::after {
+      content: '';
+      position: absolute;
+      top: 40px;
+      width: clamp(60px, 14vw, 160px);
+      height: clamp(60px, 14vw, 160px);
+      border: 3px solid rgba(205, 105, 22, 0.25);
+      border-radius: 50%;
+      pointer-events: none;
+    }
+    .hero::before {
+      left: 8%;
+      border-right-color: transparent;
+      border-bottom-color: transparent;
+      transform: rotate(-45deg);
+    }
+    .hero::after {
+      right: 8%;
+      border-left-color: transparent;
+      border-bottom-color: transparent;
+      transform: rotate(45deg);
+    }
+
+    .hero-inner {
+      position: relative;
+      z-index: 1;
+    }
+
+    .hero .logo-wrap {
+      position: relative;
+      display: inline-block;
+    }
+
+    /* warm glow behind the logo */
+    .hero .logo-wrap::after {
+      content: '';
+      position: absolute;
+      inset: -12px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(205, 105, 22, 0.12) 0%, transparent 70%);
+      pointer-events: none;
+    }
+
+    .hero img {
+      width: 140px;
+      height: auto;
+      margin-bottom: 8px;
+      position: relative;
+      z-index: 1;
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(42px, 7vw, 76px);
+      line-height: 1.05;
+      letter-spacing: -0.02em;
+      background: linear-gradient(135deg, var(--bark) 20%, var(--orange) 55%, var(--gold) 85%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero .tagline {
+      margin: 10px auto 0;
+      max-width: 620px;
+      color: var(--muted);
+      font-size: 20px;
+      line-height: 1.45;
+    }
+
+    .hero .badges {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 18px;
+      flex-wrap: wrap;
+    }
+
+    .hero .badges img {
+      height: 20px;
+      width: auto;
+    }
+
+    /* ── Layout ────────────────────────────────────────────── */
+    .page {
+      width: min(960px, calc(100vw - 32px));
+      margin: 0 auto 48px;
+    }
+
+    .card {
+      padding: 28px 30px;
+      background: var(--card);
+      border: 2px solid var(--line);
+      border-radius: 18px;
+      box-shadow:
+        0 8px 22px rgba(52, 40, 30, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.6);
+      position: relative;
+    }
+
+    /* subtle wood-grain accent line at bottom of each card */
+    .card::after {
+      content: '';
+      position: absolute;
+      bottom: -2px;
+      left: 20px;
+      right: 20px;
+      height: 3px;
+      border-radius: 0 0 3px 3px;
+      background: linear-gradient(
+        90deg,
+        transparent,
+        var(--orange-light) 20%,
+        var(--gold-light) 50%,
+        var(--orange-light) 80%,
+        transparent
+      );
+      opacity: 0.4;
+    }
+
+    section + section { margin-top: 24px; }
+
+    h2 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      color: var(--bark);
+    }
+
+    h3 {
+      margin: 0 0 4px;
+      font-size: 18px;
+    }
+
+    p, li { line-height: 1.55; }
+    .muted { color: var(--muted); }
+
+    code {
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: var(--ink);
+      background: rgba(205, 105, 22, 0.08);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.92em;
+    }
+
+    a {
+      color: var(--link);
+      text-decoration-color: var(--orange-light);
+      transition: color 0.15s, text-decoration-color 0.15s;
+    }
+    a:hover {
+      color: var(--bark);
+      text-decoration-color: var(--bark);
+    }
+
+    /* Keyboard focus must not depend on UA defaults: declare it. */
+    a:focus-visible,
+    .dl-btn:focus-visible {
+      outline: 2px solid var(--link);
+      outline-offset: 2px;
+    }
+
+    /* ── Quick Start ───────────────────────────────────────── */
+    .quickstart .grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 18px;
+      margin-top: 16px;
+    }
+
+    .quickstart .box {
+      padding: 18px 20px;
+      border: 2px solid var(--line);
+      border-radius: 14px;
+      background:
+        linear-gradient(135deg, var(--paper), var(--card));
+      position: relative;
+    }
+
+    .quickstart .box h3 {
+      margin-bottom: 8px;
+      font-size: 16px;
+      color: var(--bark);
+    }
+
+    /* tiny ox hoof-print marker on code boxes */
+    .quickstart .box h3::before {
+      content: '🐂 ';
+      font-size: 14px;
+    }
+
+    .quickstart pre {
+      margin: 0;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #2a241e, #1e1c18);
+      color: #ece6d8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      line-height: 1.5;
+      overflow-x: auto;
+    }
+
+    /* ── Features ──────────────────────────────────────────── */
+    .features {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    .features .feat-card {
+      padding: 22px 20px;
+      border: 2px solid var(--line);
+      border-radius: 16px;
+      background:
+        linear-gradient(
+          145deg,
+          var(--card) 0%,
+          rgba(245, 203, 167, 0.10) 100%
+        );
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    .features .feat-card:hover {
+      border-color: var(--orange-light);
+      box-shadow:
+        0 4px 16px rgba(205, 105, 22, 0.10),
+        inset 0 0 0 1px rgba(205, 105, 22, 0.06);
+    }
+
+    .features .feat-card h3 {
+      margin-bottom: 6px;
+      font-size: 17px;
+      color: var(--bark);
+    }
+
+    .features .feat-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .features .icon {
+      display: inline-block;
+      margin-bottom: 8px;
+      font-size: 26px;
+    }
+
+    /* ── Releases ──────────────────────────────────────────── */
+    .release {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 16px;
+      align-items: start;
+      padding: 20px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .release:last-child { border-bottom: 0; }
+
+    .release h3 {
+      margin: 0;
+      font-size: 18px;
+      color: var(--bark);
+      overflow-wrap: anywhere;
+    }
+
+    .release .meta {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+      overflow-wrap: anywhere;
+    }
+
+    .release .body {
+      margin: 8px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.5;
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+    }
+
+    .release .tag {
+      overflow-wrap: anywhere;
+    }
+
+    .release .assets {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      align-items: flex-end;
+      min-width: 200px;
+    }
+
+    .dl-btn {
+      display: inline-block;
+      padding: 8px 16px;
+      border: 0;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--link), #9a6115);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      box-shadow: 0 2px 6px rgba(205, 105, 22, 0.25);
+      transition: opacity 0.15s, box-shadow 0.15s;
+    }
+    .dl-btn:hover {
+      opacity: 0.92;
+      box-shadow: 0 3px 10px rgba(205, 105, 22, 0.35);
+      color: #fff;
+    }
+
+    .release .tag {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 6px;
+      background: rgba(205, 105, 22, 0.10);
+      color: var(--link);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .release-empty {
+      padding: 32px 0;
+      text-align: center;
+      color: var(--muted);
+    }
+
+    .loading {
+      display: grid;
+      place-items: center;
+      padding: 36px;
+      color: var(--muted);
+    }
+
+    /* warm-toned spinner */
+    .spinner {
+      width: 32px;
+      height: 32px;
+      border: 3px solid var(--line);
+      border-top-color: var(--orange);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Honor the visitor's motion preference: the spinner's rotation is the
+       only cue it emits, so pair it with text the list can fall back to. */
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation: none; }
+      a { transition: none; }
+    }
+
+    /* ── Decorative Divider ────────────────────────────────── */
+    .ox-divider {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      margin: 28px 0 0;
+      color: var(--line);
+      font-size: 13px;
+    }
+    .ox-divider::before,
+    .ox-divider::after {
+      content: '';
+      flex: 1;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--line) 30%, var(--line) 70%, transparent);
+    }
+
+    /* ── How It Works ──────────────────────────────────────── */
+    .howitworks .lead {
+      color: var(--muted);
+      font-size: 15px;
+      max-width: 62ch;
+    }
+    .howitworks .steps {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-top: 18px;
+    }
+    .howitworks .step {
+      padding: 18px 20px;
+      border: 2px solid var(--line);
+      border-radius: 14px;
+      background: linear-gradient(135deg, var(--paper), var(--card));
+    }
+    .howitworks .step .num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--link), #9a6115);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .howitworks .step h3 { margin: 0 0 4px; font-size: 16px; color: var(--bark); }
+    .howitworks .step p { margin: 0; color: var(--muted); font-size: 14px; }
+    .diagram-wrap {
+      margin-top: 22px;
+      padding: 24px 20px 16px;
+      border: 2px solid var(--line);
+      border-radius: 16px;
+      background: linear-gradient(160deg, var(--card), var(--paper));
+      text-align: center;
+      overflow-x: auto;
+    }
+    .diagram-wrap .mermaid {
+      display: flex;
+      justify-content: center;
+    }
+    .diagram-caption {
+      margin: 12px auto 0;
+      max-width: 60ch;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    /* Offline degrade: when the CDN module never rendered the diagram,
+       tell the truth and quiet the raw source instead of leaving a
+       broken-looking block. */
+    .mermaid-note {
+      display: none;
+      margin: 10px auto 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .diagram-wrap.mermaid-failed .mermaid-note { display: block; }
+    .diagram-wrap.mermaid-failed .mermaid {
+      font-size: 11px;
+      text-align: left;
+      opacity: 0.8;
+    }
+
+    /* ── What You Get ──────────────────────────────────────── */
+    .whatyouget .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-top: 16px;
+    }
+    .whatyouget .get-card {
+      padding: 20px;
+      border: 2px solid var(--line);
+      border-radius: 14px;
+      background: linear-gradient(145deg, var(--card) 0%, rgba(245, 203, 167, 0.10) 100%);
+    }
+    .whatyouget .get-card h3 { margin: 0 0 6px; font-size: 17px; color: var(--bark); }
+    .whatyouget .get-card p { margin: 0; color: var(--muted); font-size: 14px; }
+    .whatyouget .get-card ul { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
+    .whatyouget .get-card li { margin-bottom: 3px; }
+
+    /* ── Footer ────────────────────────────────────────────── */
+    footer {
+      text-align: center;
+      padding: 24px 20px 36px;
+      color: var(--muted);
+      font-size: 13px;
+      position: relative;
+    }
+
+    /* subtle wood footer top edge */
+    footer::before {
+      content: '';
+      display: block;
+      width: min(200px, 60vw);
+      height: 3px;
+      margin: 0 auto 20px;
+      border-radius: 2px;
+      background: linear-gradient(
+        90deg,
+        transparent,
+        var(--orange-light) 20%,
+        var(--gold-light) 50%,
+        var(--orange-light) 80%,
+        transparent
+      );
+    }
+
+    footer a { color: var(--link); }
+    footer a:hover { color: var(--bark); }
+
+    /* ── Responsive ────────────────────────────────────────── */
+    @media (max-width: 720px) {
+      .quickstart .grid { grid-template-columns: minmax(0, 1fr); }
+      .features { grid-template-columns: 1fr; }
+      .howitworks .steps { grid-template-columns: 1fr; }
+      .whatyouget .grid { grid-template-columns: 1fr; }
+      .release {
+        grid-template-columns: 1fr;
+      }
+      .release .assets {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ══════════════════════════════════════════════════════════
+       HERO
+       ══════════════════════════════════════════════════════════ -->
+  <header class="hero">
+    <div class="hero-inner">
+      <div class="logo-wrap">
+        <img src="../assets/logo.png" alt="OxAgent ox mascot" width="140" height="140">
+      </div>
+      <h1>OxAgent</h1>
+      <p class="tagline">
+        A local-first coding-agent platform. Work in OxAgent Desktop or the CLI,
+        and compare models with OxMark.
+      </p>
+      <div class="badges">
+        <img src="https://img.shields.io/badge/Rust-1.96%2B-dea584.svg" alt="Rust 1.96+">
+        <span>Source preview</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ══════════════════════════════════════════════════════════
+       QUICK START
+       ══════════════════════════════════════════════════════════ -->
+  <main class="page">
+    <section class="quickstart card">
+      <h2>Quick Start</h2>
+      <p class="muted">Connect a supported local or hosted model provider in Settings. Building from source needs Rust 1.96+; the desktop app additionally needs Node.js 22.12+ (24 LTS recommended) for its frontend build.</p>
+      <div class="grid">
+        <div class="box">
+          <h3>Desktop App</h3>
+          <p class="muted">Source preview. macOS on Apple Silicon is the primary target; Linux and Windows builds are experimental.</p>
+          <p><a href="https://github.com/davidhaggerty/oxagent#get-started">Build OxAgent Desktop from source</a></p>
+          <p class="muted">See <a href="https://v2.tauri.app/start/prerequisites/">Tauri’s platform prerequisites</a>.</p>
+        </div>
+        <div class="box">
+          <h3>CLI</h3>
+<pre>git clone https://github.com/davidhaggerty/oxagent.git
+cd oxagent
+cargo build --locked --release -p oxagent
+./target/release/oxagent onboard</pre>
+          <p><a href="https://github.com/davidhaggerty/oxagent/blob/main/docs/cli.md">CLI guide</a> · Start a local model server first if you are using one.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════════
+         HOW IT WORKS
+         ══════════════════════════════════════════════════════════ -->
+    <section class="howitworks card">
+      <h2>How It Works</h2>
+      <p class="lead">
+        Run the same benchmark tasks against different models. Review task results and recorded tool activity side by side. Some suites are scored automatically; others use human review.
+      </p>
+      <div class="steps">
+        <div class="step">
+          <span class="num">1</span>
+          <h3>Pick your models</h3>
+          <p>Add providers in Settings and choose which models to compare — local and cloud, side by side.</p>
+        </div>
+        <div class="step">
+          <span class="num">2</span>
+          <h3>Run the tasks</h3>
+          <p>Each model works through the same task-scoped harness. By default, every task/model cell runs one sample; raise the sample count for repeated trials with majority-vote summaries.</p>
+        </div>
+        <div class="step">
+          <span class="num">3</span>
+          <h3>Get the scorecard</h3>
+          <p>Compare pass rates, see exactly where each model succeeded or failed, and replay what it did step by step.</p>
+        </div>
+      </div>
+      <div class="diagram-wrap">
+        <p class="mermaid-note">This diagram renders from a CDN. Without network, what you are reading is its source — the real definition.</p>
+        <pre class="mermaid">
+flowchart TB
+    desktop["Desktop app"]
+    cli["CLI<br/>oxagent"]
+
+    gateway["Gateway process<br/>auth, APIs, streaming, queue workers"]
+    service["Service layer<br/>transport-neutral orchestration"]
+    runner["Benchmark runner<br/>matrix, maj@5 scoring, leases"]
+    agent["Agent runtime<br/>routing, tools, receipts"]
+    providers["OpenAI-compatible<br/>model providers"]
+    sqlite[("SQLite<br/>definitions, runs, scorecards, receipts")]
+    workspace["Workspace filesystem<br/>task workspaces + skill packages"]
+
+    desktop <-->|"native loopback proxy"| gateway
+    cli <-->|"authenticated gateway calls"| gateway
+    cli <-.->|"--in-process"| service
+    gateway <-->|"handlers + workers"| service
+    gateway <-->|"chat + streaming"| agent
+    gateway <-->|"OpenAI proxy"| providers
+    service <-->|"launch + result"| runner
+    runner <-->|"task samples"| agent
+    agent <-->|"model requests"| providers
+    service <-->|"read / write"| sqlite
+    runner <-->|"progress + leases"| sqlite
+    agent <-->|"sessions + receipts"| sqlite
+    runner <-->|"isolate + diff + teardown"| workspace
+    agent <-->|"sandboxed tools + skills"| workspace
+        </pre>
+        <p class="diagram-caption">
+          Desktop and CLI are the supported clients. The authenticated gateway is their internal transport and worker boundary, not a public custom-client API. An explicit in-process CLI run uses the same service, benchmark, agent, and SQLite layers without HTTP.
+        </p>
+      </div>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════════
+         FEATURES
+         ══════════════════════════════════════════════════════════ -->
+    <section class="features">
+      <article class="feat-card">
+        <span class="icon">&#x1F9EA;</span>
+        <h3>Run Benchmark Tasks</h3>
+        <p>OxMark 14 v4 combines 11 reasoning tasks with 3 execution-graded Python tasks — the same harness and scoring rules for every model.</p>
+      </article>
+      <article class="feat-card">
+        <span class="icon">&#x1F4CA;</span>
+        <h3>Compare Model Results</h3>
+        <p>See pass rates side by side, track scores over time, and break down failures by category. The leaderboard updates as you run more benchmarks.</p>
+      </article>
+      <article class="feat-card">
+        <span class="icon">&#x1F4E6;</span>
+        <h3>Desktop and CLI</h3>
+        <p>Use the desktop app to author suites and review results, or the <code>oxagent</code> CLI for repeatable sweeps and CI. Both use the same authenticated local gateway and runtime.</p>
+      </article>
+      <article class="feat-card">
+        <span class="icon">&#x1F4BF;</span>
+        <h3>Run History</h3>
+        <p>Review which model ran, recorded tool calls, and available responses or artifacts.</p>
+      </article>
+      <article class="feat-card">
+        <span class="icon">&#x1F512;</span>
+        <h3>Benchmark Controls</h3>
+        <p>Scored tasks run in separate sessions with suite-defined tool and network policies. Sandbox support varies by platform.</p>
+      </article>
+      <article class="feat-card">
+        <span class="icon">&#x1F4C4;</span>
+        <h3>Teach With Skills</h3>
+        <p>Bundle instructions as Markdown skill packages the model loads on demand. Author and manage them from the desktop UI, CLI, or API.</p>
+      </article>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════════
+         WHAT YOU GET
+         ══════════════════════════════════════════════════════════ -->
+    <section class="whatyouget card">
+      <h2>What You Get From a Run</h2>
+      <p class="muted">A benchmark scorecard summarizes available results. Open a cell to review its details.</p>
+      <div class="grid">
+        <div class="get-card">
+          <h3>The Scorecard</h3>
+          <p>For automatically scored suites:</p>
+          <ul>
+            <li>Pass rate per model, compared side by side</li>
+            <li>Overall score and pass/fail counts; confidence intervals when reported</li>
+            <li>One sample per task/model cell by default; raise it for majority-vote summaries with confidence intervals</li>
+            <li>Failure breakdowns by category (timeout, wrong answer, error)</li>
+            <li>Token usage per run, for cost-aware comparisons</li>
+          </ul>
+        </div>
+        <div class="get-card">
+          <h3>The Audit Trail</h3>
+          <p>Recorded details can include:</p>
+          <ul>
+            <li>Which model actually ran each task</li>
+            <li>Tool calls, in order</li>
+            <li>Any files it read, searched, or changed</li>
+            <li>The verification checks it passed or failed</li>
+            <li>The model's full final response</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════════
+         RELEASES
+         ══════════════════════════════════════════════════════════ -->
+    <section class="card" id="releases">
+      <h2>Releases</h2>
+      <p class="muted">Published OxAgent releases appear here as they become available. Today, OxAgent installs from source: follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a>. Published downloads also appear on the <a href="https://github.com/davidhaggerty/oxagent/releases">GitHub releases page</a>.</p>
+      <div id="release-list" aria-live="polite">
+        <div class="loading"><div class="spinner"></div><p>Loading releases…</p></div>
+      </div>
+      <div class="ox-divider">
+        <span>ox-grain</span>
+      </div>
+    </section>
+  </main>
+
+  <!-- ══════════════════════════════════════════════════════════
+       FOOTER
+       ══════════════════════════════════════════════════════════ -->
+  <footer>
+    <a href="https://github.com/davidhaggerty/oxagent">GitHub</a>
+    &middot; <a href="https://github.com/davidhaggerty/oxagent/blob/main/README.md">README</a>
+    &middot; <a href="https://github.com/davidhaggerty/oxagent/blob/main/CONTRIBUTING.md">Contributing</a>
+    &middot; <a href="https://github.com/davidhaggerty/oxagent/blob/main/LICENSE">OxPL-1.0</a>
+    &middot; <a href="https://github.com/davidhaggerty/oxagent/blob/main/SOURCE.md">Source</a>
+  </footer>
+
+  <!-- ══════════════════════════════════════════════════════════
+       SCRIPT: fetch releases from GitHub API
+       ══════════════════════════════════════════════════════════ -->
+  <script>
+    const RELEASE_CACHE_KEY = 'oxagent-release-feed-cache';
+    function readFeedCache() {
+      try {
+        const v = JSON.parse(localStorage.getItem(RELEASE_CACHE_KEY) || 'null');
+        return v && Array.isArray(v.releases) && typeof v.fetchedAt === 'number' ? v : null;
+      } catch (err) { return null; }
+    }
+    function renderFeed(list, intro, owner, repo, releases, cacheNote, showRetry) {
+      let html = '';
+      let totalAssets = 0;
+      const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      for (const rel of releases) {
+        const parsed = new Date(rel.published_at);
+        // published_at is a repo-controlled string and can be garbage;
+        // render a truthful fallback instead of "Invalid Date" in the row.
+        const date = Number.isNaN(parsed.getTime())
+          ? 'date unknown'
+          : parsed.toLocaleDateString('en-US', {
+              year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC'
+            });
+        const body = rel.body ? esc(rel.body) : '';
+        const prerelease = rel.prerelease ? ' <span style="color:var(--gold);font-size:12px;">(pre-release)</span>' : '';
+
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        let assetsHtml = '';
+        for (const asset of assets) {
+          if (!asset.browser_download_url) continue;
+          totalAssets += 1;
+          const size = Number.isFinite(asset.size) ? ` (${(asset.size / (1024 * 1024)).toFixed(1)}&nbsp;MB)` : '';
+          assetsHtml += `<a class="dl-btn" href="${esc(asset.browser_download_url)}">${esc(asset.name || 'unnamed asset')}${size}</a>`;
+        }
+
+        html += `
+          <div class="release">
+            <div>
+              <h3>${esc(rel.name || rel.tag_name || 'untitled')}${prerelease}</h3>
+              <p class="meta"><span class="tag">${esc(rel.tag_name || '')}</span> &middot; ${date}</p>
+              <div class="body">${body}</div>
+            </div>
+            <div class="assets">${assetsHtml || '<span class="muted" style="font-size:13px;">No binaries attached</span>'}</div>
+          </div>`;
+      }
+      if (releases.length === 20) {
+        // The feed page size: exactly this many means older releases exist
+        // beyond what the card fetched — say so instead of truncating silently.
+        html += `
+          <div class="release-empty">
+            <p>Showing the 20 most recent releases. Older releases are on the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>.</p>
+          </div>`;
+      }
+      if (cacheNote) {
+        html += `<p class="muted" style="font-size:13px;">${esc(cacheNote)}</p>`;
+      }
+      if (showRetry) {
+        // A failed refresh keeps the cached data up; give the visitor a way
+        // to force a fresh attempt.
+        html += `<p class="muted" style="font-size:13px;"><a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">Retry the feed</a></p>`;
+      }
+      list.innerHTML = html;
+      if (totalAssets > 0) {
+        // Claim downloadable binaries only when the feed actually attached some.
+        intro.innerHTML = `Downloads are attached below. Also on the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>.`;
+      }
+    }
+    function withCachedRender(list, intro, owner, repo, suffix, showRetry) {
+      const cached = readFeedCache();
+      if (!cached) return false;
+      renderFeed(list, intro, owner, repo, cached.releases, `Showing releases cached at ${new Date(cached.fetchedAt).toLocaleTimeString()}${suffix || ''}`, showRetry);
+      return true;
+    }
+    async function refreshFeed(force) {
+      const list = document.getElementById('release-list');
+      const intro = document.querySelector('#releases p.muted');
+      const owner = 'davidhaggerty';
+      const repo = 'oxagent';
+      const cached = readFeedCache();
+      const cacheNote = cached ? `Showing releases cached at ${new Date(cached.fetchedAt).toLocaleTimeString()} — refreshing…` : null;
+      if (cached && !force) {
+        // Repeat visits render instantly from the last good feed; the fetch
+        // below refreshes the cache in the background. A retry click passes
+        // force=true: the cached render stays up, but the feed MUST be
+        // re-requested instead of silently re-rendering the same cache.
+        renderFeed(list, intro, owner, repo, cached.releases, cacheNote);
+      }
+
+      try {
+        const controller = new AbortController();
+        const deadline = setTimeout(() => controller.abort(), 10000);
+        const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases?per_page=20`, { signal: controller.signal });
+        clearTimeout(deadline);
+        if (!res.ok) {
+          // Tell the visitor which world they are in: a rate limit clears
+          // itself, a missing public feed will not. Both keep a setup path.
+          const reason = res.status === 403
+            ? 'The release feed is rate-limited right now.'
+            : res.status === 404
+              ? 'No public release feed is available yet.'
+              : 'Release details could not be loaded from the GitHub API right now.';
+          if (cached) {
+            // Keep showing what the visitor already saw; note the refresh miss
+            // and keep the retry affordance on the failed cached render.
+            renderFeed(list, intro, owner, repo, cached.releases, `Showing releases cached at ${new Date(cached.fetchedAt).toLocaleTimeString()} — the feed could not be refreshed just now.`, true);
+            return;
+          }
+          list.innerHTML = `
+            <div class="release-empty">
+              <p>${reason}</p>
+              <p>OxAgent installs from source — follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a>, visit the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>, or <a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">retry the feed</a>.</p>
+            </div>`;
+          return;
+        }
+
+        // Parse explicitly: JSON.parse throws SyntaxError identically in
+        // every engine, while res.json() does not (webkit rejects malformed
+        // bodies with TypeError), so the unreadable-vs-unreachable split
+        // must not depend on the engine's throw type. A valid non-array
+        // body is equally unreadable — not "no releases published".
+        const text = await res.text();
+        let releases = null;
+        try { releases = JSON.parse(text); } catch (err) {}
+        if (!Array.isArray(releases)) {
+          if (cached && !force) {
+            renderFeed(list, intro, owner, repo, cached.releases, `Showing releases cached at ${new Date(cached.fetchedAt).toLocaleTimeString()} — the feed sent an unreadable response just now.`, true);
+            return;
+          }
+          list.innerHTML = `
+            <div class="release-empty">
+              <p>The release feed returned an unreadable response. OxAgent installs from source — follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a>, visit the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>, or <a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">retry the feed</a>.</p>
+            </div>`;
+          return;
+        }
+        if (!releases.length) {
+          // The feed is authoritative: a stale cache of removed releases
+          // should not outlive it.
+          try { localStorage.removeItem(RELEASE_CACHE_KEY); } catch (err) {}
+          list.innerHTML = `
+            <div class="release-empty">
+              <p>No releases have been published yet. OxAgent installs from source today — follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a> to get started now.</p>
+            </div>`;
+          return;
+        }
+
+        renderFeed(list, intro, owner, repo, releases, null);
+        try {
+          localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ releases, fetchedAt: Date.now() }));
+        } catch (err) {}
+      } catch (err) {
+        if (cached && !force) {
+          renderFeed(list, intro, owner, repo, cached.releases, `Showing releases cached at ${new Date(cached.fetchedAt).toLocaleTimeString()} — the feed could not be reached just now.`, true);
+          return;
+        }
+        const reason = err && err.name === 'AbortError'
+          ? 'The release feed took too long to answer.'
+          : 'The release feed could not be reached.';
+        list.innerHTML = `
+          <div class="release-empty">
+            <p>${reason} OxAgent installs from source — follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a>, visit the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>, or <a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">retry the feed</a>.</p>
+          </div>`;
+      }
+    }
+    function startFeed() {
+      const list = document.getElementById('release-list');
+      const intro = document.querySelector('#releases p.muted');
+      const owner = 'davidhaggerty';
+      const repo = 'oxagent';
+      // Instant content from the cache regardless of scroll position; the
+      // network fetch waits until the Releases card nears the viewport so
+      // visitors who leave early never spend rate-limit budget.
+      withCachedRender(list, intro, owner, repo, ' — refreshing…', false);
+      const begin = () => refreshFeed(false);
+      if (!('IntersectionObserver' in window)) { begin(); return; }
+      const section = document.getElementById('releases');
+      // Some engines (observed in webkit) never re-fire the observer after a
+      // reload even with the card in view, leaving the "refreshing…" note
+      // unresolved forever. If the observer has been silent for a beat while
+      // the card sits in view, the timer fetches instead; the disconnect
+      // keeps the observer and timer paths from double-fetching, and a
+      // visitor elsewhere on the page still waits for a real scroll.
+      let fired = false;
+      const io = new IntersectionObserver((entries) => {
+        if (entries.some(e => e.isIntersecting)) { io.disconnect(); fired = true; begin(); }
+      }, { rootMargin: '200px' });
+      io.observe(section);
+      setTimeout(() => {
+        if (fired) return;
+        const rect = section.getBoundingClientRect();
+        if (rect.top < innerHeight + 200 && rect.bottom > -200) { io.disconnect(); begin(); }
+      }, 1500);
+    }
+    startFeed();
+  </script>
+
+  <!-- ══════════════════════════════════════════════════════════
+       SCRIPT: render the mermaid diagram
+       Loaded from the official CDN; if the CDN is unreachable the
+       diagram source remains visible as plain text (graceful degrade).
+       ══════════════════════════════════════════════════════════ -->
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: 'base',
+      themeVariables: {
+        // Warm paper/ox palette to match the page.
+        background: '#fffbf5',
+        primaryColor: '#f0dbb0',
+        primaryTextColor: '#5c3d2e',
+        primaryBorderColor: '#cd6916',
+        lineColor: '#b87a1a',
+        secondaryColor: '#f5cba7',
+        tertiaryColor: '#fff3e6',
+        fontFamily: 'ui-sans-serif, system-ui, -apple-system, sans-serif',
+        fontSize: '14px',
+      },
+      flowchart: { curve: 'basis', padding: 16 },
+    });
+    // Explicit run() so rendering doesn't race the async module chunks that
+    // startOnLoad would fire before. Awaits the full parse, then re-renders
+    // the diagram in place.
+    await mermaid.run({ querySelector: '.mermaid' });
+  </script>
+
+  <!-- Offline degrade: if the CDN module never produced a diagram, the
+       wrapper is marked so the note shows and the raw source quiets down.
+       Checks repeat so a slow render clears the marker. -->
+  <script>
+    (function () {
+      [2000, 4000, 6000, 8000].forEach((ms) => {
+        setTimeout(() => {
+          document.querySelectorAll('.diagram-wrap').forEach((w) => {
+            w.classList.toggle('mermaid-failed', !w.querySelector('svg'));
+          });
+        }, ms);
+      });
+    })();
+  </script>
+
+</body>
+</html>

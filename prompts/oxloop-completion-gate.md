@@ -1,0 +1,1 @@
+Before you finish: your todo list still has {count} item(s) not marked done (`{titles}`). Either complete the remaining work and update the todos to reflect it, or — if those items are truly finished or no longer needed — update them to `done` so the list matches reality. Only stop when your todo list reflects the actual state of the task.

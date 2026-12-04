@@ -1,0 +1,1 @@
+ALTER TABLE swarm_children ADD COLUMN tool_timeline_json TEXT CHECK (tool_timeline_json IS NULL OR json_valid(tool_timeline_json)); ALTER TABLE swarm_children ADD COLUMN pending_approval_json TEXT CHECK (pending_approval_json IS NULL OR json_valid(pending_approval_json))

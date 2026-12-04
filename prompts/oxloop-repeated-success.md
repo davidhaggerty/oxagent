@@ -1,0 +1,1 @@
+You just repeated a tool call that succeeded identically in the previous turn — re-running it won't change the result, and you already have what it returned. Either act on what you already know, change your arguments to get something new, or stop and summarize what you have accomplished so far.

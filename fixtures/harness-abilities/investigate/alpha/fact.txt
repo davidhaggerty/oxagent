@@ -1,0 +1,2 @@
+ALPHA_DEPLOYMENT = "blue-green"
+The alpha service rolls via blue-green deploys.

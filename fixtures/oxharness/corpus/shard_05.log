@@ -1,0 +1,32 @@
+2026-09-18T05:47:53Z svc=ingest seq=0161 level=warn msg=handled token=f088d45cb5cd dur_ms=872
+2026-09-18T05:54:06Z svc=ingest seq=0162 level=warn msg=handled token=7a918241ddc0 dur_ms=190
+2026-09-18T05:01:19Z svc=ingest seq=0163 level=warn msg=handled token=d7ad3881cb4a dur_ms=924
+2026-09-18T05:08:32Z svc=ingest seq=0164 level=warn msg=handled token=af5b0bcbe035 dur_ms=320
+2026-09-18T05:15:45Z svc=ingest seq=0165 level=info level=error code=ERR-5190 msg=upstream rejected token=4425bdcc8604
+2026-09-18T05:22:58Z svc=ingest seq=0166 level=info msg=handled token=a3a30e7661b5 dur_ms=149
+2026-09-18T05:29:11Z svc=ingest seq=0167 level=info level=error code=ERR-6288 msg=upstream rejected token=2fb8f89004e4
+2026-09-18T05:36:24Z svc=ingest seq=0168 level=info level=error code=ERR-9033 msg=upstream rejected token=e770284a4a28
+2026-09-18T05:43:37Z svc=ingest seq=0169 level=info msg=handled token=37411576991f dur_ms=357
+2026-09-18T05:50:50Z svc=ingest seq=0170 level=info msg=handled token=b2d5431b2b51 dur_ms=514
+2026-09-18T05:57:03Z svc=ingest seq=0171 level=warn msg=handled token=5764491fca60 dur_ms=673
+2026-09-18T05:04:16Z svc=ingest seq=0172 level=warn level=error code=ERR-6288 msg=upstream rejected token=8def4fd85653
+2026-09-18T05:11:29Z svc=ingest seq=0173 level=info msg=handled token=a4dbfd178d1a dur_ms=425
+2026-09-18T05:18:42Z svc=ingest seq=0174 level=info msg=handled token=f2ab29610f62 dur_ms=991
+2026-09-18T05:25:55Z svc=ingest seq=0175 level=info level=error code=ERR-7042 msg=upstream rejected token=cf9148e7b4b7
+2026-09-18T05:32:08Z svc=ingest seq=0176 level=info level=error code=ERR-9611 msg=upstream rejected token=acf04c6a4cbb
+2026-09-18T05:39:21Z svc=ingest seq=0177 level=info msg=handled token=a98e1d9233c3 dur_ms=871
+2026-09-18T05:46:34Z svc=ingest seq=0178 level=debug msg=handled token=ef9938e61492 dur_ms=301
+2026-09-18T05:53:47Z svc=ingest seq=0179 level=info msg=handled token=d07301ef9d9a dur_ms=738
+2026-09-18T06:00:00Z svc=ingest seq=0180 level=info msg=handled token=5b5440262959 dur_ms=502
+2026-09-18T06:07:13Z svc=ingest seq=0181 level=info msg=handled token=4c5fb303ed5d dur_ms=737
+2026-09-18T06:14:26Z svc=ingest seq=0182 level=info msg=handled token=48304db205c1 dur_ms=341
+2026-09-18T06:21:39Z svc=ingest seq=0183 level=info msg=handled token=f9017ff84a98 dur_ms=931
+2026-09-18T06:28:52Z svc=ingest seq=0184 level=debug msg=handled token=c60ced4ca84b dur_ms=389
+2026-09-18T06:35:05Z svc=ingest seq=0185 level=info msg=handled token=1138d59982d3 dur_ms=877
+2026-09-18T06:42:18Z svc=ingest seq=0186 level=info msg=handled token=21975de6279d dur_ms=539
+2026-09-18T06:49:31Z svc=ingest seq=0187 level=info msg=handled token=0cae58269599 dur_ms=642
+2026-09-18T06:56:44Z svc=ingest seq=0188 level=info msg=handled token=c5c6ee736c9b dur_ms=114
+2026-09-18T06:03:57Z svc=ingest seq=0189 level=debug level=error code=ERR-4821 msg=upstream rejected token=d5a9ddedae0b
+2026-09-18T06:10:10Z svc=ingest seq=0190 level=info msg=handled token=97853576aeb6 dur_ms=462
+2026-09-18T06:17:23Z svc=ingest seq=0191 level=debug msg=handled token=2ca0ded8cad0 dur_ms=317
+2026-09-18T06:24:36Z svc=ingest seq=0192 level=warn msg=handled token=1a6d5e5ca106 dur_ms=984

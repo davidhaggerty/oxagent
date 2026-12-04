@@ -1,0 +1,2 @@
+{"fingerprint":"35590efb27e76474d2a9c7e50330420e7104d07c072a5bc4817d4156fd912fbf","response":"","tool_calls":[{"id":"call_read_1","name":"read","arguments":{"path":"a.txt"}}]}
+{"fingerprint":"c3c6a424b10187508ae436c67993fbf18c5f0b17a0813358f296a6c04efc6fe1","response":"a.txt says alpha beta.","tool_calls":[]}

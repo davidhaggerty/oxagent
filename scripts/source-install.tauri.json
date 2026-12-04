@@ -1,0 +1,8 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run prepare:gateway"
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false
+  }
+}

@@ -1,0 +1,32 @@
+# Every prefix the Rust test suites mint under `std::env::temp_dir()`.
+#
+# One list, read by both sides of the cleanup contract:
+#   - `shared::test_artifacts::TEMP_ARTIFACT_PREFIXES` (include_str! at compile time)
+#   - `scripts/clean-test-tmp.sh` (read at run time)
+#
+# A suite prefix that lands in one and misses the other is swept by nothing —
+# that drift stranded 605 `oxagent-agent-fleet-pin-test-*` dirs on one machine,
+# untouched by every sweep. `temp_artifact_prefixes_agree_with_the_sweep_script`
+# fails the build if the two ever diverge again.
+#
+# Format: one prefix per line. Blank lines and `#` comments are ignored.
+
+oxagent-http-test-
+oxagent-swarm-launch-
+swarm-launch-ws-
+oxagent-project-default-
+oxagent-role-
+oxmark-project-root-test-
+oxmark-project-create-test-
+oxmark-stale-project-
+oxmark-stale-config-
+oxagent-provider-config-
+oxagent-provider-projection-
+oxagent-provider-delete-
+oxagent-provider-delete-pin-
+oxagent-connection-archive-
+oxagent-connection-delete-
+oxagent-agent-fleet-test-
+oxagent-agent-fleet-activity-
+oxagent-agent-fleet-pin-test-
+oxagent-title-

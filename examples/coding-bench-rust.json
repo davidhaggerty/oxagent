@@ -1,0 +1,181 @@
+{
+  "benchmark_id": "coding-bench-rust",
+  "name": "Rust Coding Bench",
+  "description": "Three self-contained Rust programming challenges. Each task gives the model a stub at src/main.rs in an isolated Cargo project and asks it to write a working program. Scoring runs `cargo run -q` and checks the program's stdout contains the expected output. Spans a single print, arithmetic, and string manipulation. Tests a model's ability to write working Rust via tool calls.",
+  "version": 1,
+  "created_at": "2026-06-28T00:00:00Z",
+  "updated_at": "2026-06-28T00:00:00Z",
+  "tasks": [
+    {
+      "task_id": "coding-bench-rust:hello",
+      "benchmark_id": "coding-bench-rust",
+      "ordinal": 1,
+      "name": "hello",
+      "description": "Print a fixed greeting string.",
+      "prompt": "You are in a Rust Cargo project. The file src/main.rs currently calls unimplemented!().\n\nYour job: edit src/main.rs so that running `cargo run -q` prints EXACTLY this and nothing else:\n\nHELLO RUST\n\nHow to do it:\n1. Use the **workspace_patch** tool to replace the contents of src/main.rs with your solution. This is the ONLY tool that can write files. Do NOT try to use process_exec for editing.\n2. Then use **process_exec** to run: cargo run -q\n3. Confirm the output matches exactly (the program output, not cargo's build noise).\n\nYou may use process_exec with `cat src/main.rs` or `ls` to inspect the project if helpful.",
+      "fixture_kind": "workspace",
+      "fixture_ref": "fixtures/rust-coding-project",
+      "allowed_tools": [
+        "workspace_patch",
+        "process_exec"
+      ],
+      "allowed_skills": [],
+      "verification_commands": [
+        "cargo run -q"
+      ],
+      "scoring_rules": {
+        "expected_output": "HELLO RUST"
+      },
+      "max_iterations": 3,
+      "timeout_seconds": 360,
+      "protected_paths": [
+        ".git"
+      ],
+      "command_policy": [
+        {
+          "executable": "cat",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "ls",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "cargo",
+          "args_prefix": [
+            "run",
+            "-q"
+          ],
+          "workspace_access": "read_write",
+          "network": false,
+          "timeout_seconds": 300
+        }
+      ],
+      "network_policy": {
+        "enabled": false
+      },
+      "created_at": "2026-06-28T00:00:00Z",
+      "updated_at": "2026-06-28T00:00:00Z"
+    },
+    {
+      "task_id": "coding-bench-rust:sum",
+      "benchmark_id": "coding-bench-rust",
+      "ordinal": 2,
+      "name": "sum",
+      "description": "Compute and print the sum of the integers from 1 to 100.",
+      "prompt": "You are in a Rust Cargo project. The file src/main.rs currently calls unimplemented!().\n\nYour job: edit src/main.rs so that running `cargo run -q` prints EXACTLY this and nothing else:\n\nSUM 1 TO 100 = 5050\n\nHow to do it:\n1. Use the **workspace_patch** tool to replace the contents of src/main.rs with your solution. This is the ONLY tool that can write files. Do NOT try to use process_exec for editing.\n2. Then use **process_exec** to run: cargo run -q\n3. Confirm the output matches exactly.\n\nYou may use process_exec with `cat src/main.rs` or `ls` to inspect the project if helpful.",
+      "fixture_kind": "workspace",
+      "fixture_ref": "fixtures/rust-coding-project",
+      "allowed_tools": [
+        "workspace_patch",
+        "process_exec"
+      ],
+      "allowed_skills": [],
+      "verification_commands": [
+        "cargo run -q"
+      ],
+      "scoring_rules": {
+        "expected_output": "SUM 1 TO 100 = 5050"
+      },
+      "max_iterations": 3,
+      "timeout_seconds": 360,
+      "protected_paths": [
+        ".git"
+      ],
+      "command_policy": [
+        {
+          "executable": "cat",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "ls",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "cargo",
+          "args_prefix": [
+            "run",
+            "-q"
+          ],
+          "workspace_access": "read_write",
+          "network": false,
+          "timeout_seconds": 300
+        }
+      ],
+      "network_policy": {
+        "enabled": false
+      },
+      "created_at": "2026-06-28T00:00:00Z",
+      "updated_at": "2026-06-28T00:00:00Z"
+    },
+    {
+      "task_id": "coding-bench-rust:reverse",
+      "benchmark_id": "coding-bench-rust",
+      "ordinal": 3,
+      "name": "reverse",
+      "description": "Print a fixed string reversed.",
+      "prompt": "You are in a Rust Cargo project. The file src/main.rs currently calls unimplemented!().\n\nYour job: edit src/main.rs so that running `cargo run -q` prints EXACTLY this and nothing else:\n\nOXMARK reversed is KRAMXO\n\nHow to do it:\n1. Use the **workspace_patch** tool to replace the contents of src/main.rs with your solution. This is the ONLY tool that can write files. Do NOT try to use process_exec for editing.\n2. Then use **process_exec** to run: cargo run -q\n3. Confirm the output matches exactly.\n\nThe expected output is the string \"OXMARK reversed is \" followed by \"OXMARK\" reversed (\"KRAMXO\"), on a single line.\n\nYou may use process_exec with `cat src/main.rs` or `ls` to inspect the project if helpful.",
+      "fixture_kind": "workspace",
+      "fixture_ref": "fixtures/rust-coding-project",
+      "allowed_tools": [
+        "workspace_patch",
+        "process_exec"
+      ],
+      "allowed_skills": [],
+      "verification_commands": [
+        "cargo run -q"
+      ],
+      "scoring_rules": {
+        "expected_output": "OXMARK reversed is KRAMXO"
+      },
+      "max_iterations": 3,
+      "timeout_seconds": 360,
+      "protected_paths": [
+        ".git"
+      ],
+      "command_policy": [
+        {
+          "executable": "cat",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "ls",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "cargo",
+          "args_prefix": [
+            "run",
+            "-q"
+          ],
+          "workspace_access": "read_write",
+          "network": false,
+          "timeout_seconds": 300
+        }
+      ],
+      "network_policy": {
+        "enabled": false
+      },
+      "created_at": "2026-06-28T00:00:00Z",
+      "updated_at": "2026-06-28T00:00:00Z"
+    }
+  ]
+}

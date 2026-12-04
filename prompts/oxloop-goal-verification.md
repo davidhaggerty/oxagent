@@ -1,0 +1,1 @@
+The session goal is still active: verification rejected the latest completion claim — {reason}. Do exactly what the verifier flagged as missing: {next_action}. Produce the missing evidence or finish the remaining work now, then report. Do not restate the previous claim as if it were accepted.

@@ -1,0 +1,40 @@
+[
+  {
+    "id": "daily-driver",
+    "display_name": "Daily driver",
+    "description": "Keep bounded recovery on the current model. This is the predictable default.",
+    "source_path": "prompts/recovery-profiles.json",
+    "routes": {
+      "malformed_tool_arguments": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-malformed-tool-args", "max_invocations": 2},
+      "output_guard": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-output-guard"},
+      "repeated_tool_failure": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-repeated-failure", "max_invocations": 2},
+      "repeated_tool_success": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-repeated-success", "max_invocations": 2},
+      "inspection_thrash": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-inspection", "max_invocations": 2},
+      "inspection_final": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-inspection-final", "max_invocations": 1},
+      "empty_response": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-empty-response", "max_invocations": 0},
+      "empty_after_tool": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-empty-after-tool", "max_invocations": 2},
+      "completion_gate": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-completion-gate"},
+      "goal_verification": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-goal-verification", "max_invocations": 1},
+      "budget_reconcile": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-budget-reconcile"}
+    }
+  },
+  {
+    "id": "consult-escalating",
+    "display_name": "Consult when stuck",
+    "description": "Keep mechanical retries local, but ask a Big Brain when the current model is thrashing or out of budget.",
+    "source_path": "prompts/recovery-profiles.json",
+    "routes": {
+      "malformed_tool_arguments": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-malformed-tool-args", "max_invocations": 2},
+      "output_guard": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-output-guard"},
+      "repeated_tool_failure": {"mode": "consult", "prompt_asset_id": "runtime/oxloop-repeated-failure", "consult_target": {"kind": "role", "value": "big"}},
+      "repeated_tool_success": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-repeated-success", "max_invocations": 2},
+      "inspection_thrash": {"mode": "consult", "prompt_asset_id": "runtime/oxloop-inspection", "consult_target": {"kind": "role", "value": "big"}},
+      "inspection_final": {"mode": "consult", "prompt_asset_id": "runtime/oxloop-inspection-final", "consult_target": {"kind": "role", "value": "big"}, "max_invocations": 1},
+      "empty_response": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-empty-response", "max_invocations": 0},
+      "empty_after_tool": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-empty-after-tool", "max_invocations": 2},
+      "completion_gate": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-completion-gate"},
+      "goal_verification": {"mode": "nudge", "prompt_asset_id": "runtime/oxloop-goal-verification", "max_invocations": 1},
+      "budget_reconcile": {"mode": "consult", "prompt_asset_id": "runtime/oxloop-budget-reconcile", "consult_target": {"kind": "role", "value": "big"}}
+    }
+  }
+]

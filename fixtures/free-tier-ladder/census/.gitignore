@@ -1,0 +1,4 @@
+.oxagent/
+__pycache__/
+*.pyc
+!*.log

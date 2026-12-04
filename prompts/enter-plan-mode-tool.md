@@ -1,0 +1,3 @@
+Enter plan mode: investigate read-only and present a concrete plan for approval before making changes. Use it proactively at the start of non-trivial work — multi-file, architectural, or unfamiliar code where a wrong first guess would waste effort — with a short `reason`. Skip it for trivial fixes, direct lookups, or single-file changes you already understand: just do the work.
+
+Once active you are read-only until you present a plan as your final answer and it is approved. The operator must approve entering; if they decline, continue without planning. Calling this when plan mode is already active is a no-op.

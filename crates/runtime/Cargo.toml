@@ -1,0 +1,55 @@
+[package]
+name = "runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Shared orchestration layer — the single set of operations both the CLI and gateway call"
+
+[features]
+default = []
+test-support = ["agent/test-support", "llm-providers/test-support"]
+
+[dependencies]
+# Workspace dependencies
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+arc-swap = { workspace = true }
+dirs = { workspace = true }
+# Canvas browser-tab display-title derivation (host:port) over the shared
+# policy-normalized WHATWG URL.
+url = "2"
+
+# Local dependencies
+shared = { path = "../shared" }
+memory = { path = "../memory" }
+benchmarks = { path = "../benchmarks" }
+git = { path = "../git" }
+config = { path = "../config" }
+agent = { path = "../agent" }
+llm-providers = { path = "../llm-providers" }
+brain_router = { path = "../brain_router" }
+consult = { path = "../consult" }
+bench_query = { path = "../bench_query" }
+mcp = { path = "../mcp" }
+swarm = { path = "../swarm" }
+tools = { path = "../tools" }
+skills = { path = "../skills" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# mtime control for the backup-sweep tests (ages files past the cutoff).
+filetime = { workspace = true }
+# `start_paused`: tests that assert a deadline relationship need their own
+# clock, not the scheduler's.
+tokio = { workspace = true, features = ["test-util"] }

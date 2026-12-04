@@ -1,0 +1,1 @@
+This session has a pinned objective. Before diving in, consider whether the work has multiple steps — if so, call `todo` (or the equivalent `update_plan` where it is on your surface) to record the plan so your progress survives context compaction and the operator can follow along. Skip this for a single-step answer.

@@ -1,0 +1,1 @@
+Inline audio instruction: the current audio attachments are embedded directly in this message as audio data. Listen to them directly — do not call tools merely to locate the attached audio files, and do not claim you cannot hear them.

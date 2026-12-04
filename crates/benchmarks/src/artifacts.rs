@@ -1,0 +1,648 @@
+//! Benchmark cell artifacts — the durable copy of what a cell produced.
+//!
+//! A cell's isolated workspace is disposable by design: `teardown_benchmark_workspaces`
+//! removes it on terminal state, and receipts keep only the diff. That is fine
+//! for text-graded suites and useless for a *visual* one, where the whole point
+//! is a person looking at the artifact after the run. So before teardown the
+//! runner captures the cell's changed files here, under a durable root outside
+//! the temp workspace tree, and the gateway serves them to the app.
+//!
+//! Layout (one directory per cell, files mirroring their workspace paths):
+//!
+//! ```text
+//! <config_dir>/benchmark-artifacts/<run_id>/<task_run_id>/
+//!     manifest.json
+//!     pagoda.vox.json
+//!     src/scene.js
+//! ```
+//!
+//! Bounds are explicit because the source is model output: a per-file cap, a
+//! per-cell byte budget, a file count ceiling, and a mime allowlist. Anything
+//! outside the bounds is *listed as skipped with its reason* rather than
+//! silently dropped — an operator judging an artifact needs to know the view is
+//! complete or why it is not.
+
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use shared::error::{Error, Result};
+
+use crate::workspace_isolation::safe_component;
+
+/// Directory name under the config dir. Exported so the gateway and the
+/// desktop's doc references all name the store once.
+pub const ARTIFACTS_DIR: &str = "benchmark-artifacts";
+/// A single artifact's byte ceiling.
+pub const MAX_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024;
+/// The whole cell's byte budget.
+pub const MAX_CELL_BYTES: u64 = 16 * 1024 * 1024;
+/// How many files one cell may capture.
+pub const MAX_CELL_FILES: usize = 64;
+/// How much artifact text the list route inlines for a client that wants to
+/// render without a second round trip (the gallery's path).
+pub const MAX_INLINE_BYTES: u64 = 512 * 1024;
+/// The manifest file name inside a cell directory (never listed as an artifact
+/// and never executable content).
+pub const MANIFEST_FILE: &str = "manifest.json";
+
+/// One captured file, as listed to clients.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CapturedArtifact {
+    /// Workspace-relative path, exactly as the receipt recorded it.
+    pub path: String,
+    pub size: u64,
+    pub mime: String,
+    /// True for a file the task's fixture put in the cell rather than one the
+    /// agent wrote. The page may import it (`./vendor/three.module.js`), so the
+    /// bytes have to travel with the artifact — but the file list must not read
+    /// as if the model produced it.
+    #[serde(default)]
+    pub fixture: bool,
+}
+
+/// A changed path the capture refused, with the reason (surfaced to the
+/// operator — a partial view must say why it is partial).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkippedArtifact {
+    pub path: String,
+    pub reason: String,
+}
+
+/// The per-cell manifest written at capture time.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CellManifest {
+    /// RFC3339 stamp of the capture.
+    pub captured_at: String,
+    pub files: Vec<CapturedArtifact>,
+    #[serde(default)]
+    pub skipped: Vec<SkippedArtifact>,
+    /// True when the cell's workspace existed at capture time. A false here
+    /// means "no artifacts were captured", not "the cell produced nothing" —
+    /// the difference matters when a run predates artifact capture.
+    #[serde(default)]
+    pub workspace_present: bool,
+}
+
+/// The durable artifacts root for a config dir.
+pub fn artifacts_root(config_dir: &Path) -> PathBuf {
+    config_dir.join(ARTIFACTS_DIR)
+}
+
+/// One cell's artifact directory.
+pub fn cell_dir(root: &Path, run_id: &str, task_run_id: &str) -> PathBuf {
+    root.join(safe_component(run_id))
+        .join(safe_component(task_run_id))
+}
+
+/// Reject anything that could escape the cell directory before it is ever
+/// touched: absolute paths, `..`, and (defensively) any non-normal component.
+fn safe_relative_path(path: &str) -> Result<PathBuf> {
+    let trimmed = path.trim().trim_start_matches("./");
+    if trimmed.is_empty() {
+        return Err(Error::Benchmark("artifact path is empty".to_string()));
+    }
+    let candidate = Path::new(trimmed);
+    if candidate.is_absolute() {
+        return Err(Error::Benchmark(format!(
+            "artifact path '{path}' must be workspace-relative"
+        )));
+    }
+    let mut normalized = PathBuf::new();
+    for component in candidate.components() {
+        match component {
+            Component::Normal(part) => normalized.push(part),
+            Component::CurDir => {}
+            _ => {
+                return Err(Error::Benchmark(format!(
+                    "artifact path '{path}' escapes the cell directory"
+                )))
+            }
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(Error::Benchmark("artifact path is empty".to_string()));
+    }
+    Ok(normalized)
+}
+
+/// Content type by extension. The allowlist is the capture gate: a type not
+/// named here is skipped rather than stored as an opaque blob, because these
+/// bytes are served back to a webview.
+pub fn mime_for(path: &str) -> Option<&'static str> {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "json" => "application/json",
+        "js" | "mjs" | "cjs" => "text/javascript",
+        "ts" | "tsx" | "jsx" => "text/plain",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "md" => "text/markdown",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "txt" | "log" | "yaml" | "yml" | "toml" | "py" | "rs" | "sh" => "text/plain",
+        "glsl" | "frag" | "vert" | "obj" | "vox" => "text/plain",
+        _ => return None,
+    })
+}
+
+/// Whether a mime is text (safe to inline; the gallery path only inlines these).
+pub fn is_text_mime(mime: &str) -> bool {
+    mime.starts_with("text/") || mime == "application/json" || mime == "image/svg+xml"
+}
+
+/// Capture a finished cell's changed files into its artifact directory.
+///
+/// Best-effort by design: a cell that produced nothing (or whose workspace was
+/// already gone) writes a manifest saying so and returns an empty list — the
+/// run's verdict must never depend on artifact capture succeeding. Every refusal
+/// is recorded with its reason.
+pub fn capture_cell_artifacts(
+    root: &Path,
+    run_id: &str,
+    task_run_id: &str,
+    workspace: Option<&Path>,
+    changed_files: &[String],
+    fixture_files: &[String],
+) -> Result<CellManifest> {
+    let mut manifest = CellManifest {
+        captured_at: chrono::Utc::now().to_rfc3339(),
+        files: Vec::new(),
+        skipped: Vec::new(),
+        workspace_present: workspace.is_some_and(|path| path.is_dir()),
+    };
+    let directory = cell_dir(root, run_id, task_run_id);
+    std::fs::create_dir_all(&directory).map_err(|error| {
+        Error::Benchmark(format!(
+            "creating artifact dir {}: {error}",
+            directory.display()
+        ))
+    })?;
+
+    let Some(workspace) = workspace.filter(|path| path.is_dir()) else {
+        write_manifest(&directory, &manifest)?;
+        return Ok(manifest);
+    };
+
+    let mut total = 0_u64;
+    // Changed files first (the agent's own output), then the fixture's files —
+    // a page that imports `./vendor/three.module.js` is only viewable if the
+    // bytes travel with it. A path in both lists is counted once, as changed.
+    let mut copied: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (path, fixture) in changed_files
+        .iter()
+        .map(|path| (path, false))
+        .chain(fixture_files.iter().map(|path| (path, true)))
+    {
+        if !copied.insert(path.clone()) {
+            continue;
+        }
+        if manifest.files.len() >= MAX_CELL_FILES {
+            manifest.skipped.push(SkippedArtifact {
+                path: path.clone(),
+                reason: format!("cell artifact budget is {MAX_CELL_FILES} files"),
+            });
+            continue;
+        }
+        let relative = match safe_relative_path(path) {
+            Ok(relative) => relative,
+            Err(error) => {
+                manifest.skipped.push(SkippedArtifact {
+                    path: path.clone(),
+                    reason: error.to_string(),
+                });
+                continue;
+            }
+        };
+        let Some(mime) = mime_for(&relative.to_string_lossy()) else {
+            manifest.skipped.push(SkippedArtifact {
+                path: path.clone(),
+                reason: "unsupported file type for artifact preview".to_string(),
+            });
+            continue;
+        };
+        let source = workspace.join(&relative);
+        let metadata = match std::fs::metadata(&source) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                manifest.skipped.push(SkippedArtifact {
+                    path: path.clone(),
+                    reason: format!("unreadable: {error}"),
+                });
+                continue;
+            }
+        };
+        if !metadata.is_file() {
+            manifest.skipped.push(SkippedArtifact {
+                path: path.clone(),
+                reason: "not a regular file".to_string(),
+            });
+            continue;
+        }
+        if metadata.len() > MAX_ARTIFACT_BYTES {
+            manifest.skipped.push(SkippedArtifact {
+                path: path.clone(),
+                reason: format!("larger than the {MAX_ARTIFACT_BYTES}-byte artifact cap"),
+            });
+            continue;
+        }
+        if total + metadata.len() > MAX_CELL_BYTES {
+            manifest.skipped.push(SkippedArtifact {
+                path: path.clone(),
+                reason: format!("cell artifact budget is {MAX_CELL_BYTES} bytes"),
+            });
+            continue;
+        }
+        let bytes = match std::fs::read(&source) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                manifest.skipped.push(SkippedArtifact {
+                    path: path.clone(),
+                    reason: format!("unreadable: {error}"),
+                });
+                continue;
+            }
+        };
+        let destination = directory.join(&relative);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                Error::Benchmark(format!("creating {}: {error}", parent.display()))
+            })?;
+        }
+        std::fs::write(&destination, &bytes).map_err(|error| {
+            Error::Benchmark(format!("writing {}: {error}", destination.display()))
+        })?;
+        total += bytes.len() as u64;
+        manifest.files.push(CapturedArtifact {
+            path: relative.to_string_lossy().replace('\\', "/"),
+            size: bytes.len() as u64,
+            mime: mime.to_string(),
+            fixture,
+        });
+    }
+
+    write_manifest(&directory, &manifest)?;
+    Ok(manifest)
+}
+
+/// The workspace-relative files a task's fixture put in the cell, so a capture
+/// can carry the library the page imports (`./vendor/three.module.js`) beside
+/// the page itself. Dotfiles are skipped: `.git` is plumbing and a `.gitignore`
+/// is neither viewable nor worth a manifest row.
+pub fn fixture_file_list(workspace: &Path, fixture_ref: Option<&str>) -> Vec<String> {
+    let Some(reference) = fixture_ref.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    let root = workspace.join(reference.trim_start_matches("./"));
+    let mut files = Vec::new();
+    collect_fixture_files(&root, workspace, &mut files);
+    files.sort();
+    files
+}
+
+fn collect_fixture_files(directory: &Path, workspace: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => collect_fixture_files(&path, workspace, out),
+            Ok(kind) if kind.is_file() => {
+                if let Ok(relative) = path.strip_prefix(workspace) {
+                    out.push(relative.to_string_lossy().replace('\\', "/"));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn write_manifest(directory: &Path, manifest: &CellManifest) -> Result<()> {
+    let body = serde_json::to_string_pretty(manifest)
+        .map_err(|error| Error::Benchmark(format!("serializing artifact manifest: {error}")))?;
+    let path = directory.join(MANIFEST_FILE);
+    std::fs::write(&path, body)
+        .map_err(|error| Error::Benchmark(format!("writing {}: {error}", path.display())))
+}
+
+/// Read a cell's manifest, or `None` when no capture exists for it (a run from
+/// before artifact capture, or a cell whose workspace never materialized).
+pub fn read_cell_manifest(
+    root: &Path,
+    run_id: &str,
+    task_run_id: &str,
+) -> Result<Option<CellManifest>> {
+    let path = cell_dir(root, run_id, task_run_id).join(MANIFEST_FILE);
+    let body = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(Error::Benchmark(format!(
+                "reading {}: {error}",
+                path.display()
+            )))
+        }
+    };
+    let manifest: CellManifest = serde_json::from_str(&body)
+        .map_err(|error| Error::Benchmark(format!("parsing {}: {error}", path.display())))?;
+    Ok(Some(manifest))
+}
+
+/// Resolve one artifact inside a cell directory. Every component is
+/// re-validated here (the manifest is a file on disk, not a trust anchor) and
+/// the result must still be inside the cell dir after canonicalization, so a
+/// symlink planted by a cell cannot widen the read.
+pub fn artifact_path(root: &Path, run_id: &str, task_run_id: &str, path: &str) -> Result<PathBuf> {
+    let directory = cell_dir(root, run_id, task_run_id);
+    let relative = safe_relative_path(path)?;
+    if relative == Path::new(MANIFEST_FILE) {
+        return Err(Error::Benchmark(
+            "the artifact manifest is not a viewable artifact".to_string(),
+        ));
+    }
+    let candidate = directory.join(&relative);
+    let resolved = candidate.canonicalize().map_err(|error| {
+        Error::Benchmark(format!("artifact '{path}' is not available: {error}"))
+    })?;
+    let base = directory
+        .canonicalize()
+        .map_err(|error| Error::Benchmark(format!("artifact dir is not available: {error}")))?;
+    if !resolved.starts_with(&base) {
+        return Err(Error::Benchmark(format!(
+            "artifact '{path}' escapes the cell directory"
+        )));
+    }
+    if !resolved.is_file() {
+        return Err(Error::Benchmark(format!("artifact '{path}' is not a file")));
+    }
+    Ok(resolved)
+}
+
+/// Read one artifact's bytes plus its mime.
+pub fn read_cell_artifact(
+    root: &Path,
+    run_id: &str,
+    task_run_id: &str,
+    path: &str,
+) -> Result<(Vec<u8>, String)> {
+    let resolved = artifact_path(root, run_id, task_run_id, path)?;
+    let metadata = std::fs::metadata(&resolved)
+        .map_err(|error| Error::Benchmark(format!("stat artifact '{path}': {error}")))?;
+    if metadata.len() > MAX_ARTIFACT_BYTES {
+        return Err(Error::Benchmark(format!(
+            "artifact '{path}' exceeds the {MAX_ARTIFACT_BYTES}-byte read cap"
+        )));
+    }
+    let bytes = std::fs::read(&resolved)
+        .map_err(|error| Error::Benchmark(format!("reading artifact '{path}': {error}")))?;
+    let mime = mime_for(path)
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    Ok((bytes, mime))
+}
+
+/// Build a self-contained viewer page for a voxel artifact, reusing the viewer
+/// the fixture ships verbatim (`fixtures/visual-voxel/*/viewer.html`): one
+/// renderer, so an artifact opened as an app canvas tab and the same artifact
+/// opened from the fixture look identical — same camera, same shading, same
+/// rotate/swap controls.
+///
+/// `None` when the artifact is not voxel data (no `blocks` array): the caller
+/// then stores the file as-is rather than pretending it can render it.
+pub fn voxel_viewer_document(model_json: &str, title: &str) -> Option<String> {
+    const VIEWER: &str =
+        include_str!("../../../fixtures/visual-voxel/pagoda-five-tier/viewer.html");
+    let model: serde_json::Value = serde_json::from_str(model_json).ok()?;
+    if !model.get("blocks").is_some_and(serde_json::Value::is_array) {
+        return None;
+    }
+    // A `</script` inside the payload would end the injecting script early; the
+    // escape is cosmetic to JSON and fatal to the page without it.
+    let payload = serde_json::to_string(&model).ok()?.replace("</", "<\\/");
+    let title = title
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    Some(
+        VIEWER
+            .replacen(
+                "<body>",
+                &format!("<body>\n<script>window.__VOXEL_MODEL__ = {payload};</script>"),
+                1,
+            )
+            .replacen(
+                "<title>voxel pagoda viewer</title>",
+                &format!("<title>{title}</title>"),
+                1,
+            ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn workspace_with(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let workspace = tempdir().unwrap();
+        for (path, body) in files {
+            let target = workspace.path().join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(target, body).unwrap();
+        }
+        workspace
+    }
+
+    #[test]
+    fn capture_copies_changed_files_and_writes_a_manifest() {
+        let root = tempdir().unwrap();
+        let workspace =
+            workspace_with(&[("pagoda.vox.json", "{\"version\":1}"), ("notes.md", "# hi")]);
+        let changed = vec!["pagoda.vox.json".to_string(), "notes.md".to_string()];
+        let manifest = capture_cell_artifacts(
+            root.path(),
+            "run-1",
+            "run-1:agent:pagoda",
+            Some(workspace.path()),
+            &changed,
+            &[],
+        )
+        .unwrap();
+        assert!(manifest.workspace_present);
+        assert_eq!(manifest.files.len(), 2);
+        assert!(manifest.skipped.is_empty());
+        let listed = read_cell_manifest(root.path(), "run-1", "run-1:agent:pagoda")
+            .unwrap()
+            .expect("manifest");
+        assert_eq!(listed.files, manifest.files);
+        let (bytes, mime) = read_cell_artifact(
+            root.path(),
+            "run-1",
+            "run-1:agent:pagoda",
+            "pagoda.vox.json",
+        )
+        .unwrap();
+        assert_eq!(mime, "application/json");
+        assert_eq!(bytes, b"{\"version\":1}");
+    }
+
+    #[test]
+    fn capture_skips_unsupported_and_escaping_paths_with_reasons() {
+        let root = tempdir().unwrap();
+        let workspace = workspace_with(&[("data.bin", "binary"), ("ok.json", "{}")]);
+        let changed = vec![
+            "data.bin".to_string(),
+            "../escape.json".to_string(),
+            "ok.json".to_string(),
+        ];
+        let manifest = capture_cell_artifacts(
+            root.path(),
+            "run-2",
+            "run-2:agent:t",
+            Some(workspace.path()),
+            &changed,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(manifest.files.len(), 1);
+        assert_eq!(manifest.files[0].path, "ok.json");
+        let reasons: Vec<&str> = manifest
+            .skipped
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert!(reasons.contains(&"data.bin"));
+        assert!(reasons.contains(&"../escape.json"));
+        assert!(manifest
+            .skipped
+            .iter()
+            .any(|entry| entry.reason.contains("unsupported file type")));
+        assert!(manifest
+            .skipped
+            .iter()
+            .any(|entry| entry.reason.contains("escapes the cell directory")));
+    }
+
+    #[test]
+    fn capture_carries_the_fixture_files_beside_the_artifact() {
+        // A page that imports its vendored library is only viewable if the
+        // library travels with it. The manifest marks those rows so the file
+        // list never reads as if the model wrote three.js.
+        let root = tempdir().unwrap();
+        let workspace = workspace_with(&[
+            ("pagoda.html", "<html></html>"),
+            (
+                "fixtures/jade-pagoda-garden/vendor/three.module.js",
+                "export {};",
+            ),
+            ("fixtures/jade-pagoda-garden/.gitignore", "ignored"),
+        ]);
+        let fixtures = fixture_file_list(workspace.path(), Some("fixtures/jade-pagoda-garden"));
+        assert_eq!(
+            fixtures,
+            vec!["fixtures/jade-pagoda-garden/vendor/three.module.js".to_string()],
+            "dotfiles are plumbing, not artifacts"
+        );
+        let manifest = capture_cell_artifacts(
+            root.path(),
+            "run-5",
+            "run-5:agent:t",
+            Some(workspace.path()),
+            &["pagoda.html".to_string()],
+            &fixtures,
+        )
+        .unwrap();
+        let page = manifest
+            .files
+            .iter()
+            .find(|file| file.path == "pagoda.html")
+            .expect("the agent's page is captured");
+        assert!(!page.fixture);
+        let library = manifest
+            .files
+            .iter()
+            .find(|file| file.path.ends_with("three.module.js"))
+            .expect("the vendored library must travel with the page");
+        assert!(
+            library.fixture,
+            "a fixture row is marked so the list stays honest"
+        );
+        assert_eq!(library.mime, "text/javascript");
+        // The bytes are really there, beside the page they serve.
+        assert!(cell_dir(root.path(), "run-5", "run-5:agent:t")
+            .join("fixtures/jade-pagoda-garden/vendor/three.module.js")
+            .is_file());
+    }
+
+    #[test]
+    fn capture_records_a_missing_workspace_instead_of_failing() {
+        let root = tempdir().unwrap();
+        let manifest =
+            capture_cell_artifacts(root.path(), "run-3", "run-3:agent:t", None, &[], &[]).unwrap();
+        assert!(!manifest.workspace_present);
+        assert!(manifest.files.is_empty());
+        assert!(read_cell_manifest(root.path(), "run-3", "run-3:agent:t")
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn reads_reject_traversal_the_manifest_and_the_manifest_file() {
+        let root = tempdir().unwrap();
+        let workspace = workspace_with(&[("ok.json", "{}")]);
+        capture_cell_artifacts(
+            root.path(),
+            "run-4",
+            "run-4:agent:t",
+            Some(workspace.path()),
+            &["ok.json".to_string()],
+            &[],
+        )
+        .unwrap();
+        for bad in ["../ok.json", "/etc/passwd", "", "manifest.json"] {
+            let result = read_cell_artifact(root.path(), "run-4", "run-4:agent:t", bad);
+            assert!(result.is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn viewer_document_injects_the_model_and_refuses_non_voxel_json() {
+        let model = r##"{"version":1,"size":{"x":2,"y":3,"z":2},"palette":{"wall":"#ffffff"},"blocks":[{"x":0,"y":0,"z":0,"c":"wall"}]}"##;
+        let document = voxel_viewer_document(model, "pagoda <five>").expect("viewer doc");
+        // The injected model is how the page skips the fixture's sibling fetch.
+        assert!(document.contains("window.__VOXEL_MODEL__ = {"));
+        assert!(document.contains("\"blocks\""));
+        assert!(document.contains("<title>pagoda &lt;five&gt;</title>"));
+        // A payload that could close the script tag is escaped.
+        let hostile = r#"{"blocks":[{"x":0,"y":0,"z":0,"c":"</script>"}]}"#;
+        let escaped = voxel_viewer_document(hostile, "t").expect("viewer doc");
+        assert!(!escaped.contains("c\":\"</script>"));
+        // Not voxel data → no document, so the caller stores the file as-is.
+        assert!(voxel_viewer_document(r#"{"ok":true}"#, "t").is_none());
+        assert!(voxel_viewer_document("not json", "t").is_none());
+    }
+
+    #[test]
+    fn a_cell_with_no_capture_lists_nothing() {
+        let root = tempdir().unwrap();
+        assert!(read_cell_manifest(root.path(), "run-x", "cell-x")
+            .unwrap()
+            .is_none());
+    }
+}

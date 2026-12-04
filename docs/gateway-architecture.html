@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OxAgent Gateway Architecture</title>
+  <style>
+    :root {
+      --paper: #fffaf0;
+      --card: #fffdf8;
+      --ink: #20252d;
+      --muted: #656b73;
+      --line: #d8d0c1;
+      --blue: #2f6fed;
+      --teal: #16887a;
+      --coral: #d95d46;
+      --gold: #c28a16;
+      --green: #3d8b4a;
+      --shadow: rgba(32, 37, 45, 0.12);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(circle at 1px 1px, rgba(32, 37, 45, 0.08) 1px, transparent 0) 0 0 / 22px 22px,
+        linear-gradient(135deg, #f6eddd, #fffaf0 52%, #eef6f3);
+    }
+
+    .page {
+      width: min(1380px, calc(100vw - 32px));
+      margin: 20px auto;
+      padding: 28px;
+      background: rgba(255, 253, 248, 0.9);
+      border: 2px solid rgba(32, 37, 45, 0.16);
+      border-radius: 28px;
+      box-shadow: 0 24px 70px var(--shadow);
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      gap: 28px;
+      align-items: end;
+      margin-bottom: 24px;
+    }
+
+    h1 {
+      margin: 0;
+      max-width: 920px;
+      font-size: clamp(34px, 5vw, 66px);
+      line-height: 0.98;
+    }
+
+    .subtitle {
+      max-width: 850px;
+      margin: 12px 0 0;
+      color: var(--muted);
+      font-size: 18px;
+      line-height: 1.5;
+    }
+
+    .stamp {
+      flex: 0 0 auto;
+      padding: 12px 16px;
+      color: var(--coral);
+      border: 3px solid currentColor;
+      border-radius: 16px;
+      transform: rotate(2deg);
+      font: 700 14px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+      text-align: center;
+      text-transform: uppercase;
+    }
+
+    .flow {
+      display: grid;
+      grid-template-columns: 1fr 56px 1.2fr 56px 1.1fr;
+      align-items: stretch;
+      gap: 12px;
+      padding: 22px;
+      border: 3px solid rgba(32, 37, 45, 0.25);
+      border-radius: 24px;
+      background:
+        linear-gradient(90deg, rgba(32, 37, 45, 0.04) 1px, transparent 1px) 0 0 / 44px 44px,
+        linear-gradient(rgba(32, 37, 45, 0.04) 1px, transparent 1px) 0 0 / 44px 44px,
+        var(--paper);
+    }
+
+    .column {
+      display: grid;
+      gap: 14px;
+      align-content: start;
+    }
+
+    .arrow {
+      display: grid;
+      place-items: center;
+      color: var(--blue);
+      font-size: 42px;
+      font-weight: 800;
+    }
+
+    .card {
+      padding: 18px;
+      background: var(--card);
+      border: 2px solid var(--line);
+      border-radius: 18px;
+      box-shadow: 0 8px 22px rgba(32, 37, 45, 0.08);
+    }
+
+    .card.primary { border-color: var(--blue); }
+    .card.gateway { border-color: var(--coral); }
+    .card.runtime { border-color: var(--teal); }
+    .card.store { border-color: var(--green); }
+    .card.audit-trail { border-color: var(--gold); }
+
+    h2, h3 { margin: 0; }
+    h2 { font-size: 22px; }
+    h3 { font-size: 16px; }
+
+    .card p {
+      margin: 8px 0 0;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .card ul {
+      margin: 10px 0 0;
+      padding-left: 20px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    code {
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--ink);
+      background: rgba(47, 111, 237, 0.08);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.92em;
+    }
+
+    .lane {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 10px;
+      margin-top: 18px;
+    }
+
+    .step {
+      position: relative;
+      min-height: 118px;
+      padding: 16px 14px;
+      border: 2px solid var(--line);
+      border-radius: 16px;
+      background: var(--card);
+    }
+
+    .step:not(:last-child)::after {
+      content: ">";
+      position: absolute;
+      top: 40px;
+      right: -18px;
+      z-index: 2;
+      color: var(--blue);
+      font-size: 24px;
+      font-weight: 800;
+    }
+
+    .number {
+      display: inline-grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      margin-bottom: 8px;
+      color: white;
+      border-radius: 50%;
+      background: var(--blue);
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    .step p {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.4;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-top: 18px;
+    }
+
+    table {
+      width: 100%;
+      margin-top: 18px;
+      border-collapse: collapse;
+      overflow: hidden;
+      border: 2px solid var(--line);
+      border-radius: 16px;
+      background: var(--card);
+    }
+
+    th, td {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th { background: rgba(47, 111, 237, 0.08); }
+    td { color: var(--muted); }
+    tr:last-child td { border-bottom: 0; }
+
+    .footnote {
+      margin: 16px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    @media (max-width: 1050px) {
+      .flow { grid-template-columns: 1fr; }
+      .arrow { transform: rotate(90deg); min-height: 40px; }
+      .lane { grid-template-columns: repeat(2, 1fr); }
+      .step::after { display: none; }
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 680px) {
+      .page { width: calc(100vw - 16px); padding: 16px; }
+      header { display: block; }
+      .stamp { width: fit-content; margin-top: 18px; }
+      .lane { grid-template-columns: 1fr; }
+      table { font-size: 13px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <div>
+        <h1>OxAgent Gateway Architecture</h1>
+        <p class="subtitle">The gateway is the authenticated transport and worker process behind OxAgent's desktop app and CLI. It owns background queue draining and session schedules, and calls the same service, benchmark, agent, and SQLite layers that the CLI can use in-process.</p>
+      </div>
+      <div class="stamp">benchmark-first<br>Axum + SQLite</div>
+    </header>
+
+    <section class="flow" aria-label="OxAgent runtime overview">
+      <div class="column">
+        <article class="card primary">
+          <h2>Client Surfaces</h2>
+          <p>Two supported clients over one set of Rust crates and one SQLite database.</p>
+          <ul>
+            <li>Tauri desktop app</li>
+            <li><code>oxagent</code> CLI</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>Desktop Gateway Bridge</h3>
+          <p>The Tauri shell verifies OxAgent's loopback health route, starts <code>oxagent gateway start</code> when needed, and proxies HTTP and streaming chat only to loopback addresses.</p>
+        </article>
+      </div>
+
+      <div class="arrow" aria-hidden="true">&gt;</div>
+
+      <div class="column">
+        <article class="card gateway">
+          <h2>Authenticated Axum Gateway</h2>
+          <p>Combines REST, WebSocket events, provider management, and the OpenAI-compatible proxy on one listener.</p>
+          <ul>
+            <li><code>/health</code> and <code>/api/v1/health</code> are open</li>
+            <li>REST requires Bearer token or <code>x-api-key</code>; WebSocket requires Bearer authentication</li>
+            <li>Non-loopback binding rejects the default token</li>
+          </ul>
+          <p>The routes are an application boundary, not a public custom-client contract. There is no custom-client enrollment or scoped integration-token flow; giving another process the gateway token gives it access to the protected OxAgent surface.</p>
+        </article>
+        <article class="card runtime">
+          <h3>Benchmark Service</h3>
+          <p>Transport-neutral service functions snapshot queued definitions, resolve targets, drain queued runs, and launch the shared benchmark runner behind the <code>BenchmarkAgentInvoker</code> seam.</p>
+        </article>
+        <article class="card">
+          <h3>Supporting Surfaces</h3>
+          <p>Sessions, direct agent runs, schedules, Flight Recorder queries, live events, streaming chat, and OpenAI-compatible completion routes use the same agent pool and memory store.</p>
+        </article>
+      </div>
+
+      <div class="arrow" aria-hidden="true">&gt;</div>
+
+      <div class="column">
+        <article class="card runtime">
+          <h2>Agent Pool + Providers</h2>
+          <p>Configured provider profiles represent local, cloud, or auto-routed targets. The benchmark runner invokes task samples through the same task-scoped agent loop used by in-process CLI runs.</p>
+        </article>
+        <article class="card audit-trail">
+          <h3>Guarded Tools + Receipts</h3>
+          <p>Allowed tools are declared per task. Workspace boundaries, protected paths, sandbox settings, and command approvals remain active. Flight receipts provide the scoring audit trail.</p>
+        </article>
+        <article class="card store">
+          <h3>SQLite</h3>
+          <p>Stores benchmark definitions, runs, task outcomes, scorecards, sessions, receipts, and work records using WAL mode and foreign keys. Provider profiles remain in config.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="lane" aria-label="Benchmark run lifecycle">
+      <article class="step">
+        <span class="number">1</span>
+        <h3>Store Definition</h3>
+        <p>Validate task prompts, tools, limits, protected paths, fixtures, and scoring rules.</p>
+      </article>
+      <article class="step">
+        <span class="number">2</span>
+        <h3>Create Run</h3>
+        <p>Snapshot the current definition into a durable <code>queued</code> row and return its run id.</p>
+      </article>
+      <article class="step">
+        <span class="number">3</span>
+        <h3>Expand Matrix</h3>
+        <p>Expand task × target cells and execute five samples per cell by default.</p>
+      </article>
+      <article class="step">
+        <span class="number">4</span>
+        <h3>Execute Samples</h3>
+        <p>Use isolated sample sessions plus task policies, timeouts, and an isolated cell workspace when the task needs one.</p>
+      </article>
+      <article class="step">
+        <span class="number">5</span>
+        <h3>Score Audit Trail</h3>
+        <p>Score response rules and execution checks per sample, then decide the cell by majority vote.</p>
+      </article>
+      <article class="step">
+        <span class="number">6</span>
+        <h3>Persist Results</h3>
+        <p>Persist every completed cell, then write terminal status, scorecard, and bootstrap score interval.</p>
+      </article>
+    </section>
+
+    <section class="grid" aria-label="Architecture guarantees">
+      <article class="card">
+        <h2>Durability</h2>
+        <ul>
+          <li>Progress is persisted after every task result.</li>
+          <li>Interrupted runs are re-queued and skip completed cells.</li>
+          <li>SQLite leases enforce the configured cross-process concurrency ceiling.</li>
+        </ul>
+      </article>
+      <article class="card">
+        <h2>Isolation</h2>
+        <ul>
+          <li>Each task uses a separate hidden execution session.</li>
+          <li>Only declared tools are available to the task.</li>
+          <li>Protected paths and command approval still apply.</li>
+        </ul>
+      </article>
+      <article class="card">
+        <h2>Observability</h2>
+        <ul>
+          <li>Runs expose status and task-level progress.</li>
+          <li>Flight receipts retain the execution audit trail.</li>
+          <li>In-app scorecards explain outcomes and expose the task audit trail.</li>
+        </ul>
+      </article>
+    </section>
+
+    <table aria-label="Gateway route groups">
+      <thead>
+        <tr><th>Route group</th><th>Responsibility</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>/api/v1/benchmarks*</code><br><code>/api/v1/benchmark-authoring</code></td><td>Validated benchmark definitions, templates, fixtures, tools, and scoring presets.</td></tr>
+        <tr><td><code>/api/v1/benchmark-runs*</code><br><code>/api/v1/benchmark-results</code></td><td>Run status, task outcomes, and scorecards.</td></tr>
+        <tr><td><code>/api/v1/provider-config*</code><br><code>/api/v1/fleet</code></td><td>Provider profiles, model discovery, default selection, routing metadata, and health.</td></tr>
+        <tr><td><code>/api/v1/flight-recorder/receipts*</code></td><td>Audit-trail lookup for benchmark samples and direct-agent execution.</td></tr>
+        <tr><td><code>/api/v1/sessions*</code></td><td>Direct-agent sessions, streaming messages, work state, guidance, and schedules.</td></tr>
+        <tr><td><code>/v1/chat/completions</code><br><code>/v1/models</code></td><td>Authenticated OpenAI-compatible proxy surface.</td></tr>
+        <tr><td><code>/ws</code></td><td>Authenticated control messages, direct replies, approvals, and live events.</td></tr>
+      </tbody>
+    </table>
+
+    <p class="footnote">Desktop and CLI are the supported clients. A normal CLI run delegates to the authenticated gateway when it is reachable and otherwise executes locally. <code>--background</code> ensures a managed gateway; <code>--in-process</code> forces the shared local service/runner path.</p>
+  </main>
+</body>
+</html>

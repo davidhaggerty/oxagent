@@ -1,0 +1,129 @@
+# OxAgent example config — a working shape, not a loaded default. Every key,
+# default, and note lives in docs/config-reference.md.
+
+[gateway]
+# Browser access follows pairing by default. An explicit true always serves
+# the embedded bundle; false disables browser access even during pairing.
+# web_ui = false
+port = 18789
+bind = "127.0.0.1"
+
+[gateway.auth]
+# No token: a random per-boot token lands in <config_dir>/gateway-token.
+# token = "my-explicit-secret"
+
+[gateway.runtime]
+background_refresh_seconds = 60
+provider_health_refresh_seconds = 60
+benchmark_default_samples = 1
+inbox_max_attempts = 5
+inbox_retry_backoff_seconds = 30
+inbox_autonomous_attempt_multiplier = 4
+
+[agent]
+model = "auto"
+workspace = "/tmp/oxmark/workspace"
+memory_path = "db/memory.db"
+# Default-agent turn ceiling; a selected profile replaces it.
+max_iterations = 1234
+# 0.0 = deterministic tool calling (the agentic-coding norm).
+temperature = 0.0
+max_history_window = 40
+max_tool_output_chars = 4000
+compact_mode = false
+inline_images = true
+send_reasoning_in_history = true
+
+[agent.loop]
+# Loop budget an unprofiled run is built with; profiles overwrite it.
+max_turns = 200
+compression_threshold = 0.5
+protect_last_n = 20
+# Operator voice (bundled: concise, mentor, hype, socratic).
+# persona = "hype"
+
+[multi_agent]
+default_agent = "local"
+
+[multi_agent.agents.local]
+name = "Local"
+
+[multi_agent.agents.local.provider]
+base_url = "http://localhost:1234/v1"
+model = "auto"
+temperature = 0.0
+timeout_seconds = 90
+max_retries = 3
+provider_type = "local"
+api_mode = "chat_completions"
+experimental_text_tool_protocol = false
+recover_leaked_tool_calls = false
+
+[multi_agent.agents.local.behavior]
+max_iterations = 1234
+max_history_window = 40
+max_tool_output_chars = 4000
+compact_mode = false
+inline_images = true
+
+[tools]
+disabled = []
+
+[tools.overrides]
+
+[security]
+sandbox_mode = "non-main"
+approval_policy = "prompt"
+# Approval shortcuts and hard blocks (Settings → Advanced → Command approvals).
+approved_command_prefixes = []  # e.g. ["cargo test", "npm run lint"]
+denied_command_prefixes = []    # e.g. ["git push", "rm"]
+
+[swarm]
+default_workers = 3
+max_workers = 64
+preserve_worktrees = false
+wave_retention = 100
+planner_probe = true
+ramp_initial = 5
+ramp_delay_ms = 700
+flow_shrink_cooldown_ms = 30_000
+flow_quiet_grow_ms = 180_000
+flow_max_requeues = 2
+max_task_chars = 8000
+# Per child execution attempt, independent of the parent watchdog.
+child_wall_clock_seconds = 3600
+
+[consult]
+enabled = true
+big_brain_access = "read_only"
+
+[brain_router]
+enabled = false
+engine = "prompt"
+prefer_local = true
+max_message_chars = 4000
+
+[web_search]
+enabled = true
+provider = "duckduckgo"
+max_results = 8
+
+[features]
+
+[memory.retention]
+run_diagnostics_days = 30
+benchmark_runs_days = 0
+archived_session_days = 0
+backup_files_days = 90
+goal_events_days = 30
+sweep_interval_hours = 24
+
+[goal]
+enabled = true
+continuation_enabled = true
+max_iterations = 1600
+failure_pause_threshold = 3
+verify_enabled = true
+
+[command_center]
+stalled_after_minutes = 120

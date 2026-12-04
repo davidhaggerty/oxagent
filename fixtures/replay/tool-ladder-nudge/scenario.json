@@ -1,0 +1,69 @@
+{
+  "name": "tool-ladder-nudge",
+  "terminal_finish_reason": "stop",
+  "tool_sequence": [
+    "read"
+  ],
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are OxLoop. Inspect before answering.",
+          "tool_calls": [],
+          "tool_call_id": null
+        },
+        {
+          "role": "user",
+          "content": "What does a.txt say?",
+          "tool_calls": [],
+          "tool_call_id": null
+        }
+      ],
+      "tools": [
+        "read",
+        "grep"
+      ]
+    },
+    {
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are OxLoop. Inspect before answering.",
+          "tool_calls": [],
+          "tool_call_id": null
+        },
+        {
+          "role": "user",
+          "content": "What does a.txt say?",
+          "tool_calls": [],
+          "tool_call_id": null
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_read_1",
+              "name": "read",
+              "arguments": {
+                "path": "a.txt"
+              }
+            }
+          ],
+          "tool_call_id": null
+        },
+        {
+          "role": "tool",
+          "content": "alpha beta",
+          "tool_calls": [],
+          "tool_call_id": "call_read_1"
+        }
+      ],
+      "tools": [
+        "read",
+        "grep"
+      ]
+    }
+  ]
+}

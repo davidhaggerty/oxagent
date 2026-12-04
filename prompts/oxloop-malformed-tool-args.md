@@ -1,0 +1,1 @@
+Your previous tool call had malformed JSON arguments and was rejected by the provider: {error}. Retry the tool call with valid JSON — ensure every string value is properly escaped (quotes, backslashes, newlines) and the arguments object is well-formed. Do not repeat the exact same payload.

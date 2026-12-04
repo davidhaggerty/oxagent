@@ -1,0 +1,136 @@
+name: CI (minimal)
+
+# Cheap Linux + Windows signal for day-to-day work: formatting, the workspace
+# check (plus clippy on request), and the desktop shell — the leg that proves
+# whisper.cpp and the Tauri build on Windows and WebKitGTK on Linux. The full
+# ci.yml keeps macOS (billed at 10x), the rendered a11y sweep, and the slower
+# legs. Dispatch-only, matching this repository's CI policy (#285).
+on:
+  workflow_dispatch:
+    inputs:
+      clippy:
+        description: 'Run clippy -D warnings (slower, catches platform-only lints)'
+        type: boolean
+        default: true
+      shell:
+        description: 'Check and test the Tauri desktop shell'
+        type: boolean
+        default: true
+
+concurrency:
+  group: ci-min-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.platform }})
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+          components: clippy, rustfmt
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config bubblewrap
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check workspace
+        run: cargo check --workspace
+
+      - name: Clippy
+        if: inputs.clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  shell:
+    name: Desktop shell (${{ matrix.platform }})
+    if: inputs.shell
+    runs-on: ${{ matrix.platform }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/oxagent-desktop-tauri/src-tauri
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/oxagent-desktop-tauri/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/oxagent-desktop-tauri
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: apps/oxagent-desktop-tauri
+        run: npm run web:build
+
+      # WebKitGTK is the shell's webview; libasound2-dev is the speech plugin's
+      # audio backend (alsa-sys), and libclang-dev plus cmake build whisper.cpp
+      # through bindgen. Without these the shell stops inside a dependency's
+      # build script before any shell source is compiled.
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libgtk-3-dev libglib2.0-dev librsvg2-dev patchelf pkg-config libasound2-dev libssl-dev libclang-dev cmake
+
+      # The build script fails when the bundled gateway glob matches nothing.
+      # A placeholder keeps the check about the shell, not about packaging.
+      - name: Stage gateway resource
+        shell: bash
+        run: |
+          mkdir -p apps/oxagent-desktop-tauri/src-tauri/resources
+          touch apps/oxagent-desktop-tauri/src-tauri/resources/oxagent
+          node scripts/prepare-release-resources.mjs
+
+      # whisper-rs-sys runs bindgen, which needs the LLVM that ships on the
+      # Windows runner; the path is spelled out because bindgen does not probe
+      # Program Files. Linux finds libclang through the distro packages.
+      - name: Point bindgen at the runner's LLVM
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+
+      - name: Check shell
+        working-directory: apps/oxagent-desktop-tauri/src-tauri
+        run: cargo check
+
+      - name: Test shell
+        working-directory: apps/oxagent-desktop-tauri/src-tauri
+        run: cargo test

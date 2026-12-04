@@ -1,0 +1,20 @@
+[package]
+name = "git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Git worktree and repo-status primitives for isolated agent runs"
+
+[dependencies]
+tokio = { workspace = true }
+tracing = { workspace = true }
+dirs = { workspace = true }
+
+# Local dependencies
+shared = { path = "../shared" }
+
+[dev-dependencies]
+tempfile = { workspace = true }

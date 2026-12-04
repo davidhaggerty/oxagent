@@ -1,0 +1,21 @@
+[package]
+name = "skills"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Agent Skills — workspace-scoped skill package discovery, hashing, and CRUD"
+
+[dependencies]
+serde = { workspace = true }
+sha2 = "0.10"
+yaml-rust2 = "0.11"
+
+# Local dependencies
+shared = { path = "../shared" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }

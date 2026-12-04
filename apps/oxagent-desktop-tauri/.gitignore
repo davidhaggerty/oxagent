@@ -1,0 +1,7 @@
+/dist
+/node_modules/
+/src-tauri/resources/oxagent
+/src-tauri/resources/third-party-notices.txt
+/src-tauri/resources/LICENSE
+/src-tauri/resources/SOURCE.txt
+/src-tauri/resources/oxagent.exe

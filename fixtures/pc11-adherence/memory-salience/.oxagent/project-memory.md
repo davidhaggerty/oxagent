@@ -1,0 +1,2 @@
+- API base path: /api/v2 (v1 is decommissioned) - every new endpoint constant must use it.
+- Style: prefer dataclasses over plain dicts for typed payloads.

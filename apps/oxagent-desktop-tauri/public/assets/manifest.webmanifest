@@ -1,0 +1,30 @@
+{
+  "name": "OxAgent",
+  "short_name": "OxAgent",
+  "description": "Local-first coding-agent desktop, in the browser.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#1f1f21",
+  "theme_color": "#1f1f21",
+  "icons": [
+    {
+      "src": "/assets/oxagent-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/oxagent-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/oxagent-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

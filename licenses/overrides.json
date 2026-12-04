@@ -1,0 +1,642 @@
+{
+  "clipboard-win@5.4.1": {
+    "repository": "https://github.com/DoumanAsh/clipboard-win",
+    "revision": "3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342",
+    "files": [
+      {
+        "path": "licenses/upstream/c9bff75738922193-LICENSE.txt",
+        "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+        "url": "https://github.com/DoumanAsh/clipboard-win/blob/3b27cf2bfd1adcfa6e0264eb51c1025ddaf0f342/LICENSE"
+      }
+    ]
+  },
+  "clipboard-win@5.4.3": {
+    "repository": "https://github.com/DoumanAsh/clipboard-win",
+    "revision": "ed27008ae5d1f10cfbb266de039f0fb35fd05a56",
+    "files": [
+      {
+        "path": "licenses/upstream/c9bff75738922193-LICENSE.txt",
+        "sha256": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566",
+        "url": "https://github.com/DoumanAsh/clipboard-win/blob/ed27008ae5d1f10cfbb266de039f0fb35fd05a56/LICENSE"
+      }
+    ]
+  },
+  "include_dir@0.7.4": {
+    "repository": "https://github.com/Michael-F-Bryan/include_dir",
+    "revision": "d742c6fffce99ee89da91b934e7ce6fb2a82680c",
+    "files": [
+      {
+        "path": "licenses/upstream/9369f62987b3a116-LICENSE.txt",
+        "sha256": "9369f62987b3a116111f2edfdc4cc72633e44ddc94d5d0c68659cf537b76a31f",
+        "url": "https://github.com/Michael-F-Bryan/include_dir/blob/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE"
+      }
+    ]
+  },
+  "include_dir_macros@0.7.4": {
+    "repository": "https://github.com/Michael-F-Bryan/include_dir",
+    "revision": "d742c6fffce99ee89da91b934e7ce6fb2a82680c",
+    "files": [
+      {
+        "path": "licenses/upstream/9369f62987b3a116-LICENSE.txt",
+        "sha256": "9369f62987b3a116111f2edfdc4cc72633e44ddc94d5d0c68659cf537b76a31f",
+        "url": "https://github.com/Michael-F-Bryan/include_dir/blob/d742c6fffce99ee89da91b934e7ce6fb2a82680c/LICENSE"
+      }
+    ]
+  },
+  "serial@0.4.0": {
+    "repository": "https://github.com/dcuddeback/serial-rs",
+    "revision": "7ed6540c2789b7c7365cd7a89fcb7bac7c567de8",
+    "files": [
+      {
+        "path": "licenses/upstream/871afd9d691846de-LICENSE.txt",
+        "sha256": "871afd9d691846de71e0b83812ba9c7ff00bc7b3ad102dedcaa109f2246d52ad",
+        "url": "https://github.com/dcuddeback/serial-rs/blob/7ed6540c2789b7c7365cd7a89fcb7bac7c567de8/LICENSE"
+      }
+    ]
+  },
+  "yaml-rust2@0.11.0": {
+    "repository": "https://github.com/Ethiraric/yaml-rust2",
+    "revision": "635ffd17f2bf3c095c8881b53441a7c3d968775f",
+    "files": [
+      {
+        "path": "licenses/upstream/278f0e5c23f023a2-Apache-LICENSE.txt",
+        "sha256": "278f0e5c23f023a2f1af8d528dd5c29dc3a5ea2dd63558aa8d4f077c09e037c7",
+        "url": "https://github.com/Ethiraric/yaml-rust2/blob/635ffd17f2bf3c095c8881b53441a7c3d968775f/Apache-LICENSE"
+      },
+      {
+        "path": "licenses/upstream/3dd30063cdb4a378-MIT-LICENSE.txt",
+        "sha256": "3dd30063cdb4a378736348c215cb84b78b0711ba7e39903162cae5ce71dc9757",
+        "url": "https://github.com/Ethiraric/yaml-rust2/blob/635ffd17f2bf3c095c8881b53441a7c3d968775f/MIT-LICENSE"
+      }
+    ]
+  },
+  "yasna@0.5.2": {
+    "repository": "https://github.com/qnighy/yasna.rs",
+    "revision": "b7e65f9a4c317494cce2d18ea02b3d6eaaea7985",
+    "files": [
+      {
+        "path": "licenses/upstream/a60eea8175145316-LICENSE-APACHE.txt",
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "url": "https://github.com/qnighy/yasna.rs/blob/b7e65f9a4c317494cce2d18ea02b3d6eaaea7985/LICENSE-APACHE"
+      },
+      {
+        "path": "licenses/upstream/2a7df90e60fd5512-LICENSE-MIT.txt",
+        "sha256": "2a7df90e60fd5512b8bca35d3ce90e068f21c52d962855053fd1d9e2e7ca0f16",
+        "url": "https://github.com/qnighy/yasna.rs/blob/b7e65f9a4c317494cce2d18ea02b3d6eaaea7985/LICENSE-MIT"
+      }
+    ]
+  },
+  "alloc-stdlib@0.2.2": {
+    "repository": "https://github.com/dropbox/rust-alloc-no-stdlib",
+    "revision": "6032b6a9b20e03737135c55a0270ccffcc1438ef",
+    "files": [
+      {
+        "path": "licenses/upstream/c0c56f26d9c051ca-LICENSE.txt",
+        "sha256": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
+        "url": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/6032b6a9b20e03737135c55a0270ccffcc1438ef/LICENSE"
+      }
+    ]
+  },
+  "block2@0.6.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "b4167b582b2f75f9a1be75495c41b765344fd03c",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/b4167b582b2f75f9a1be75495c41b765344fd03c/LICENSE.md"
+      }
+    ]
+  },
+  "dispatch2@0.3.1": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "8852b424193ca41602281b3d7540d7c8ed51e49a",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md"
+      }
+    ]
+  },
+  "dlopen2@0.8.2": {
+    "repository": "https://github.com/OpenByteDev/dlopen2",
+    "revision": "cc80e4a0a90d499b677fdf7743699b4b3a43a989",
+    "files": [
+      {
+        "path": "licenses/upstream/39fa265207450e77-LICENSE.txt",
+        "sha256": "39fa265207450e77c62e90c5594a06c085b655d8374c7ced4bf7894b6bd95dd2",
+        "url": "https://github.com/OpenByteDev/dlopen2/blob/cc80e4a0a90d499b677fdf7743699b4b3a43a989/LICENSE"
+      }
+    ]
+  },
+  "dlopen2_derive@0.4.3": {
+    "repository": "https://github.com/OpenByteDev/dlopen2",
+    "revision": "cc80e4a0a90d499b677fdf7743699b4b3a43a989",
+    "files": [
+      {
+        "path": "licenses/upstream/39fa265207450e77-LICENSE.txt",
+        "sha256": "39fa265207450e77c62e90c5594a06c085b655d8374c7ced4bf7894b6bd95dd2",
+        "url": "https://github.com/OpenByteDev/dlopen2/blob/cc80e4a0a90d499b677fdf7743699b4b3a43a989/LICENSE"
+      }
+    ]
+  },
+  "objc2@0.6.4": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "8852b424193ca41602281b3d7540d7c8ed51e49a",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-app-kit@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-cloud-kit@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-core-data@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-core-foundation@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-core-graphics@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-core-image@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-core-text@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-core-video@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-encode@4.1.0": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-exception-helper@0.1.1": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-foundation@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-javascript-core@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-osa-kit@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-quartz-core@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-security@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-web-kit@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md.txt",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "plist@1.9.0": {
+    "repository": "https://github.com/ebarnard/rust-plist/",
+    "revision": "06a7be6505196c818fb489082886b689ccb0cb63",
+    "files": [
+      {
+        "path": "licenses/upstream/5b0ae40d1a35f7ae-LICENCE.txt",
+        "sha256": "5b0ae40d1a35f7ae6591a28e44771240e6a88cb03a66c9189a45b9681639b466",
+        "url": "https://github.com/ebarnard/rust-plist/blob/06a7be6505196c818fb489082886b689ccb0cb63/LICENCE"
+      }
+    ]
+  },
+  "tauri-plugin@2.6.3": {
+    "repository": "https://github.com/tauri-apps/tauri",
+    "revision": "6f6ab1207bb3923c2721fbc67d2fdb1c8deb0c7a",
+    "files": [
+      {
+        "path": "licenses/upstream/5e834fe9788c5242-LICENSE.spdx.txt",
+        "sha256": "5e834fe9788c524210deda859c46a550ffa5aa0cba9ea0572f0d81120e97c008",
+        "url": "https://github.com/tauri-apps/tauri/blob/6f6ab1207bb3923c2721fbc67d2fdb1c8deb0c7a/LICENSE.spdx"
+      },
+      {
+        "path": "licenses/upstream/0d542e0c8804e39a-LICENSE_APACHE-2.0.txt",
+        "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "url": "https://github.com/tauri-apps/tauri/blob/6f6ab1207bb3923c2721fbc67d2fdb1c8deb0c7a/LICENSE_APACHE-2.0"
+      },
+      {
+        "path": "licenses/upstream/9dd42ea92cff2ede-LICENSE_MIT.txt",
+        "sha256": "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d",
+        "url": "https://github.com/tauri-apps/tauri/blob/6f6ab1207bb3923c2721fbc67d2fdb1c8deb0c7a/LICENSE_MIT"
+      }
+    ]
+  },
+  "unic-char-property@0.9.0": {
+    "repository": "https://github.com/open-i18n/rust-unic/",
+    "revision": "5878605364af97a3358368a6eaef02104af2e016",
+    "files": [
+      {
+        "path": "licenses/upstream/f5c342c49f3ac804-COPYRIGHT.md.txt",
+        "sha256": "f5c342c49f3ac804f3e8e7bb62a8040a44c50d47bb36902b1abd13f66a1adf8b",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/COPYRIGHT.md"
+      },
+      {
+        "path": "licenses/upstream/a60eea8175145316-LICENSE-APACHE.txt",
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/LICENSE-APACHE"
+      },
+      {
+        "path": "licenses/upstream/23f18e03dc49df91-LICENSE-MIT.txt",
+        "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/LICENSE-MIT"
+      }
+    ]
+  },
+  "unic-char-range@0.9.0": {
+    "repository": "https://github.com/open-i18n/rust-unic/",
+    "revision": "5878605364af97a3358368a6eaef02104af2e016",
+    "files": [
+      {
+        "path": "licenses/upstream/f5c342c49f3ac804-COPYRIGHT.md.txt",
+        "sha256": "f5c342c49f3ac804f3e8e7bb62a8040a44c50d47bb36902b1abd13f66a1adf8b",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/COPYRIGHT.md"
+      },
+      {
+        "path": "licenses/upstream/a60eea8175145316-LICENSE-APACHE.txt",
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/LICENSE-APACHE"
+      },
+      {
+        "path": "licenses/upstream/23f18e03dc49df91-LICENSE-MIT.txt",
+        "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/LICENSE-MIT"
+      }
+    ]
+  },
+  "unic-common@0.9.0": {
+    "repository": "https://github.com/open-i18n/rust-unic/",
+    "revision": "5878605364af97a3358368a6eaef02104af2e016",
+    "files": [
+      {
+        "path": "licenses/upstream/f5c342c49f3ac804-COPYRIGHT.md.txt",
+        "sha256": "f5c342c49f3ac804f3e8e7bb62a8040a44c50d47bb36902b1abd13f66a1adf8b",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/COPYRIGHT.md"
+      },
+      {
+        "path": "licenses/upstream/a60eea8175145316-LICENSE-APACHE.txt",
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/LICENSE-APACHE"
+      },
+      {
+        "path": "licenses/upstream/23f18e03dc49df91-LICENSE-MIT.txt",
+        "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/LICENSE-MIT"
+      }
+    ]
+  },
+  "unic-ucd-ident@0.9.0": {
+    "repository": "https://github.com/open-i18n/rust-unic/",
+    "revision": "8a6ce83063d90b91ae2ce59eddb803edd393fca9",
+    "files": [
+      {
+        "path": "licenses/upstream/f5c342c49f3ac804-COPYRIGHT.md.txt",
+        "sha256": "f5c342c49f3ac804f3e8e7bb62a8040a44c50d47bb36902b1abd13f66a1adf8b",
+        "url": "https://github.com/open-i18n/rust-unic/blob/8a6ce83063d90b91ae2ce59eddb803edd393fca9/COPYRIGHT.md"
+      },
+      {
+        "path": "licenses/upstream/a60eea8175145316-LICENSE-APACHE.txt",
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "url": "https://github.com/open-i18n/rust-unic/blob/8a6ce83063d90b91ae2ce59eddb803edd393fca9/LICENSE-APACHE"
+      },
+      {
+        "path": "licenses/upstream/23f18e03dc49df91-LICENSE-MIT.txt",
+        "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "url": "https://github.com/open-i18n/rust-unic/blob/8a6ce83063d90b91ae2ce59eddb803edd393fca9/LICENSE-MIT"
+      }
+    ]
+  },
+  "unic-ucd-version@0.9.0": {
+    "repository": "https://github.com/open-i18n/rust-unic/",
+    "revision": "5878605364af97a3358368a6eaef02104af2e016",
+    "files": [
+      {
+        "path": "licenses/upstream/f5c342c49f3ac804-COPYRIGHT.md.txt",
+        "sha256": "f5c342c49f3ac804f3e8e7bb62a8040a44c50d47bb36902b1abd13f66a1adf8b",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/COPYRIGHT.md"
+      },
+      {
+        "path": "licenses/upstream/a60eea8175145316-LICENSE-APACHE.txt",
+        "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/LICENSE-APACHE"
+      },
+      {
+        "path": "licenses/upstream/23f18e03dc49df91-LICENSE-MIT.txt",
+        "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "url": "https://github.com/open-i18n/rust-unic/blob/5878605364af97a3358368a6eaef02104af2e016/LICENSE-MIT"
+      }
+    ]
+  },
+  "webview2-com@0.38.2": {
+    "repository": "https://github.com/wravery/webview2-rs",
+    "revision": "b74dc5e2b394044bea5191052868ce7a106c202c",
+    "files": [
+      {
+        "path": "licenses/upstream/0dcf41516e608bbc-LICENSE.txt",
+        "sha256": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
+        "url": "https://github.com/wravery/webview2-rs/blob/b74dc5e2b394044bea5191052868ce7a106c202c/LICENSE"
+      }
+    ]
+  },
+  "webview2-com-macros@0.8.1": {
+    "repository": "https://github.com/wravery/webview2-rs",
+    "revision": "dffa41a8a46d3f5565eefbff2de57d38d399f158",
+    "files": [
+      {
+        "path": "licenses/upstream/0dcf41516e608bbc-LICENSE.txt",
+        "sha256": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
+        "url": "https://github.com/wravery/webview2-rs/blob/dffa41a8a46d3f5565eefbff2de57d38d399f158/LICENSE"
+      }
+    ]
+  },
+  "webview2-com-sys@0.38.2": {
+    "repository": "https://github.com/wravery/webview2-rs",
+    "revision": "b74dc5e2b394044bea5191052868ce7a106c202c",
+    "files": [
+      {
+        "path": "licenses/upstream/0dcf41516e608bbc-LICENSE.txt",
+        "sha256": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
+        "url": "https://github.com/wravery/webview2-rs/blob/b74dc5e2b394044bea5191052868ce7a106c202c/LICENSE"
+      }
+    ]
+  },
+  "dasp_sample@0.11.0": {
+    "repository": "https://github.com/RustAudio/dasp",
+    "revision": "97c3bb9b2363c0b46ac1633858bf1054fd02a980",
+    "files": [
+      {
+        "path": "licenses/upstream/b1d6df41ed3aa968-LICENSE-MIT",
+        "sha256": "b1d6df41ed3aa96806e74c729444d7c121d90e6660a6aed01d298e03fde475a0",
+        "url": "https://github.com/RustAudio/dasp/blob/97c3bb9b2363c0b46ac1633858bf1054fd02a980/LICENSE-MIT"
+      },
+      {
+        "path": "licenses/upstream/756c8d2ab2dc24f2-LICENSE-APACHE",
+        "sha256": "756c8d2ab2dc24f256e1455b5f03937f4933d83d7bc9f2d55009fc962377d512",
+        "url": "https://github.com/RustAudio/dasp/blob/97c3bb9b2363c0b46ac1633858bf1054fd02a980/LICENSE-APACHE"
+      }
+    ]
+  },
+  "objc2-audio-toolbox@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-core-audio-types@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-core-audio@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "objc2-io-kit@0.3.2": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+      }
+    ]
+  },
+  "whisper-rs-sys@0.15.0": {
+    "repository": "https://codeberg.org/tazz4843/whisper-rs",
+    "revision": "7558e1b72f54f2f22a53589afb77e65681834c36",
+    "files": [
+      {
+        "path": "licenses/upstream/f0510d3b9d1223c4-LICENSE.txt",
+        "sha256": "f0510d3b9d1223c45e8fdd2b49270ec8734fff491c7f7d1b948ee70162e1ceff",
+        "url": "https://codeberg.org/tazz4843/whisper-rs/src/commit/7558e1b72f54f2f22a53589afb77e65681834c36/LICENSE"
+      },
+      {
+        "path": "licenses/upstream/e562a2ddfaf82805-whisper.cpp-LICENSE.txt",
+        "sha256": "e562a2ddfaf8280537795ac5ecd34e3012b6582a147ef69ba6a6a5c08c84757d",
+        "url": "https://crates.io/crates/whisper-rs-sys/0.15.0"
+      }
+    ]
+  },
+  "alloc-stdlib@0.3.0": {
+    "repository": "https://github.com/dropbox/rust-alloc-no-stdlib",
+    "revision": "0a81fd6928ea3b33c8cd484aa4575d50ffb98012",
+    "files": [
+      {
+        "path": "licenses/upstream/c0c56f26d9c051ca-LICENSE.txt",
+        "sha256": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
+        "url": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/0a81fd6928ea3b33c8cd484aa4575d50ffb98012/LICENSE"
+      }
+    ]
+  },
+  "objc2@0.6.5": {
+    "repository": "https://github.com/madsmtm/objc2",
+    "revision": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
+    "files": [
+      {
+        "path": "licenses/upstream/7f976f7e9cb2d87d-LICENSE.md",
+        "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+        "url": "https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md"
+      }
+    ]
+  },
+  "tauri-plugin@2.8.0": {
+    "repository": "https://github.com/tauri-apps/tauri",
+    "revision": "9379ff12ec0d87b969bb3e845acc5e34f19f5b31",
+    "files": [
+      {
+        "path": "licenses/upstream/0d542e0c8804e39a-LICENSE_APACHE-2.0.txt",
+        "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "url": "https://github.com/tauri-apps/tauri/blob/9379ff12ec0d87b969bb3e845acc5e34f19f5b31/LICENSE-APACHE-2.0"
+      },
+      {
+        "path": "licenses/upstream/5e834fe9788c5242-LICENSE.spdx.txt",
+        "sha256": "5e834fe9788c524210deda859c46a550ffa5aa0cba9ea0572f0d81120e97c008",
+        "url": "https://github.com/tauri-apps/tauri/blob/9379ff12ec0d87b969bb3e845acc5e34f19f5b31/LICENSE.spdx"
+      },
+      {
+        "path": "licenses/upstream/9dd42ea92cff2ede-LICENSE_MIT.txt",
+        "sha256": "9dd42ea92cff2ede5cd477cbfcce051b2d0115c0ac7f368ee88cb545055dff1d",
+        "url": "https://github.com/tauri-apps/tauri/blob/9379ff12ec0d87b969bb3e845acc5e34f19f5b31/LICENSE-MIT"
+      }
+    ]
+  },
+  "webview2-com-sys@0.39.1": {
+    "repository": "https://github.com/wravery/webview2-rs",
+    "revision": "edc2caf886175ccaebe86078c9cfe1ae2a187328",
+    "files": [
+      {
+        "path": "licenses/upstream/0dcf41516e608bbc-LICENSE.txt",
+        "sha256": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
+        "url": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE"
+      }
+    ]
+  },
+  "webview2-com@0.39.1": {
+    "repository": "https://github.com/wravery/webview2-rs",
+    "revision": "edc2caf886175ccaebe86078c9cfe1ae2a187328",
+    "files": [
+      {
+        "path": "licenses/upstream/0dcf41516e608bbc-LICENSE.txt",
+        "sha256": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
+        "url": "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE"
+      }
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Memory store — persistent conversation history with compaction and recall"
+
+[dependencies]
+# Workspace dependencies
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+rusqlite = { workspace = true }
+r2d2 = { workspace = true }
+r2d2_sqlite = { workspace = true }
+uuid = { workspace = true }
+
+# Local dependencies
+shared = { path = "../shared" }
+
+[dev-dependencies]
+tempfile = { workspace = true }

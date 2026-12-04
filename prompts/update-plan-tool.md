@@ -1,0 +1,1 @@
+Maintain the running plan; replace the whole plan on every call. Each step: imperative `step`, `status` (`pending`/`in_progress`/`completed`), optional `note` (blocker/path/outcome). Exactly one step `in_progress` at a time. The plan persists across compaction and re-injects every turn — use it for any task beyond a couple of steps.

@@ -1,0 +1,11 @@
+-- v60 → v61: provider profile name provenance (`display_name_custom`) — a
+-- profile's name is operator-authored only when they actually wrote one;
+-- otherwise the runtime labels it from the model + role it runs
+-- ("deepseek-v4.1-flash · big brain"), so the label stays true when either
+-- changes.
+--
+-- Existing rows default to 0 (auto): names that were typed into a form that
+-- merely pre-filled them are labels, not choices, and re-deriving them is the
+-- point of the change. The stored name is kept — flipping the flag back is a
+-- one-field edit in the profile form, no data lost.
+ALTER TABLE provider_profiles ADD COLUMN display_name_custom INTEGER NOT NULL DEFAULT 0;

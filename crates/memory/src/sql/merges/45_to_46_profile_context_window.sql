@@ -1,0 +1,1 @@
+ALTER TABLE provider_profiles ADD COLUMN context_window_tokens INTEGER

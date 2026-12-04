@@ -1,0 +1,14 @@
+# Build context for the container image: sources + the scripts the smoke
+# stage needs. Everything heavy or local stays out so the context stays small
+# and no runtime state/secrets ever lands in an image layer.
+*
+!Cargo.lock
+!Cargo.toml
+!crates/
+!prompts/
+!fixtures/
+!docs/gateway-routes.md
+!AGENTS.md
+!default_sysprompt.md
+!scripts/container/fake-provider.py
+!scripts/container/smoke-inner.sh

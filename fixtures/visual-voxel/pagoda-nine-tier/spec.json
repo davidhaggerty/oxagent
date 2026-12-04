@@ -1,0 +1,16 @@
+{
+  "kind": "pagoda",
+  "axis_range": [8, 64],
+  "min_blocks": 2600,
+  "max_blocks": 30000,
+  "eave_margin": 8,
+  "min_eaves": 8,
+  "min_height": 44,
+  "min_aspect": 1.8,
+  "symmetry_floor": 0.9,
+  "min_palette_used": 3,
+  "roof_uniformity": 0.9,
+  "body_dominant": 0.5,
+  "min_finial": 4,
+  "max_finial_share": 0.2
+}

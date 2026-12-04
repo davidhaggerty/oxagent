@@ -1,0 +1,1 @@
+This run has already spent several steps of tool work without recording a plan. If what remains has multiple steps, call `todo` to record the checklist so your progress survives context compaction and the operator can follow along. Skip this if the work is effectively done.

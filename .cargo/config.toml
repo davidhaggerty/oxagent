@@ -1,0 +1,9 @@
+# The CLI's clap `Commands` enum is large enough that its derive-generated
+# parse/build recursion overflows the 2 MiB default stack of libtest's test
+# threads in debug builds (first seen as `agent_full_access_flag_parses_…`
+# aborting after the `Run` variant landed). Cargo applies this env to the
+# processes it spawns, so every `cargo test`/`cargo run` on a checkout of
+# this repo gets the floor; developer shells that export their own
+# RUST_MIN_STACK win over it.
+[env]
+RUST_MIN_STACK = "16777216"

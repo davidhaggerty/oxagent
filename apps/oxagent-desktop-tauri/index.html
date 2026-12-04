@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- viewport-fit=cover: let env(safe-area-inset-*) report non-zero on
+         notched/standalone surfaces (the app-shell pads by them). No-op in
+         the desktop window and inside normal Safari. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <title>OxAgent Desktop</title>
+    <!-- PWA surface (phone home-screen install of the browser build the
+         gateway serves). In the Tauri shell these resolve to nothing and are
+         ignored; on the web they make Add-to-Home-Screen an app. The manifest
+         and icons live under /assets/ because that is the only static path
+         the gateway's web UI serves. -->
+    <link rel="manifest" href="/assets/manifest.webmanifest" />
+    <meta name="theme-color" content="#1f1f21" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="OxAgent" />
+    <link rel="apple-touch-icon" href="/assets/oxagent-icon-180.png" />
+    <link rel="icon" type="image/png" href="/assets/oxagent-icon-192.png" />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <a href="#chatWorkspace" class="skip-link">Skip to main content</a>
+    <main id="app" class="app-shell">
+      <!-- Single level-one heading (WCAG 1.3.1 / axe page-has-heading-one). The
+           brand is already visible in the nav rail; this is the SR-visible
+           document heading, so it's visually hidden via .sr-only. Inside <main>
+           so it belongs to a landmark (axe region rule). -->
+      <h1 class="sr-only">OxAgent</h1>
+      <nav id="activityRail" class="activity-rail" aria-label="Activity"></nav>
+      <aside id="threadSidebar" class="thread-sidebar" aria-label="Threads"></aside>
+      <section id="chatWorkspace" class="chat-workspace" aria-label="Chat workspace" tabindex="-1"></section>
+      <aside id="inspectorPane" class="inspector-pane" aria-label="Inspector"></aside>
+      <section id="terminalPanel" class="terminal-panel" aria-label="Terminal" aria-hidden="true"></section>
+      <footer id="appFooter" class="app-footer" aria-label="App status"></footer>
+    </main>
+    <dialog id="modal" class="modal" aria-labelledby="modalTitle">
+      <div id="modalContent"></div>
+    </dialog>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

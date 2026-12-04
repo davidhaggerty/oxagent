@@ -1,0 +1,46 @@
+[package]
+name = "shared"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Shared types — protocol definitions, error types, and common utilities"
+
+[features]
+default = []
+# Exposes `test_artifacts`, the guard that owns the per-test scratch the suites
+# mint under `std::env::temp_dir()`, so downstream crates' test suites can mint
+# through it instead of stranding a UUID-named dir per test.
+test-support = []
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+tokio-util = { workspace = true }
+async-trait = { workspace = true }
+# Token estimation only — `base64` decodes image data URIs and `imagesize` reads
+# their dimensions from the header without decoding the full pixel buffer.
+base64 = { workspace = true }
+imagesize = { workspace = true }
+# PNG decode for the render check's blankness verdict only — no encoders.
+image = { version = "0.25", default-features = false, features = ["png"] }
+# WHATWG URL parsing for the canvas browser-tab host policy — parser parity
+# with the webviews that will actually navigate these URLs, so a
+# userinfo/escape trick cannot smuggle a non-loopback host past the check.
+url = "2"
+
+# RLIMIT_NOFILE reads/raises for the gateway's fd-pressure guard rail
+# (`fd` module) — unix only; other targets never link it.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+filetime = { workspace = true }

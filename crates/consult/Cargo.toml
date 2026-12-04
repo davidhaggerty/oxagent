@@ -1,0 +1,26 @@
+[package]
+name = "consult"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Consult — Small-Brain reach-up to a Big-Brain agent for guidance mid-turn (inverse-direction sibling of Grug Swarm)"
+
+[dependencies]
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+# Local dependencies
+shared = { path = "../shared" }
+config = { path = "../config" }
+agent = { path = "../agent" }
+tools = { path = "../tools" }
+git = { path = "../git" }

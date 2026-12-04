@@ -1,0 +1,305 @@
+{
+  "benchmark_id": "coding-bench-python",
+  "name": "Python Coding Bench (local)",
+  "description": "Five self-contained Python programming challenges. Each task gives the model a stub at src/main.py in an isolated workspace and asks it to write a working program. Scoring runs `uv run python -m src.main` and checks the program's stdout contains the expected output. Difficulty ramps from a single print to prime generation. Designed to stress a small local model's ability to write working code via tool calls.",
+  "version": 1,
+  "created_at": "2026-06-28T00:00:00Z",
+  "updated_at": "2026-06-28T00:00:00Z",
+  "tasks": [
+    {
+      "task_id": "coding-bench-python:hello",
+      "benchmark_id": "coding-bench-python",
+      "ordinal": 1,
+      "name": "hello",
+      "description": "Print a fixed greeting string.",
+      "prompt": "You are in a Python project. The file src/main.py currently raises NotImplementedError.\n\nYour job: edit src/main.py so that running `uv run python -m src.main` prints EXACTLY this and nothing else:\n\nHELLO OXMARK\n\nHow to do it:\n1. Use the **workspace_patch** tool to replace the contents of src/main.py with your solution. This is the ONLY tool that can write files. Do NOT try to use process_exec for editing.\n2. Then use **process_exec** to run: uv run python -m src.main\n3. Confirm the output matches exactly.\n\nYou may use process_exec with `cat src/main.py` or `ls` to inspect the project if helpful.",
+      "fixture_kind": "workspace",
+      "fixture_ref": "fixtures/python-coding-project",
+      "allowed_tools": [
+        "workspace_patch",
+        "process_exec"
+      ],
+      "allowed_skills": [],
+      "verification_commands": [
+        "uv run python -m src.main"
+      ],
+      "scoring_rules": {
+        "expected_output": "HELLO OXMARK"
+      },
+      "max_iterations": 3,
+      "timeout_seconds": 240,
+      "protected_paths": [
+        ".git"
+      ],
+      "command_policy": [
+        {
+          "executable": "cat",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "ls",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "uv",
+          "args_prefix": [
+            "run",
+            "python",
+            "-m",
+            "src.main"
+          ],
+          "workspace_access": "read_write",
+          "network": false,
+          "timeout_seconds": 120
+        }
+      ],
+      "network_policy": {
+        "enabled": false
+      },
+      "created_at": "2026-06-28T00:00:00Z",
+      "updated_at": "2026-06-28T00:00:00Z"
+    },
+    {
+      "task_id": "coding-bench-python:sum",
+      "benchmark_id": "coding-bench-python",
+      "ordinal": 2,
+      "name": "sum",
+      "description": "Compute and print the sum of the integers from 1 to 100.",
+      "prompt": "You are in a Python project. The file src/main.py currently raises NotImplementedError.\n\nYour job: edit src/main.py so that running `uv run python -m src.main` prints EXACTLY this and nothing else:\n\nSUM 1 TO 100 = 5050\n\nHow to do it:\n1. Use the **workspace_patch** tool to replace the contents of src/main.py with your solution. This is the ONLY tool that can write files. Do NOT try to use process_exec for editing.\n2. Then use **process_exec** to run: uv run python -m src.main\n3. Confirm the output matches exactly.\n\nYou may use process_exec with `cat src/main.py` or `ls` to inspect the project if helpful.",
+      "fixture_kind": "workspace",
+      "fixture_ref": "fixtures/python-coding-project",
+      "allowed_tools": [
+        "workspace_patch",
+        "process_exec"
+      ],
+      "allowed_skills": [],
+      "verification_commands": [
+        "uv run python -m src.main"
+      ],
+      "scoring_rules": {
+        "expected_output": "SUM 1 TO 100 = 5050"
+      },
+      "max_iterations": 3,
+      "timeout_seconds": 240,
+      "protected_paths": [
+        ".git"
+      ],
+      "command_policy": [
+        {
+          "executable": "cat",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "ls",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "uv",
+          "args_prefix": [
+            "run",
+            "python",
+            "-m",
+            "src.main"
+          ],
+          "workspace_access": "read_write",
+          "network": false,
+          "timeout_seconds": 120
+        }
+      ],
+      "network_policy": {
+        "enabled": false
+      },
+      "created_at": "2026-06-28T00:00:00Z",
+      "updated_at": "2026-06-28T00:00:00Z"
+    },
+    {
+      "task_id": "coding-bench-python:fizzbuzz",
+      "benchmark_id": "coding-bench-python",
+      "ordinal": 3,
+      "name": "fizzbuzz",
+      "description": "Classic FizzBuzz from 1 to 15.",
+      "prompt": "You are in a Python project. The file src/main.py currently raises NotImplementedError.\n\nYour job: edit src/main.py so that running `uv run python -m src.main` prints EXACTLY this and nothing else:\n\nFizzBuzz\n\nHow to do it:\n1. Use the **workspace_patch** tool to replace the contents of src/main.py with your solution. This is the ONLY tool that can write files. Do NOT try to use process_exec for editing.\n2. Then use **process_exec** to run: uv run python -m src.main\n3. Confirm the output matches exactly.\n\nYou may use process_exec with `cat src/main.py` or `ls` to inspect the project if helpful.",
+      "fixture_kind": "workspace",
+      "fixture_ref": "fixtures/python-coding-project",
+      "allowed_tools": [
+        "workspace_patch",
+        "process_exec"
+      ],
+      "allowed_skills": [],
+      "verification_commands": [
+        "uv run python -m src.main"
+      ],
+      "scoring_rules": {
+        "expected_output": "FizzBuzz"
+      },
+      "max_iterations": 3,
+      "timeout_seconds": 240,
+      "protected_paths": [
+        ".git"
+      ],
+      "command_policy": [
+        {
+          "executable": "cat",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "ls",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "uv",
+          "args_prefix": [
+            "run",
+            "python",
+            "-m",
+            "src.main"
+          ],
+          "workspace_access": "read_write",
+          "network": false,
+          "timeout_seconds": 120
+        }
+      ],
+      "network_policy": {
+        "enabled": false
+      },
+      "created_at": "2026-06-28T00:00:00Z",
+      "updated_at": "2026-06-28T00:00:00Z"
+    },
+    {
+      "task_id": "coding-bench-python:fib",
+      "benchmark_id": "coding-bench-python",
+      "ordinal": 4,
+      "name": "fib",
+      "description": "Print the first 10 Fibonacci numbers in a fixed format.",
+      "prompt": "You are in a Python project. The file src/main.py currently raises NotImplementedError.\n\nYour job: edit src/main.py so that running `uv run python -m src.main` prints EXACTLY this and nothing else:\n\nFIB = 0 1 1 2 3 5 8 13 21 34\n\nHow to do it:\n1. Use the **workspace_patch** tool to replace the contents of src/main.py with your solution. This is the ONLY tool that can write files. Do NOT try to use process_exec for editing.\n2. Then use **process_exec** to run: uv run python -m src.main\n3. Confirm the output matches exactly.\n\nYou may use process_exec with `cat src/main.py` or `ls` to inspect the project if helpful.",
+      "fixture_kind": "workspace",
+      "fixture_ref": "fixtures/python-coding-project",
+      "allowed_tools": [
+        "workspace_patch",
+        "process_exec"
+      ],
+      "allowed_skills": [],
+      "verification_commands": [
+        "uv run python -m src.main"
+      ],
+      "scoring_rules": {
+        "expected_output": "FIB = 0 1 1 2 3 5 8 13 21 34"
+      },
+      "max_iterations": 3,
+      "timeout_seconds": 240,
+      "protected_paths": [
+        ".git"
+      ],
+      "command_policy": [
+        {
+          "executable": "cat",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "ls",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "uv",
+          "args_prefix": [
+            "run",
+            "python",
+            "-m",
+            "src.main"
+          ],
+          "workspace_access": "read_write",
+          "network": false,
+          "timeout_seconds": 120
+        }
+      ],
+      "network_policy": {
+        "enabled": false
+      },
+      "created_at": "2026-06-28T00:00:00Z",
+      "updated_at": "2026-06-28T00:00:00Z"
+    },
+    {
+      "task_id": "coding-bench-python:primes",
+      "benchmark_id": "coding-bench-python",
+      "ordinal": 5,
+      "name": "primes",
+      "description": "Print all prime numbers below 30 in a fixed format.",
+      "prompt": "You are in a Python project. The file src/main.py currently raises NotImplementedError.\n\nYour job: edit src/main.py so that running `uv run python -m src.main` prints EXACTLY this and nothing else:\n\nPRIMES < 30 = 2 3 5 7 11 13 17 19 23 29\n\nHow to do it:\n1. Use the **workspace_patch** tool to replace the contents of src/main.py with your solution. This is the ONLY tool that can write files. Do NOT try to use process_exec for editing.\n2. Then use **process_exec** to run: uv run python -m src.main\n3. Confirm the output matches exactly.\n\nYou may use process_exec with `cat src/main.py` or `ls` to inspect the project if helpful.",
+      "fixture_kind": "workspace",
+      "fixture_ref": "fixtures/python-coding-project",
+      "allowed_tools": [
+        "workspace_patch",
+        "process_exec"
+      ],
+      "allowed_skills": [],
+      "verification_commands": [
+        "uv run python -m src.main"
+      ],
+      "scoring_rules": {
+        "expected_output": "PRIMES < 30 = 2 3 5 7 11 13 17 19 23 29"
+      },
+      "max_iterations": 3,
+      "timeout_seconds": 240,
+      "protected_paths": [
+        ".git"
+      ],
+      "command_policy": [
+        {
+          "executable": "cat",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "ls",
+          "args_prefix": [],
+          "workspace_access": "read_only",
+          "network": false,
+          "timeout_seconds": 30
+        },
+        {
+          "executable": "uv",
+          "args_prefix": [
+            "run",
+            "python",
+            "-m",
+            "src.main"
+          ],
+          "workspace_access": "read_write",
+          "network": false,
+          "timeout_seconds": 120
+        }
+      ],
+      "network_policy": {
+        "enabled": false
+      },
+      "created_at": "2026-06-28T00:00:00Z",
+      "updated_at": "2026-06-28T00:00:00Z"
+    }
+  ]
+}

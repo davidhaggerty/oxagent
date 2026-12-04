@@ -1,0 +1,59 @@
+# cargo-audit configuration for `scripts/check-deps.sh`.
+#
+# Every entry is a finding this repository has looked at and decided not to act
+# on yet, with the reason it does not affect a shipped binary. The gate is only
+# worth running if the list stays justified: an entry with no live reason is a
+# finding to fix, not to silence.
+
+[advisories]
+ignore = [
+    # `rsa` is a dev-dependency of `llm-providers` used to mint throwaway RSA
+    # keys in tests. No shipped binary links it, so the Marvin timing oracle has
+    # no remote attacker to reach. Re-check when the crate ships a fix.
+    "RUSTSEC-2023-0071",
+
+    # Unmaintained, not vulnerable. `chrono` is the workspace timestamp type
+    # (`Timestamp`, every persisted row). Moving off it is a cross-cutting
+    # migration, not a security bump; recorded here so the gate stays useful.
+    "RUSTSEC-2026-0543",
+
+    # Unmaintained, not vulnerable. Arrives through `axum-server` for the HTTPS
+    # listener; no maintained drop-in replacement is published yet.
+    "RUSTSEC-2025-0134",
+
+    # Unmaintained, not vulnerable. Linux desktop transitives reached through
+    # Tauri's D-Bus stack; the desktop shell is outside the root workspace and
+    # these crates sit below a dependency we do not own.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
+
+    # Timing variability in `crypto-bigint`'s constant-time primitives. The
+    # affected version is pinned by `elliptic-curve`, which backs the gateway's
+    # VAPID web-push signing (P-256). The fix lands in a `crypto-bigint` 0.7
+    # line that requires an `elliptic-curve` major bump; tracked, not skipped.
+    "RUSTSEC-2026-0387",
+
+    # jsonwebtoken 9.3.1: a standard claim carrying the wrong JSON type is read
+    # as absent, so an enabled check can be skipped when the claim is not in
+    # `required_spec_claims`. Not reachable here — `subscription::jwks` turns
+    # the library's own claim checks OFF (`validate_exp`/`validate_aud` false,
+    # `required_spec_claims` cleared) and verifies claims itself in
+    # `IdTokenClaims::validate`, which hard-requires `exp: Option<i64>` (a
+    # wrong-typed claim fails deserialization of the struct, so `decode`
+    # errors) and re-checks expiry, issuer, audience, and nonce. The advisory
+    # is GHSA-owned, so it appears in GitHub's dependency graph rather than in
+    # this RustSec-backed gate; recorded here so the reasoning travels with the
+    # repository. 10.x clears it but requires an explicit crypto provider:
+    # `rust_crypto` pulls `rsa` into shipped builds (RUSTSEC-2023-0071) and
+    # `aws_lc_rs` forces a cmake/cc toolchain on every source build, so the
+    # upgrade needs its own decision rather than riding along with a bump.
+    "GHSA-h395-gr6q-cpjc",
+
+    # Desktop-shell transitives with no fixed release published. `pin-utils`
+    # arrives through the Tauri D-Bus/wry stack and `serial` through a serial
+    # port helper in the same tree; neither is called by app code, and there is
+    # no version to move to.
+    "RUSTSEC-2026-0441",
+    "RUSTSEC-2017-0008",
+]

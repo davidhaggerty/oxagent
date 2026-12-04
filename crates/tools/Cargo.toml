@@ -1,0 +1,53 @@
+[package]
+name = "tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Tool registry — builtin tools for filesystem, shell, web, and code operations"
+
+[dependencies]
+# Workspace dependencies
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+tempfile = { workspace = true }
+async-trait = { workspace = true }
+reqwest = { workspace = true, features = ["json", "cookies"] }
+libc = { workspace = true }
+url = "2"
+ignore = "0.4"
+
+# Local dependencies
+shared = { path = "../shared" }
+config = { path = "../config" }
+skills = { path = "../skills" }
+# Benchmark domain types (BenchmarkDefinition/Run/Scorecard) referenced by the
+# BenchmarkControlBroker trait + the benchmark_control/inspect tools. The
+# documented spine (`tools → shared/memory/config/skills`) already permits this;
+# no current tool needed it until benchmark control.
+memory = { path = "../memory" }
+# The repo-index family's own SQLite/FTS5 index
+# (`<workspace>/.oxagent/repo-index.sqlite3`). Same workspace feature set as
+# `memory` — `bundled` already compiles FTS5 in, which the chunk index needs.
+rusqlite = { workspace = true }
+dashmap = "6"
+regex = "1"
+scraper = "0.26"
+# The `view_image` tool base64-encodes bytes for vision input. Tiny pure-Rust
+# crate.
+base64 = "0.22"
+# Unified-diff text for the patch engine's per-call evidence.
+similar = { workspace = true }
+# Job records stamp wall-clock times (`chrono::DateTime<Utc>`, the shared
+# `Timestamp` spelling) for `process_control` status and completion notices.
+chrono = { workspace = true }
+
+[features]
+default = []
+
+[dev-dependencies]

@@ -1,0 +1,63 @@
+/target/
+/apps/oxagent-desktop-tauri/OxAgent-local.dmg
+node_modules/
+# Cross-compiled export artifacts (scripts/container/smoke.sh EXPORT=1 ->
+# dist/oxagent-linux-x86_64), consumed by the pier harness at that path.
+# Generated output, never source.
+/dist/
+.DS_Store
+*.log
+!fixtures/oxharness/**/*.log
+/heart.md
+/.codex/
+/.vscode/
+/.zcode/
+.env
+.env.*
+!.env.example
+*.local.toml
+oxagent.local.toml
+/.design/
+
+# Local runtime state and personal memory
+/.workspace*/
+/.workspaces/
+**/.oxmark/
+**/.oxagent/
+**/memory.json
+**/memory.json.gz
+**/memory.json.gz.new
+**/test_memory.json
+**/test_memory.json.gz
+**/test_memory.json.gz.new
+**/legacy_memory.json
+**/*.bak.*.json.gz
+
+# Untracked working material — plans and investigations
+/docs/scratch/
+/.scratch/
+/scripts/pier/
+
+# Local app/build scratch files
+/.playwright/
+/playwright-report/
+/test-results/
+/assets/demo-ui/
+/.oxmark-attach-test.png
+/.oxagent-attach-test.png
+# Ad hoc capture runs (drills, screenshot harnesses) write engine-prefixed PNGs
+# into their cwd; evidence belongs under assets/screenshots/ or .oxagent/artifacts/.
+/chromium-*.png
+/webkit-*.png
+/oxagent
+/.uv-cache/
+.todo.md
+.zcode/
+.zcodeignore
+# Local-only agent skills (operator machine, not for distribution)
+.agents/skills/open-source-parity/
+SWARM_OVERHAUL_IMPLEMENTATION_PLAN.md
+
+# Python bytecode in fixtures
+**/__pycache__/
+**/*.pyc

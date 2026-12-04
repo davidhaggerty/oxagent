@@ -1,0 +1,27 @@
+[package]
+name = "bench_query"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Benchmark query tool — chat-driven pivot of the benchmark DB, the conversational sibling of the /benchmark-analytics/pivot endpoint"
+
+[dependencies]
+tokio = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# Local dependencies
+shared = { path = "../shared" }
+config = { path = "../config" }
+tools = { path = "../tools" }
+memory = { path = "../memory" }
+benchmarks = { path = "../benchmarks" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+chrono = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }

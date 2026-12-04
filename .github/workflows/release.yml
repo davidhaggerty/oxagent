@@ -1,0 +1,270 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.2.6). Push the tag to the repo first.'
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+
+jobs:
+  source:
+      permissions:
+        contents: write
+      runs-on: ubuntu-24.04
+      steps:
+        - uses: actions/checkout@v4
+          with:
+            ref: ${{ inputs.tag }}
+        - uses: dtolnay/rust-toolchain@stable
+          with:
+            toolchain: 1.96.0
+        - uses: actions/setup-node@v4
+          with:
+            node-version: 24
+        - run: node scripts/check-release.mjs "$RELEASE_TAG" --tag-only
+        - run: npm ci --prefix apps/oxagent-desktop-tauri
+        - run: cargo install cargo-about --version 0.9.2 --locked --features cli
+        - run: node scripts/generate-notices.mjs --check
+        - run: node scripts/package-source.mjs "$RUNNER_TEMP/source" "$RELEASE_TAG"
+        - uses: softprops/action-gh-release@v2
+          with:
+            tag_name: ${{ inputs.tag }}
+            files: ${{ runner.temp }}/source/oxagent-source-*.tar.gz
+            draft: true
+
+  release:
+      needs: source
+      permissions:
+        contents: write
+      strategy:
+        fail-fast: false
+        matrix:
+          include:
+            - platform: 'macos-15'
+              target: 'aarch64-apple-darwin'
+            - platform: 'ubuntu-latest'
+              target: 'x86_64-unknown-linux-gnu'
+            - platform: 'windows-latest'
+              target: 'x86_64-pc-windows-msvc'
+
+      runs-on: ${{ matrix.platform }}
+      steps:
+        - uses: actions/checkout@v4
+          with:
+            ref: ${{ inputs.tag }}
+
+        - name: Install Rust
+          uses: dtolnay/rust-toolchain@stable
+          with:
+            toolchain: 1.96.0
+            targets: ${{ matrix.target }}
+
+        - name: Cache Cargo
+          uses: Swatinem/rust-cache@v2
+
+        - name: Install Node.js
+          uses: actions/setup-node@v4
+          with:
+            node-version: 24
+            cache: npm
+            cache-dependency-path: apps/oxagent-desktop-tauri/package-lock.json
+
+        - name: Install frontend dependencies
+          working-directory: apps/oxagent-desktop-tauri
+          run: npm ci
+
+        - name: Verify release tag and signing credentials
+          env:
+            TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+            APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+            APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+            APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+            APPLE_ID: ${{ secrets.APPLE_ID }}
+            APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+            APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          run: node scripts/check-release.mjs "$RELEASE_TAG"
+
+        - name: Import macOS distribution certificate
+          if: runner.os == 'macOS'
+          env:
+            APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+            APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+            APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          run: node scripts/import-macos-signing.mjs
+
+        - name: Install Linux dependencies
+          if: matrix.platform == 'ubuntu-latest'
+          run: |
+            sudo apt-get update
+            sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libgtk-3-dev libglib2.0-dev librsvg2-dev patchelf pkg-config libdbus-1-dev libasound2-dev libssl-dev libclang-dev cmake
+
+        - name: Point bindgen at the runner's LLVM
+          if: runner.os == 'Windows'
+          shell: bash
+          run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+
+        - name: Build web UI
+          working-directory: apps/oxagent-desktop-tauri
+          env:
+            VITE_OXAGENT_UPDATER_ENABLED: "true"
+          run: npm run web:build
+
+        - name: Build gateway binary
+          run: cargo build --locked --release -p oxagent --target ${{ matrix.target }}
+
+        - name: Stage gateway resource
+          shell: bash
+          run: |
+            mkdir -p apps/oxagent-desktop-tauri/src-tauri/resources
+            GATEWAY_NAME=oxagent
+            if [ "${{ matrix.platform }}" = windows-latest ]; then GATEWAY_NAME=oxagent.exe; fi
+            GATEWAY_BINARY="$GITHUB_WORKSPACE/target/${{ matrix.target }}/release/$GATEWAY_NAME"
+            PROFILE="$(mktemp -d)"
+            if [ "$RUNNER_OS" = Windows ]; then PROFILE="$(cygpath -m "$PROFILE")"; fi
+            export OXAGENT_CONFIG_DIR="$PROFILE"
+            "$GATEWAY_BINARY" config show > /dev/null
+            "$GATEWAY_BINARY" config check
+            echo "OXAGENT_GATEWAY_BINARY=$GATEWAY_BINARY" >> "$GITHUB_ENV"
+            echo "OXAGENT_CONFIG_DIR=$PROFILE" >> "$GITHUB_ENV"
+
+        - name: Build Tauri app
+          uses: tauri-apps/tauri-action@v0
+          env:
+            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            # Updater signing — generate locally with `npx tauri signer generate`.
+            # The matching public key is embedded in tauri.conf.json. Without
+            # these secrets the updater bundles are unsigned and the app will
+            # refuse to install them.
+            TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+            APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+            APPLE_ID: ${{ secrets.APPLE_ID }}
+            APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+            APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          with:
+            projectPath: apps/oxagent-desktop-tauri
+            args: --target ${{ matrix.target }} --config '{"build":{"beforeBuildCommand":"npm run prepare:gateway"}}'
+            tagName: ${{ inputs.tag }}
+            releaseName: 'OxAgent ${{ inputs.tag }}'
+            releaseBody: 'OxAgent. Source-available under the OxAgent Public License 1.0.0 (OxPL-1.0), not open source. The matching source archive is included alongside the binaries.'
+            releaseDraft: true
+            prerelease: false
+            # Publish latest.json beside the signed updater bundles.
+            updaterJsonPreferNsis: true
+
+        - name: Verify macOS distribution bundle
+          if: matrix.platform == 'macos-15'
+          run: scripts/verify-macos-release.sh apps/oxagent-desktop-tauri/src-tauri/target/${{ matrix.target }}/release/bundle/macos/OxAgent.app
+
+        - name: Remove macOS release keychain
+          if: always() && runner.os == 'macOS'
+          run: node scripts/cleanup-macos-signing.mjs
+
+  # Standalone CLI binaries for users without source access. Published as
+  # release assets so the installers (scripts/install-cli.{sh,ps1}) can fetch
+  # them. Runs on the same tag as the desktop release.
+  cli:
+      needs: source
+      permissions:
+        contents: write
+      strategy:
+        fail-fast: false
+        matrix:
+          include:
+            - platform: 'macos-15'
+              target: 'aarch64-apple-darwin'
+              artifact: 'oxagent-aarch64-apple-darwin.tar.gz'
+            - platform: 'macos-15-intel'
+              target: 'x86_64-apple-darwin'
+              artifact: 'oxagent-x86_64-apple-darwin.tar.gz'
+            - platform: 'ubuntu-latest'
+              target: 'x86_64-unknown-linux-gnu'
+              artifact: 'oxagent-x86_64-unknown-linux-gnu.tar.gz'
+            - platform: 'windows-latest'
+              target: 'x86_64-pc-windows-msvc'
+              artifact: 'oxagent-x86_64-pc-windows-msvc.zip'
+
+      runs-on: ${{ matrix.platform }}
+      steps:
+        - uses: actions/checkout@v4
+          with:
+            ref: ${{ inputs.tag }}
+
+        - name: Install Rust
+          uses: dtolnay/rust-toolchain@stable
+          with:
+            toolchain: 1.96.0
+            targets: ${{ matrix.target }}
+
+        - name: Cache Cargo
+          uses: Swatinem/rust-cache@v2
+          with:
+            key: cli-${{ matrix.target }}
+
+        - name: Install Linux dependencies
+          if: matrix.platform == 'ubuntu-latest'
+          run: |
+            sudo apt-get update
+            sudo apt-get install -y libdbus-1-dev pkg-config
+
+        - name: Install Node.js
+          uses: actions/setup-node@v4
+          with:
+            node-version: 24
+            cache: npm
+            cache-dependency-path: apps/oxagent-desktop-tauri/package-lock.json
+
+        - name: Build web UI
+          working-directory: apps/oxagent-desktop-tauri
+          run: |
+            npm ci
+            npm run web:build
+
+        - name: Build CLI (release)
+          run: cargo build --locked --release -p oxagent --target ${{ matrix.target }}
+
+        - name: Sign and notarize macOS CLI
+          if: runner.os == 'macOS'
+          env:
+            APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+            APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+            APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+            APPLE_ID: ${{ secrets.APPLE_ID }}
+            APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+            APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          run: |
+            node scripts/check-release.mjs "$RELEASE_TAG" --tag-only
+            node scripts/import-macos-signing.mjs
+            bash scripts/sign-macos-cli.sh "target/${{ matrix.target }}/release/oxagent"
+
+        - name: Remove macOS CLI keychain
+          if: always() && runner.os == 'macOS'
+          run: node scripts/cleanup-macos-signing.mjs
+
+        - name: Package CLI
+          shell: bash
+          run: |
+            STAGE="$(mktemp -d)"
+            node scripts/prepare-release-resources.mjs
+            cp LICENSE "$STAGE/LICENSE"
+            cp apps/oxagent-desktop-tauri/src-tauri/resources/SOURCE.txt "$STAGE/SOURCE.txt"
+            cp apps/oxagent-desktop-tauri/src/third-party-notices.txt "$STAGE/third-party-notices.txt"
+            if [ "${{ matrix.platform }}" = "windows-latest" ]; then
+              cp "target/${{ matrix.target }}/release/oxagent.exe" "$STAGE/oxagent.exe"
+              (cd "$STAGE" && 7z a "$RUNNER_TEMP/${{ matrix.artifact }}" oxagent.exe LICENSE SOURCE.txt third-party-notices.txt)
+            else
+              cp "target/${{ matrix.target }}/release/oxagent" "$STAGE/oxagent"
+              tar -C "$STAGE" -czf "$RUNNER_TEMP/${{ matrix.artifact }}" oxagent LICENSE SOURCE.txt third-party-notices.txt
+            fi
+
+        - name: Upload CLI asset
+          uses: softprops/action-gh-release@v2
+          with:
+            tag_name: ${{ inputs.tag }}
+            files: ${{ runner.temp }}/${{ matrix.artifact }}
+            draft: true

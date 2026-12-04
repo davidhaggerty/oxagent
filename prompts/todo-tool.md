@@ -1,0 +1,1 @@
+Maintain the full progress list; every call replaces it entirely. On multi-step work: lay out the steps up front, keep the active step `in_progress`, and mark a step `done` only once implemented or verified. Items: imperative `title`, `status` (`pending`/`in_progress`/`done`), optional `note` (blocker/path/outcome). The list survives context compaction and re-injects every turn.

@@ -1,0 +1,53 @@
+[package]
+name = "agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Agent core — conversation loop, multimodal handling, and tool orchestration"
+
+[features]
+default = []
+# Exposes test-only constructors (e.g. `AgentPool::from_test_provider`) so
+# downstream crates can build mock agent fleets in their own test suites.
+test-support = []
+
+[dependencies]
+# Workspace dependencies
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+uuid = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+async-trait = { workspace = true }
+base64 = "0.22"
+regex = { workspace = true }
+# web_search tool: HTTP fetch + HTML parse for the DuckDuckGo keyless backend.
+reqwest = { workspace = true, features = ["json", "cookies"] }
+scraper = "0.26"
+urlencoding = "2.1"
+# Default-title derivation for canvas browser tabs (host:port display) over
+# the shared WHATWG-parsed, policy-normalized URL.
+url = "2"
+# Bundled operator personas: shipped .md files embedded in the binary and
+# materialized into `<config_dir>/personas-bundled/` at generation start.
+include_dir = "0.7"
+
+# Local dependencies
+shared = { path = "../shared" }
+config = { path = "../config" }
+memory = { path = "../memory" }
+llm-providers = { path = "../llm-providers" }
+tools = { path = "../tools" }
+skills = { path = "../skills" }
+git = { path = "../git" }
+
+[dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }
+tempfile = { workspace = true }

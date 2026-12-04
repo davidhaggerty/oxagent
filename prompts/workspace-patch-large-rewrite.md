@@ -1,0 +1,3 @@
+The update to `{path}` was rejected by the large-rewrite safety guard: the matched text covers most of the current file ({current_bytes} bytes), but the replacement would shrink it to {replacement_bytes} bytes.
+
+This usually means the patch was built from incomplete or stale file contents. Re-read the file with `read`, then submit a focused `workspace_patch` update containing the exact hunk to change. Do not replace an entire existing file with a shortened reconstruction. If the task truly requires replacing the whole file, make that intent explicit with a reviewed delete followed by a create.

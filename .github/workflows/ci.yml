@@ -1,0 +1,267 @@
+name: CI
+
+on:
+  workflow_dispatch:
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+          components: clippy, rustfmt
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config bubblewrap
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Enforce runtime architecture
+        shell: bash
+        run: bash scripts/check-architecture.sh --enforce all
+
+      - name: Enforce AGENTS.md size
+        shell: bash
+        run: bash scripts/check-agents-md-size.sh
+
+      # Linux/macOS only: the Windows leg checks out with CRLF line endings and
+      # no .gitattributes normalizes them, so the version-line matchers in
+      # bump-version.sh report drift that is not real. Windows contributors
+      # still run the identical gate locally (CONTRIBUTING.md).
+      - name: Enforce comment policy
+        if: matrix.platform != 'windows-latest'
+        shell: bash
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          bash scripts/check-comments.sh FETCH_HEAD
+
+      - name: Check version consistency
+        if: matrix.platform != 'windows-latest'
+        shell: bash
+        run: bash scripts/bump-version.sh --check
+
+      - name: Check workspace
+        run: cargo check --workspace
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  # Dependency advisory gate. Runs the same scripts/check-deps.sh a developer
+  # runs locally, so CI cannot drift from the documented gate.
+  deps:
+    name: Dependency advisories
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Audit dependencies
+        shell: bash
+        run: bash scripts/check-deps.sh
+
+  tauri:
+    name: Tauri Desktop (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/oxagent-desktop-tauri/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: apps/oxagent-desktop-tauri
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: apps/oxagent-desktop-tauri
+        run: npm run web:build
+
+      - name: Run frontend tests
+        working-directory: apps/oxagent-desktop-tauri
+        run: npm test
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libgtk-3-dev libglib2.0-dev librsvg2-dev patchelf pkg-config libasound2-dev libssl-dev libclang-dev cmake
+
+      - name: Point bindgen at the runner's LLVM
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+
+      - name: Prepare gateway resource
+        shell: bash
+        run: |
+          mkdir -p apps/oxagent-desktop-tauri/src-tauri/resources
+          touch apps/oxagent-desktop-tauri/src-tauri/resources/oxagent
+          # The check builds the shell without running a gateway. Stage the
+          # legal resources with the same helper used by the release build.
+          node scripts/prepare-release-resources.mjs
+
+      - name: Check Tauri crate
+        working-directory: apps/oxagent-desktop-tauri/src-tauri
+        run: cargo check
+
+  # The committed axe sweep (#312) against a real rendered UI: builds the
+  # release gateway, boots it on an isolated config derived from the example
+  # oxagent.toml, and runs the 12-surface audit (incl. the forced error-banner
+  # surfaces). The repo's CI is dispatch-only by decision (#285); this job is
+  # the a11y gate for a manual pre-release run.
+  a11y-audit:
+    name: A11y audit (rendered UI)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.96.0
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
+
+      - name: Build the gateway binary
+        run: cargo build --release -p oxagent
+
+      - name: Bootstrap an isolated gateway
+        shell: bash
+        run: |
+          # Single source of truth for deriving an isolated config from
+          # oxagent.toml (anchored so `max_sessions_per_workspace` is never
+          # clobbered) — shared with the live-validation drills.
+          ./scripts/make-isolated-config.sh --dir /tmp/oxagent-a11y
+          # Seed one benchmark definition so the audit's card-kebab surface
+          # (4b) has a card to open; the liveness guard fails the gate if
+          # this step is ever removed.
+          ./target/release/oxagent benchmark create --template oxmark-14 -c /tmp/oxagent-a11y/config.toml
+          ./target/release/oxagent gateway start -c /tmp/oxagent-a11y/config.toml &
+          echo $! > /tmp/oxagent-a11y/gateway.pid
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:18900/health > /dev/null && break
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:18900/health > /dev/null
+
+      - name: Seed a completed benchmark run (scorecard surface 4c)
+        shell: bash
+        run: |
+          # The scorecard surface needs a completed run. The fake provider
+          # (shared with the live-validation drills) answers every cell, so
+          # oxmark-14 completes in a couple of minutes with score 0 — exactly
+          # the "bad" run-card + 14 task rows the surface audits.
+          trap 'kill "$(cat /tmp/oxagent-a11y/provider.pid)" 2>/dev/null || true' EXIT
+          node apps/oxagent-desktop-tauri/scripts/drills/fake-provider.mjs &
+          echo $! > /tmp/oxagent-a11y/provider.pid
+          sleep 1
+          ./target/release/oxagent benchmark run oxmark-14 --agent local -c /tmp/oxagent-a11y/config.toml
+          for i in $(seq 1 120); do
+            status=$(curl -s -H "Authorization: Bearer change-me-in-production"               "http://127.0.0.1:18900/api/v1/benchmark-runs?limit=1" |               python3 -c "import sys,json; d=json.load(sys.stdin); rs=d.get('runs', d); print(rs[0]['status'] if rs else 'none')" 2>/dev/null || echo none)
+            [ "$status" = "complete" ] || [ "$status" = "partial" ] && break
+            sleep 2
+          done
+          echo "seeded run status: $status"
+          [ "$status" = "complete" ] || [ "$status" = "partial" ]
+          kill "$(cat /tmp/oxagent-a11y/provider.pid)" || true
+
+      - name: Install frontend deps + chromium
+        working-directory: apps/oxagent-desktop-tauri
+        run: |
+          npm ci
+          npx playwright-core install --with-deps chromium
+
+      - name: Bootstrap a benchmark-less gateway (empty-state surfaces)
+        shell: bash
+        run: |
+          # The zero-benchmarks onboarding surface renders only when the
+          # gateway has no benchmark definitions — the seeded gateway above
+          # can never show it. Fresh config + fresh memory.db on a second
+          # port; the Local provider profile auto-seeds on first start.
+          ./scripts/make-isolated-config.sh --dir /tmp/oxagent-a11y-empty --port 18790
+          ./target/release/oxagent gateway start -c /tmp/oxagent-a11y-empty/config.toml &
+          echo $! > /tmp/oxagent-a11y-empty/gateway.pid
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:18790/health > /dev/null && break
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:18790/health > /dev/null
+          curl -s -H "Authorization: Bearer change-me-in-production" \
+            http://127.0.0.1:18790/api/v1/benchmarks | grep -q '"benchmarks":\[\]'
+
+      - name: Run the a11y audit
+        working-directory: apps/oxagent-desktop-tauri
+        run: npm run audit:a11y
+
+      # Empty-benchmarks mode swaps the kebab/scorecard surfaces (they need a
+      # seeded benchmark) for the "Create your first benchmark" welcome, and
+      # fails loudly if the gateway has benchmarks (mode mismatch).
+      - name: Run the empty-benchmarks a11y audit
+        working-directory: apps/oxagent-desktop-tauri
+        env:
+          OXAGENT_GATEWAY_URL: http://127.0.0.1:18790
+          OXAGENT_GATEWAY_TOKEN: change-me-in-production
+          OXMARK_HARNESS_PORT: "5174"
+          OXMARK_AUDIT_MODE: empty-benchmarks
+        run: node scripts/axe-audit.mjs
+
+      - name: Stop the gateways
+        if: always()
+        shell: bash
+        run: |
+          kill "$(cat /tmp/oxagent-a11y/gateway.pid)" 2>/dev/null || true
+          kill "$(cat /tmp/oxagent-a11y-empty/gateway.pid)" 2>/dev/null || true

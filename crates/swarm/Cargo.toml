@@ -1,0 +1,33 @@
+[package]
+name = "swarm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Grug Swarm — Big Brain delegation to small-Brain (Grug) children on isolated git worktrees"
+
+[dependencies]
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+# Local dependencies
+shared = { path = "../shared" }
+skills = { path = "../skills" }
+config = { path = "../config" }
+agent = { path = "../agent" }
+memory = { path = "../memory" }
+tools = { path = "../tools" }
+git = { path = "../git" }
+llm-providers = { path = "../llm-providers" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+shared = { path = "../shared", features = ["test-support"] }

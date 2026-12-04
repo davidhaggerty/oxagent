@@ -1,0 +1,84 @@
+[package]
+name = "llm-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "LLM providers — OpenAI-compatible client with streaming, retries, and error handling"
+
+[dependencies]
+# Workspace dependencies
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+futures = { workspace = true }
+bytes = { workspace = true }
+async-trait = { workspace = true }
+regex = { workspace = true }
+# Jittered retry backoff (decorrelates concurrent retries) and HTTP-date
+# parsing for the `Retry-After` header.
+rand = { workspace = true }
+chrono = { workspace = true }
+# Client-generated `x-opencode-session` ids for OpenCode endpoints.
+uuid = { workspace = true }
+
+# PKCE S256 hashes the verifier with SHA-256 (RFC 7636), and the challenge,
+# verifier and JWKS material are all base64url. `sha2` is already compiled into
+# the tree by rustls, so declaring it here adds no build work — it makes the
+# dependency explicit rather than incidental.
+sha2 = { workspace = true }
+base64 = { workspace = true }
+# RS256 verification of the ChatGPT ID token against the issuer's published
+# JWKS: JWK parsing, `kid` selection and the signature check behind one
+# audited API (ring 0.17 underneath — the stack rustls already compiles).
+jsonwebtoken = { workspace = true }
+
+# Local dependencies
+shared = { path = "../shared" }
+
+# Zeroizing, redaction-safe wrapper for resolved API keys held in memory.
+secrecy = { workspace = true }
+
+# Config-directory resolution for the file: secret store (mirrors
+# `config::ConfigManager::default_config_path` without the cross-crate dep).
+dirs = { workspace = true }
+
+# Platform-specific secure credential stores for `keyring:` secret references.
+# macOS (Keychain Services) and Windows (Credential Manager) always build their
+# native backend. Linux's Secret Service backend speaks D-Bus, so it is
+# OPTIONAL behind the `linux-keyring` feature: the default Linux build —
+# including the headless container artifact — does not need `libdbus-1.so.3`
+# at runtime. On Linux without the feature, `keyring:` references resolve to
+# `SecretStoreError::Unavailable`; `file:` and `env:` references (the default
+# secret policy) are unaffected. Opt in with
+# `cargo build --features llm-providers/linux-keyring`.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["linux-native-sync-persistent", "crypto-rust"], optional = true }
+
+[features]
+# Exposes test-only helpers (e.g. `test_override_secrets_file`) so downstream
+# crates' tests can isolate the file secret store against a tempfile dir without
+# writing to the real config dir. Never enabled in release builds.
+test-support = []
+# Linux Secret Service (D-Bus) backend for `keyring:` secret references. Not a
+# default — the headless Linux/container build must not require libdbus. On
+# macOS/Windows the feature enables nothing (their native backends are
+# non-optional target dependencies above).
+linux-keyring = ["dep:keyring"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+toml = { workspace = true }
+# Test-only RSA keypairs so the JWKS round trip is exercised against a real
+# RS256 signature, not a stub.
+rsa = { version = "0.9", features = ["pem"] }

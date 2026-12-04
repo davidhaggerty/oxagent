@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>voxel pagoda viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #14161c; color: #cfd3dc;
+    font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 12px; align-items: center; padding: 10px 14px; }
+  header button { background: #232733; color: #cfd3dc; border: 1px solid #333a49;
+    border-radius: 5px; padding: 4px 10px; cursor: pointer; font: inherit; }
+  header span { opacity: .65; }
+  #stage { flex: 1; display: grid; place-items: center; overflow: hidden; }
+  canvas { max-width: 100%; max-height: 100%; }
+  #note { padding: 0 14px 12px; opacity: .55; }
+</style>
+</head>
+<body>
+<header>
+  <strong>pagoda.vox.json</strong>
+  <span id="stats"></span>
+  <button id="turn">rotate 90&deg;</button>
+  <button id="swap">swap axes</button>
+</header>
+<div id="stage"><canvas id="canvas"></canvas></div>
+<div id="note">Drop a .vox.json file anywhere on this page to preview another model's artifact.</div>
+<script>
+// Deterministic isometric renderer: painter's algorithm over the voxel grid,
+// fixed light direction, no external assets — so two models' artifacts are
+// always compared at the same camera, scale and lighting.
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const stats = document.getElementById("stats");
+let model = null;
+let angle = 0;
+let swapped = false;
+
+function shade(hex, factor) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, Math.round(((n >> 16) & 255) * factor));
+  const g = Math.min(255, Math.round(((n >> 8) & 255) * factor));
+  const b = Math.min(255, Math.round((n & 255) * factor));
+  return `rgb(${r},${g},${b})`;
+}
+
+function render() {
+  if (!model) return;
+  const blocks = model.blocks || [];
+  const palette = model.palette || {};
+  const size = model.size || { x: 32, y: 32, z: 32 };
+  const spin = angle % 4;
+  const world = blocks.map((b) => {
+    let { x, y, z } = b;
+    if (swapped) [x, z] = [z, x];
+    for (let i = 0; i < spin; i += 1) { const t = x; x = size.z - 1 - z; z = t; }
+    return { x, y, z, c: b.c };
+  });
+
+  const span = Math.max(size.x, size.z) + 2;
+  const tile = Math.min(900 / (span * 2), 640 / (size.y * 0.78 + span));
+  const w = tile * 0.87;
+  const h = tile * 0.5;
+  const ox = canvas.width / 2;
+  const oy = 40 + span * h;
+
+  const px = (b) => [ox + (b.x - b.z) * w, oy + (b.x + b.z) * h - b.y * tile * 0.78];
+  // Ascending depth = farther first; x + z - y is the view axis.
+  world.sort((a, b) => (a.x + a.z - a.y) - (b.x + b.z - b.y) || a.y - b.y);
+
+  for (const block of world) {
+    const [sx, sy] = px(block);
+    const base = palette[block.c] || "#888888";
+    // top
+    ctx.fillStyle = shade(base, 1.0);
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - tile * 0.28);
+    ctx.lineTo(sx + w, sy - tile * 0.28 + h);
+    ctx.lineTo(sx, sy - tile * 0.28 + h * 2);
+    ctx.lineTo(sx - w, sy - tile * 0.28 + h);
+    ctx.closePath();
+    ctx.fill();
+    // left face
+    ctx.fillStyle = shade(base, 0.72);
+    ctx.beginPath();
+    ctx.moveTo(sx - w, sy - tile * 0.28 + h);
+    ctx.lineTo(sx, sy - tile * 0.28 + h * 2);
+    ctx.lineTo(sx, sy - tile * 0.28 + h * 2 + tile * 0.78);
+    ctx.lineTo(sx - w, sy - tile * 0.28 + h + tile * 0.78);
+    ctx.closePath();
+    ctx.fill();
+    // right face
+    ctx.fillStyle = shade(base, 0.5);
+    ctx.beginPath();
+    ctx.moveTo(sx + w, sy - tile * 0.28 + h);
+    ctx.lineTo(sx, sy - tile * 0.28 + h * 2);
+    ctx.lineTo(sx, sy - tile * 0.28 + h * 2 + tile * 0.78);
+    ctx.lineTo(sx + w, sy - tile * 0.28 + h + tile * 0.78);
+    ctx.closePath();
+    ctx.fill();
+  }
+  const colours = new Set(blocks.map((b) => b.c)).size;
+  stats.textContent = `${blocks.length} blocks · ${size.y} tall · ${colours} colours`;
+}
+
+function fit() {
+  const span = model ? Math.max(model.size.x, model.size.z) + 2 : 8;
+  const height = model ? model.size.y : 32;
+  canvas.width = 980;
+  canvas.height = Math.max(320, Math.round(height * 0.78 * 8 + span * 26));
+  render();
+}
+
+function adopt(doc) {
+  if (!doc || !Array.isArray(doc.blocks)) { stats.textContent = "no blocks array"; return; }
+  model = doc;
+  fit();
+}
+
+document.getElementById("turn").onclick = () => { angle += 1; render(); };
+document.getElementById("swap").onclick = () => { swapped = !swapped; render(); };
+window.addEventListener("dragover", (event) => event.preventDefault());
+window.addEventListener("drop", async (event) => {
+  event.preventDefault();
+  const file = event.dataTransfer.files[0];
+  if (file) adopt(JSON.parse(await file.text()));
+});
+
+canvas.width = 980;
+canvas.height = 600;
+// A host that already holds the model (the app's canvas-tab document) injects
+// it; the fixture path fetches the sibling file. One viewer, two hosts.
+const injected = typeof window !== "undefined" ? window.__VOXEL_MODEL__ : null;
+if (injected) {
+  adopt(injected);
+} else {
+  fetch("pagoda.vox.json", { cache: "no-store" })
+    .then((response) => (response.ok ? response.json() : null))
+    .then((doc) => (doc ? adopt(doc) : (stats.textContent = "pagoda.vox.json not found — drop one here")))
+    .catch(() => { stats.textContent = "pagoda.vox.json not readable — drop one here"; });
+}
+</script>
+</body>
+</html>

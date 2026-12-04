@@ -1,0 +1,102 @@
+[package]
+name = "gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license-file.workspace = true
+publish = false
+description = "Gateway server — authenticated REST/SSE API with sessions and agent work state"
+
+[dependencies]
+# Workspace dependencies
+tokio = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+axum = { workspace = true }
+# In-process TLS listener (`[gateway] tls`): the ecosystem TLS front for axum,
+# so ConnectInfo, protocol upgrades, and graceful shutdown keep the contracts
+# the plain listener has instead of a hand-rolled accept loop re-deriving them.
+# `tls-rustls-no-provider` on purpose: rustls' crypto provider is chosen by the
+# binary (ring — aws-lc-rs does not survive the static musl artifact), and
+# `http1` only, matching the plain listener's protocol surface.
+axum-server = { version = "0.7", default-features = false, features = [
+    "tls-rustls-no-provider",
+] }
+# PEM parsing for the `[gateway] tls` pair: the listener builds its own rustls
+# ServerConfig so the ALPN set stays HTTP/1.1 (matching the plain listener).
+rustls-pemfile = "2"
+# The TLS crypto provider is chosen by this binary, not by axum-server's
+# default: ring, which the pairing identities, the VAPID signer, and the
+# certificate minting already use (aws-lc-rs needs cmake and does not survive
+# the static musl artifact).
+rustls = { version = "0.23", default-features = false, features = [
+    "ring",
+    "std",
+    "logging",
+    "tls12",
+] }
+futures = { workspace = true }
+tokio-stream = { workspace = true }
+tokio-util = { workspace = true }
+async-trait = { workspace = true }
+tower-http = { version = "0.6", features = ["trace", "compression-gzip", "limit"] }
+libc = { workspace = true }
+# Strict-bind conflict probe for the gateway listener: boot must refuse a
+# port already held by a foreign listener on an overlapping address (a plain
+# SO_REUSEADDR bind beside a wildcard holder "succeeds" on BSD/macOS and then
+# silently steals its localhost traffic). Already in the tree via tokio.
+socket2 = "0.6"
+# Canvas raw-bytes route: artifact bytes as base64 JSON (auth stays in the
+# header; the token never enters an element attribute).
+base64 = { workspace = true }
+# Interface enumeration for the self-signed certificate's subject alternative
+# names (`tls_cert`) and the boot-time interface log.
+if-addrs = "0.13"
+# Embedded web UI: the desktop frontend's browser build rides inside the
+# gateway binary so a phone can reach the full app from a QR link with no
+# second server. The embed is compile-time conditional (see build.rs) — a
+# gateway built without a frontend checkout simply serves no UI.
+include_dir = "0.7"
+# Device-token hashing for the paired-device registry (schema v73): the raw
+# token is shown once at claim time; only its SHA-256 hex is ever stored.
+sha2 = "0.10"
+# Random token minting for the pairing claim (same primitive the boot token
+# generator uses).
+rand = { workspace = true }
+# Self-signed HTTPS certificate generation (opt-in, `oxagent gateway cert`):
+# ring provider explicitly — the aws-lc-rs alternative does not survive the
+# static musl container artifact, and ring is already in the tree via rustls.
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+time = { version = "0.3", features = ["std"] }
+# Web push (ZCode phone-parity Phase 2): VAPID ES256 signing + RFC 8291
+# aes128gcm payload encryption on P-256 ECDH, HKDF-SHA256 derivation.
+# Delivery rides the workspace reqwest (rustls — no OpenSSL, so the static
+# musl container artifact stays static). A browser push endpoint is only
+# contacted after its owner explicitly subscribed to notifications.
+p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+reqwest = { workspace = true }
+# Config-file hot reload: the gateway watches its own `config.toml` and applies
+# an edit through the same `ConfigEdit::Replace` transaction the settings PATCH
+# routes use.
+notify = { workspace = true }
+
+# Local dependencies
+shared = { path = "../shared" }
+config = { path = "../config" }
+runtime = { path = "../runtime" }
+
+[dev-dependencies]
+async-trait = { workspace = true }
+tempfile = { workspace = true }
+toml = { workspace = true }
+tower = { version = "0.5", features = ["util"] }
+git = { path = "../git" }
+runtime = { path = "../runtime", features = ["test-support"] }
+shared = { path = "../shared", features = ["test-support"] }

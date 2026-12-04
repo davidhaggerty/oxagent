@@ -1,0 +1,1 @@
+The previous tool action failed again with the same underlying failure class. Changing only flags, paths, or feature scopes will not repair an environmental or policy failure. Follow the tool's recovery hint once, then choose a genuinely different approach, make the required edit, or stop retrying and summarize what you have accomplished so far.

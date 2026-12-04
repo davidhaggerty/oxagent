@@ -1,0 +1,2 @@
+GAMMA_TTL_SECONDS = 3600
+The gamma cache TTL is 3600 seconds.

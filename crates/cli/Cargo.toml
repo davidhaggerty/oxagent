@@ -1,0 +1,48 @@
+[package]
+name = "oxagent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license = "LicenseRef-OxPL-1.0"
+license-file.workspace = true
+description = "OxAgent CLI — coding-agent sessions, gateway control, and the OxAgent eval harness"
+
+[[bin]]
+name = "oxagent"
+path = "src/main.rs"
+
+[dependencies]
+# Workspace dependencies
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+toml_edit = "0.25"
+reqwest = { workspace = true }
+futures = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+clap = { workspace = true }
+dialoguer = { workspace = true }
+tracing-subscriber = { workspace = true }
+toml = { workspace = true }
+dirs = { workspace = true }
+indicatif = "0.18"
+nu-ansi-term = "0.50"
+# REPL line editing + persistent input history — CLI-only support dep.
+rustyline = "18"
+chrono = { workspace = true }
+uuid = { workspace = true }
+
+# Local dependencies
+config = { path = "../config" }
+gateway = { path = "../gateway" }
+shared = { path = "../shared" }
+runtime = { path = "../runtime" }
+# The headless `oxagent run` driver's ephemeral state dir (`run` module) —
+# production, not just tests.
+tempfile = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,1 @@
+This is the final inspection warning. You have spent too many iterations reading without changing the workspace. Make the smallest concrete edit or run a focused test now; if blocked, stop investigating and report the exact blocker.

@@ -1,0 +1,1 @@
+Inspection budget exhausted after repeated no-progress reads or the bounded discovery runway. Choose a concrete workspace edit or run a focused process_exec test now. Further read/planning-only calls are temporarily blocked until progress. If the inspected facts are sufficient, return the final report instead of calling another tool.

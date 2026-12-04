@@ -1,0 +1,91 @@
+[package]
+name = "oxagent-desktop-tauri"
+version = "0.5.0"
+description = "OxAgent desktop shell"
+edition = "2021"
+rust-version = "1.96"
+license-file = "../../../LICENSE"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+# raw_value: the SSE bridge forwards each event's `data` JSON to the webview
+# verbatim (Box<RawValue>) — validate without building a DOM tree, serialize
+# without re-rendering the text.
+serde_json = { version = "1", features = ["raw_value"] }
+rfd = "0.15"
+# Clipboard paste-to-attach: decode the composer's base64 file payload.
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+futures-util = "0.3"
+dirs = "5"
+portable-pty = "0.8"
+# OS randomness for the per-app-run gateway auth token the shell mints and
+# hands to spawned gateways via OXMARK_GATEWAY_TOKEN.
+getrandom = "0.2"
+# Viewport capture (canvas Screenshot→agent): the oneshot bridging the async
+# command and the main-thread snapshot callback; `time` + `macros` for the
+# SSE read loop's coalescing race (events.rs: sleep_until + select!). `macros`
+# MUST be on the production dep, not just the dev-dep — dev-dep features
+# unify with the bin's during `--all-targets`/`cargo test` runs and mask a
+# missing one there, which the release `tauri build` (no dev-deps) then hits.
+tokio = { version = "1", default-features = false, features = ["sync", "time", "macros"] }
+
+# Remote pairing (Pair with Phone…): interface enumeration for the LAN
+# address the QR offers, SHA-256 of the served certificate (the pin the QR
+# carries when `[gateway] tls` is on), and comment-preserving TOML editing so
+# enabling remote access rewrites only the `bind` key in the gateway's
+# config.toml — the user's comments and key order survive. Pairing runs on
+# every desktop platform, so these stay unconditional.
+if-addrs = "0.13"
+sha2 = "0.10"
+toml_edit = "0.22"
+
+# RLIMIT_NOFILE raise + fd-table counting for the boot-time limit raise and
+# the fd telemetry (fd.rs) — unix only; other targets never link it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Voice dictation (composer mic): transcription runs on tauri-plugin-stt's
+# bundled whisper.cpp — a C library compiled by the crate's build script, so
+# the model weights are the only thing downloaded at runtime. macOS takes the
+# Metal backend (the dep lives in the macOS target section below); other
+# desktop targets take the default build (CUDA/Vulkan stay opt-in upstream).
+# Exactly one of the two cfg sections applies per platform, so the single
+# `.plugin(tauri_plugin_stt::init())` in main.rs sees the crate everywhere.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-stt = "0.2"
+
+# Canvas Screenshot→agent (macOS): WKWebView.takeSnapshot of the app's own
+# webview (no Screen Recording permission) → PNG → base64 over IPC; the
+# frontend crops to the pane and spools it through the regular attachment
+# path. Versions track the objc2 family already in the tree via wry.
+[target.'cfg(target_os = "macos")'.dependencies]
+# Metal-backend whisper.cpp for tauri-plugin-stt (see the not-macos section).
+tauri-plugin-stt = { version = "0.2", features = ["metal"] }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = { version = "0.3", features = ["NSImage", "NSBitmapImageRep", "NSHapticFeedback"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "block2"] }
+block2 = "0.6"
+
+# Why reqwest instead of raw TCP (as gateway_request uses):
+# The non-streaming path uses blocking std::net::TcpStream + read_to_end, which
+# is correct for whole-response JSON. But streaming needs incremental reads of
+# an SSE body — partial chunks, connection drops mid-stream, and chunked
+# transfer framing. reqwest's bytes_stream() handles all of that robustly, and
+# its TLS/connection-pool reuse is already battle-tested across the gateway.
+# Adding the dep here is the documented Tauri v2 streaming pattern.
+
+[dev-dependencies]
+tempfile = "3"
+# `start_paused` drain tests: deterministic clock for the coalescing window.
+tokio = { version = "1", default-features = false, features = ["macros", "test-util", "time"] }

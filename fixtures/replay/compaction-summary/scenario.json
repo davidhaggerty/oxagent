@@ -1,0 +1,24 @@
+{
+  "name": "compaction-summary",
+  "terminal_finish_reason": "stop",
+  "tool_sequence": [],
+  "calls": [
+    {
+      "messages": [
+        {
+          "role": "system",
+          "content": "Summarize the conversation below. Keep decisions and open items.",
+          "tool_calls": [],
+          "tool_call_id": null
+        },
+        {
+          "role": "user",
+          "content": "Turn 12: shipped the cassette format. Turn 13: the recorder tees streams. Open: the run driver.",
+          "tool_calls": [],
+          "tool_call_id": null
+        }
+      ],
+      "tools": []
+    }
+  ]
+}

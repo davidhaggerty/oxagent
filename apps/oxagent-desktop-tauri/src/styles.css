@@ -8161,6 +8161,10 @@ html[data-window-inactive] .app-footer {
 }
 .composer-voice:hover { color: var(--accent); background: var(--accent-soft); }
 .composer-voice:disabled { opacity: 0.45; cursor: default; }
+/* A dimmed mic is inert: hovering or focusing it must not paint the live
+   accent, or a platform without capture reads as an armed control. */
+.composer-voice:disabled:hover,
+.composer-voice:disabled:focus-visible { color: var(--muted); background: transparent; }
 /* Busy (requesting/installing/transcribing/polishing) reads as accent + the
    shared pulse, so a first-use model download never reads as a dead button;
    recording's red takes over from here. */

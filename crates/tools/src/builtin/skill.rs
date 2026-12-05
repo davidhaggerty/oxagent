@@ -173,7 +173,11 @@ impl Tool for SkillLoadTool {
                 })),
             });
         }
-        let (output, summary, resource) = match params.resource.as_deref() {
+        let (output, summary, resource) = match params
+            .resource
+            .as_deref()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
             Some(resource) => {
                 let bytes = catalog.read_resource(&params.name, resource)?;
                 let text = String::from_utf8(bytes).map_err(|_| {
@@ -333,6 +337,37 @@ mod tests {
             .starts_with("sha256:"));
         assert_eq!(data["scope"], "operator");
         assert!(data["resource"].is_null());
+    }
+
+    #[tokio::test]
+    async fn empty_resource_loads_the_document_without_loosening_path_checks() {
+        let dir = tempdir().unwrap();
+        write_package(dir.path(), "code-review", "Review the diff.");
+        let ctx = ctx_with_allowed(dir.path(), "operator", None);
+        let tool = SkillLoadTool::default();
+        for params in [
+            serde_json::json!({"name": "code-review"}),
+            serde_json::json!({"name": "code-review", "resource": ""}),
+            serde_json::json!({"name": "code-review", "resource": "SKILL.md"}),
+        ] {
+            let result = tool.execute(ctx.clone(), params.clone()).await.unwrap();
+            assert!(result.output.contains("Review the diff."));
+            let expected = params.get("resource").filter(|value| *value != "");
+            assert_eq!(
+                result.data.unwrap()["resource"].as_str(),
+                expected.and_then(|value| value.as_str())
+            );
+        }
+        for path in ["../SKILL.md", "/SKILL.md"] {
+            let err = tool
+                .execute(
+                    ctx.clone(),
+                    serde_json::json!({"name": "code-review", "resource": path}),
+                )
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("normalized relative path"));
+        }
     }
 
     /// One broken SKILL.md is its own state, not a failed run: the good

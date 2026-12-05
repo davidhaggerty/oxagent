@@ -1160,12 +1160,13 @@ fn reason_of(error: &Error) -> String {
 // operator edits to a materialized copy are never overwritten, and drops a
 // package directory the shipped list does not name.
 
-/// The bundled skill packages: `(name, description, SKILL.md body)`. Empty by
-/// policy: code-review, git-hygiene, and ios-simulator-loop live in the
-/// operator's dotfiles instead, because a usage audit measured 1-4 loads each
-/// across seven weeks. The scope machinery is retained, so a future bundle is
-/// a one-entry change.
-pub const BUNDLED_SKILLS: &[(&str, &str, &str)] = &[];
+/// The bundled skill packages: `(name, description, SKILL.md body)`.
+/// Platform diagnostics ship with the tool contracts they depend on.
+pub const BUNDLED_SKILLS: &[(&str, &str, &str)] = &[(
+    "check-oxagent-session",
+    "Assess an OxAgent session using read-only telemetry.",
+    include_str!("../bundled/check-oxagent-session/SKILL.md"),
+)];
 
 /// Materialize the bundled skill packages into `dest` (a skills root, i.e. a
 /// directory of `<name>/SKILL.md` packages). The root mirrors the shipped list:
@@ -2343,16 +2344,15 @@ mod agent_defs_tests {
     }
 
     #[test]
-    fn bundled_skills_is_empty_by_policy() {
-        // Bundled set is empty: code-review, git-hygiene, and
-        // ios-simulator-loop live in the operator's dotfiles (user scope)
-        // because a usage audit measured 1-4 loads in seven weeks, with zero
-        // operator mentions. Shipping zero packages keeps the bundled scope
-        // inert; re-bundling means updating this contract deliberately.
-        assert!(
-            BUNDLED_SKILLS.is_empty(),
-            "re-bundled skills: update this test and the unbundle rationale"
-        );
+    fn bundled_session_diagnostics_skill_loads() {
+        let workspace = tempfile::tempdir().unwrap();
+        let bundled = tempfile::tempdir().unwrap();
+        materialize_bundled(bundled.path()).unwrap();
+        let catalog =
+            SkillCatalog::discover_all(workspace.path(), Some(bundled.path()), None).unwrap();
+        let skill = catalog.load("check-oxagent-session").unwrap();
+        assert!(skill.instructions.contains("session_overview"));
+        assert!(skill.instructions.contains("diagnostics_schema"));
     }
 
     #[test]

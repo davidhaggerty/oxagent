@@ -107,13 +107,59 @@ archives that omitted them; update these records when their versions change.
 The About dialog presents the OxPL-1.0 text, rights, warranty notice, source
 link, and dependency notices in both desktop and browser builds.
 
-Tag only a reviewed, clean checkout whose eight version locations agree. Run
-`bash scripts/bump-version.sh --check`, then, after creating the release tag,
-run `node scripts/check-release.mjs "$RELEASE_TAG" --tag-only` with
-`RELEASE_TAG` set to the matching `v<version>` tag. The **Release** workflow
-is manually dispatched with that tag after it exists on GitHub. It packages
-`oxagent-source-<version>.tar.gz` from that exact revision, with locked Rust
-sources and frontend runtime package sources.
+Tag only a reviewed, clean checkout whose eight version locations agree: run
+`bash scripts/bump-version.sh --check`, then, on the published commit,
+`node scripts/check-release.mjs "$RELEASE_TAG" --tag-only` with `RELEASE_TAG`
+set to the matching `v<version>` tag.
+
+## What a publish releases
+
+A publish is one `publish-public` digest push to the mirror's `main`, and the
+**Release** workflow turns that push into the release: it reads the version
+from `apps/oxagent-desktop-tauri/package.json`, creates the `v<version>` tag on
+the published commit when the tag is absent, and builds the source archive, the
+desktop bundles, and the standalone CLI archives into one **draft** release.
+`scripts/plan-release.mjs` makes that decision and is unit-tested; the workflow
+only creates drafts, so publishing one stays an operator act. The release body
+states the platform posture, because the installers and the caveat have to ship
+together: macOS on Apple Silicon is the primary desktop target, and the Linux and
+Windows desktop bundles are experimental — built, bundled and published by CI,
+never installed or launched on real hardware.
+
+The workflow runs automatically on the public mirror only — a branch or tag
+push in the private archive is development and builds nothing. A manual
+`workflow_dispatch` with a tag rebuilds anywhere; its `force` input rebuilds a
+tag whose release is already published, `skip_macos` releases without the macOS
+desktop bundle, `only_macos` builds that bundle alone, `desktop_only` builds the
+desktop bundles without the four CLI archives, and `plan_only` creates the tag
+and stops before any build. The two rehearsal inputs exist because the mirror
+builds every platform for free: a private run buys only the gate it exercises,
+which for `only_macos` is signing and notarization. The plan job reads
+`scripts/plan-release.mjs` from the ref the run was dispatched on, not from the
+tag, so a rehearsal input can be used against a tag cut before that input
+existed; every build job still checks out the tag.
+
+What follows from the version line:
+
+- A digest that does not bump the version releases nothing: the tag is already
+  published, so the plan job reports it spent and stops. Twelve merged fixes
+  reach the mirror as one bump, never one release per digest.
+- Missing signing credentials fail in the plan job, before any platform runner
+  is reserved, so a mistyped secret costs seconds rather than two platform
+  builds. The macOS and updater credentials below must exist in the mirror's
+  own repository secrets.
+- The macOS bundle follows that credential set: a publish with no Apple
+  credentials (or a half-configured set) releases the source archive, the Linux
+  and Windows desktop shells, and every CLI archive instead of failing. An
+  unsigned bundle Gatekeeper refuses is worse than no bundle. `skip_macos` does
+  the same deliberately, and installing the credentials needs no workflow edit —
+  the next publish carries the bundle.
+- CI creates the tag from the published commit, so the tag, the archives, and
+  the source offer always describe one revision.
+
+The first published release is still a manual gate: notarized bundle,
+clean-machine install, updater check, and the source archive downloadable
+beside the binaries, all verified on the draft before it is published.
 The source archive must remain downloadable beside the matching binaries.
 See [SOURCE.md](../SOURCE.md) for rebuilding and network-service obligations.
 The desktop and CLI archives contain `LICENSE`, `SOURCE.txt`, and dependency

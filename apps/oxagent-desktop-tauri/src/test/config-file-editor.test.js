@@ -56,6 +56,15 @@ describe("Settings → Advanced → Config file", () => {
     expect(form.textContent).toContain("no restart");
   });
 
+  it("opens the editor and shows a recovery warning without hiding the rejected text", async () => {
+    state.configFile = { contents: "[invalid]", warning: "Using last applied settings" };
+    await openAdvancedSettings();
+    const form = document.querySelector('form[data-form="config-file"]');
+    expect(form.closest("details").open).toBe(true);
+    expect(form.querySelector('[role="status"]').textContent).toBe(state.configFile.warning);
+    expect(form.querySelector("textarea").value).toBe("[invalid]");
+  });
+
   it("sends the operator's own text to the gateway on save", async () => {
     const { submits } = await import("../actions/shell.js");
     state.configFile = { path: "/tmp/config.toml", contents: SAMPLE_CONFIG };

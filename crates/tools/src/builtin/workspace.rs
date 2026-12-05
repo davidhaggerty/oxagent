@@ -1290,9 +1290,26 @@ pub(super) fn guard_live_config_against(
         )
     };
     let text = std::str::from_utf8(content).map_err(|error| invalid(error.to_string()))?;
-    config::Config::parse_text(text, live)
-        .map(|_| ())
-        .map_err(|error| invalid(error.to_string()))
+    let next =
+        config::Config::parse_text(text, live).map_err(|error| invalid(error.to_string()))?;
+    let previous = std::fs::read_to_string(live)
+        .map_err(|_| invalid("Read the existing config before editing it".into()))?;
+    let previous = config::Config::parse_text(&previous, live).map_err(|_| {
+        invalid(
+            "The current config is invalid; use Settings → Advanced → Config file for recovery"
+                .into(),
+        )
+    })?;
+    let provider_catalog = |config: &config::Config| {
+        serde_json::to_value((&config.multi_agent.agents, &config.multi_agent.connections))
+            .map_err(|_| invalid("Could not compare provider settings".into()))
+    };
+    if next.multi_agent.catalog_version != previous.multi_agent.catalog_version
+        || provider_catalog(&next)? != provider_catalog(&previous)?
+    {
+        return Err(invalid("Use provider_setup for a keyless local provider or Settings → Providers for operator-managed profiles; agent file edits cannot change provider definitions".into()));
+    }
+    Ok(())
 }
 
 /// Write `content` to `path` through a temp file in the same directory plus a

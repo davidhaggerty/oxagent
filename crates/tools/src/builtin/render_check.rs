@@ -93,13 +93,25 @@ impl Tool for RenderCheckTool {
                 output.push_str(&format!("\n  {line}"));
             }
         }
+        // Warnings never changed the verdict, but they are the only evidence a
+        // painting-but-broken page gives: an unknown library constant, a shader
+        // that fell back, a deprecation that is noisy but harmless.
+        if !outcome.warnings.is_empty() {
+            output.push_str("\nconsole warnings (not counted as a failure):");
+            for line in outcome.warnings.iter().take(4) {
+                output.push_str(&format!("\n  {line}"));
+            }
+        }
 
         let mut data = serde_json::json!({
             "ok": outcome.rendered,
             "rendered": outcome.rendered,
             "blank": outcome.blank,
             "browser_available": outcome.browser_available,
+            "inconclusive": outcome.inconclusive,
+            "cached": outcome.cached,
             "console_errors": outcome.console_errors,
+            "warnings": outcome.warnings,
         });
         if let Some(syntax_error) = &outcome.syntax_error {
             data["syntax_error"] = serde_json::json!(syntax_error);
@@ -261,6 +273,11 @@ cp "{}" "$out"
                 .is_some_and(|images| !images.is_empty()),
             "screenshot rides data.images: {data}"
         );
+        // A freshly run, warning-free verdict: the tool reports whether it is a
+        // replay or a probe, so a caller never mistakes one for the other.
+        assert_eq!(data["cached"], serde_json::json!(false));
+        assert_eq!(data["inconclusive"], serde_json::json!(false));
+        assert_eq!(data["warnings"], serde_json::json!([]));
     }
 
     #[tokio::test]

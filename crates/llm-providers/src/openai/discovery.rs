@@ -572,6 +572,39 @@ pub async fn fetch_model_catalog_detailed(
         .build()
         .unwrap_or_default();
 
+    fetch_model_catalog(&client, base_url, api_key, timeout_seconds).await
+}
+
+/// Probe a keyless loopback server without sending traffic through a proxy or following redirects.
+pub async fn fetch_loopback_model_catalog(
+    base_url: &str,
+    timeout_seconds: u64,
+) -> std::result::Result<Vec<ModelCatalogEntry>, ModelDiscoveryError> {
+    let base_url = shared::local_provider::validate_loopback_base_url(base_url)
+        .map_err(|_| ModelDiscoveryError::BadResponse)?;
+    let limit = Duration::from_secs(timeout_seconds);
+    let client = crate::provider_client_builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(limit)
+        .build()
+        .map_err(|_| ModelDiscoveryError::BadResponse)?;
+    tokio::time::timeout(
+        limit,
+        fetch_model_catalog(&client, &base_url, "", timeout_seconds),
+    )
+    .await
+    .map_err(|_| ModelDiscoveryError::Timeout {
+        seconds: timeout_seconds,
+    })?
+}
+
+async fn fetch_model_catalog(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    timeout_seconds: u64,
+) -> std::result::Result<Vec<ModelCatalogEntry>, ModelDiscoveryError> {
     // The most actionable failure seen across candidates. Candidates are URL
     // variants of the same endpoint, so keep the failure that best tells the
     // user what to fix (a 401 on one variant is a 401 on the endpoint).

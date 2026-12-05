@@ -1766,3 +1766,92 @@ fn db_rollup_parses_with_and_without_a_name() {
     };
     assert!(matches!(action, DbAction::Rollup { name: None, .. }));
 }
+
+#[tokio::test]
+async fn provider_cutover_preserves_legacy_boot_and_requires_an_existing_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut legacy = config::Config::default();
+    legacy.agent.workspace = dir.path().into();
+    legacy.agent.memory_path = dir.path().join("catalog.db");
+    let text = format!(
+        "# keep this boot setting comment\n{}",
+        toml::to_string_pretty(&legacy).unwrap()
+    );
+    std::fs::write(&path, &text).unwrap();
+    let migrate = |dry, keep| {
+        config::preflight::migrate_provider_catalog(&path, dry, |before, after| {
+            verify_provider_cutover(before, after, keep)
+        })
+    };
+    assert!(migrate(false, false).is_err());
+    assert!(!legacy.resolved_memory_path().exists());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    let boot = config::ConfigManager::load_gateway(Some(&path)).unwrap();
+    let runtime = runtime::RuntimeBuilder::new(boot.config)
+        .await
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+    assert!(runtime
+        .generation()
+        .config
+        .multi_agent
+        .agents
+        .contains_key("local"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert!(migrate(true, false).unwrap().backup.is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    let backup = migrate(false, false).unwrap().backup.unwrap();
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), text);
+    let stripped = std::fs::read_to_string(&path).unwrap();
+    assert!(stripped.contains("# keep this boot setting comment"));
+    assert!(!stripped.contains("multi_agent.agents"));
+    assert!(migrate(false, false).unwrap().backup.is_none());
+    let mut resolved = config::Config::load_from_path(&path).unwrap();
+    assert_eq!(resolved.multi_agent.catalog_version, Some(1));
+    runtime::read_provider_catalog(&mut resolved).unwrap();
+    assert_eq!(resolved.multi_agent.default_agent.as_deref(), Some("local"));
+    resolved.save_to_path(&path).unwrap();
+    assert!(!std::fs::read_to_string(&path)
+        .unwrap()
+        .contains("multi_agent.agents"));
+}
+
+#[tokio::test]
+async fn provider_cutover_does_not_overwrite_conflicting_sqlite_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut legacy = config::Config::default();
+    legacy.agent.workspace = dir.path().into();
+    legacy.agent.memory_path = dir.path().join("catalog.db");
+    legacy.save_to_path(&path).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let store = runtime::open_store(&legacy).await.unwrap();
+    legacy
+        .multi_agent
+        .agents
+        .get_mut("local")
+        .unwrap()
+        .provider
+        .model = "sqlite-model".into();
+    runtime::hydrate_providers(&mut legacy, &store)
+        .await
+        .unwrap();
+    let migrate = |dry, keep| {
+        config::preflight::migrate_provider_catalog(&path, dry, |before, after| {
+            verify_provider_cutover(before, after, keep)
+        })
+    };
+    assert_eq!(migrate(true, true).unwrap().warnings.len(), 1);
+    assert!(migrate(false, false).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(migrate(false, true).unwrap().backup.is_some());
+    let mut resolved = config::Config::load_from_path(&path).unwrap();
+    runtime::read_provider_catalog(&mut resolved).unwrap();
+    assert_eq!(
+        resolved.multi_agent.agents["local"].provider.model,
+        "sqlite-model"
+    );
+}

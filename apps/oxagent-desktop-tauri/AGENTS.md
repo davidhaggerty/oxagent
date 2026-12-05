@@ -40,7 +40,8 @@ Detailed surface ownership: `docs/runtime-contracts.md` § Desktop surface owner
 - `state/` and `render/` are one-concern modules; `actions/` owns delegated handlers.
   Tests co-locate as `src/**/*.test.js`; shared helpers: `src/test/_harness.js`.
 - Preserve the calm one-row composer (`composer-one-row.test.js`): armed modes,
-  Stop, approvals, and queued steering must remain reachable. Explicit session
+  Stop, approvals, and queued steering must remain reachable. Dictation is
+  macOS-only (`desktopDictationAvailable`). Explicit session
   picks override inherited worker settings; untouched worker dials inherit.
 - **ChatGPT plan sign-in is one credential with two controls**
   (`render/providers.js`): Connect re-authorizes the registration the gateway

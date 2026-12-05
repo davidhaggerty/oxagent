@@ -460,9 +460,17 @@ mod tests {
     /// fields of structure, and get 4,000 — still under a 5,000-byte
     /// compaction ceiling. When a schema needs to grow past its ceiling,
     /// shrink something else first; raising a ceiling is a deliberate act.
+    ///
+    /// Raised 2,500 → 2,600 while `process_control` gained `until` and kept
+    /// the job-state vocabulary its `status` line names: that tool measures
+    /// 2,493 bytes, seven shy of the old ceiling. The shared ceiling moves
+    /// instead of the prose — the state list is the guidance a model reads
+    /// when it polls, and shaving it to sit under a round number is the wrong
+    /// trade. The slack is shared, not earmarked; the next addition still has
+    /// to earn its bytes.
     #[test]
     fn wire_schemas_stay_under_per_tool_budget() {
-        const PER_TOOL_BUDGET_BYTES: usize = 2_500;
+        const PER_TOOL_BUDGET_BYTES: usize = 2_600;
         const MULTI_ACTION_BUDGET_BYTES: usize = 4_000;
         const MULTI_ACTION_PROPERTIES: usize = 10;
         let tools_config = config::ToolsConfig::default();
@@ -506,9 +514,17 @@ mod tests {
     /// catalog legitimately grows (a new core tool, richer parameters),
     /// remeasure and raise the ceiling on purpose — the failure message
     /// names the numbers to do it with.
+    ///
+    /// Raised 20,978 → 21,400 when `process_control` gained `until`
+    /// (world-state waits: port / http / file / job, returning the moment a
+    /// condition holds instead of sleeping out a window) — measured 21,305
+    /// bytes. The growth is the capability itself, the predicate list and its
+    /// one-prompt explanation, so the ceiling moves with it rather than
+    /// shaving guidance out of other tools; no other tool's description
+    /// changed. Revisit if the surface needs the bytes back.
     #[test]
     fn default_catalog_wire_budget_is_pinned() {
-        const TOOLS_BUDGET_BYTES: usize = 20_978;
+        const TOOLS_BUDGET_BYTES: usize = 21_400;
         const INDEX_BUDGET_CHARS: usize = 939;
         let tools_config = config::ToolsConfig::default();
         let catalog = ToolCatalogBuilder::new()

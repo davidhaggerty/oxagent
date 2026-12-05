@@ -8,11 +8,8 @@
 //! runtime handle needed to reload, and it accepts loopback endpoints with no
 //! credential ever.
 //!
-//! Writes land in the SQLite provider table and then go through the runtime's
-//! own reload (`ConfigEdit::Replace`), so a profile registered mid-session is
-//! usable in that session. The reload re-hydrates providers from SQLite, which
-//! is why the fresh profile survives even though the caller's config snapshot
-//! predates the write.
+//! A registration prepares its runtime generation before inserting the SQLite
+//! row, then publishes the generation without rewriting the boot config.
 
 use std::sync::{Arc, Weak};
 
@@ -23,7 +20,7 @@ use llm_providers::{
 use shared::error::{Error, Result};
 use tools::provider_setup::{LocalProfile, LocalProfileRequest, LocalRuntime, ProviderSetupBroker};
 
-use crate::facade::{reload_generation, ConfigEdit, RuntimeInner};
+use crate::facade::{activate_generation, prepare_generation, RuntimeInner};
 
 /// Seconds a single local endpoint probe may take before it is reported as
 /// absent. Local inference servers answer `/v1/models` from memory; a server
@@ -69,13 +66,10 @@ impl ProviderSetupBroker for Broker {
         for (label, base_url) in shared::local_provider::KNOWN_LOCAL_ENDPOINTS {
             let (label, base_url) = (*label, *base_url);
             probes.push(tokio::spawn(async move {
-                let catalog = llm_providers::fetch_model_catalog_detailed(
-                    base_url,
-                    "",
-                    PROBE_TIMEOUT_SECONDS,
-                )
-                .await
-                .ok()?;
+                let catalog =
+                    llm_providers::fetch_loopback_model_catalog(base_url, PROBE_TIMEOUT_SECONDS)
+                        .await
+                        .ok()?;
                 Some(LocalRuntime {
                     label: Some(label.to_string()),
                     base_url: base_url.to_string(),
@@ -147,32 +141,48 @@ impl ProviderSetupBroker for Broker {
             ));
         }
 
-        let config = inner.generation.load_full().config.clone();
+        if request
+            .context_window_tokens
+            .is_some_and(|n| i64::try_from(n).is_err())
+        {
+            return Err(Error::Config(
+                "context_window_tokens is too large to store".into(),
+            ));
+        }
+        if request.context_window_tokens == Some(0) {
+            return Err(Error::Config(
+                "context_window_tokens must be greater than zero".into(),
+            ));
+        }
+        let catalog = llm_providers::fetch_loopback_model_catalog(&base_url, PROBE_TIMEOUT_SECONDS)
+            .await
+            .map_err(|error| {
+                Error::Config(format!("Could not verify the local model catalog: {error}"))
+            })?;
+        if !catalog.iter().any(|entry| entry.id == model) {
+            return Err(Error::Config(format!(
+                "The local server does not report model '{model}'"
+            )));
+        }
+        let _guard = inner.reload_lock.lock().await;
+        let current = inner.generation.load_full();
+        let mut config = (*current.config).clone();
         let id = resolve_profile_id(&config, &request.id, model)?;
         let agent = local_profile_agent(&request, &id, &base_url, model);
-
-        let providers = inner.services.providers();
-        let ordinal = providers.profile_ordinal(&id).await?;
-        providers.save_profile(&id, &agent, ordinal).await?;
-        reload_generation(&inner, ConfigEdit::Replace((*config).clone())).await?;
-
-        // Read the profile back out of the reloaded generation: the report the
-        // operator sees is what the live runtime now holds, not what was asked
-        // for.
-        let reloaded = inner.generation.load_full().config.clone();
-        let profile = reloaded.multi_agent.agents.get(&id).ok_or_else(|| {
-            Error::Config(format!(
-                "profile '{id}' was saved but is missing after the reload"
-            ))
-        })?;
+        config.multi_agent.agents.insert(id.clone(), agent.clone());
+        let candidate = prepare_generation(&inner, current.id + 1, config).await?;
+        let ordinal = inner.services.providers().profile_ordinal(&id).await?;
+        crate::provider_config::insert_profile(&id, &agent, ordinal, &inner.store).await?;
+        let is_default = candidate.config.multi_agent.default_agent.as_deref() == Some(id.as_str());
+        activate_generation(&inner, candidate);
         Ok(LocalProfile {
-            id: id.clone(),
-            display_name: profile.name.clone(),
+            id,
+            display_name: agent.name,
             base_url,
             model: model.to_string(),
             provider_type: provider_type_str(ProviderType::Local).to_string(),
-            archived: profile.archived,
-            is_default: reloaded.multi_agent.default_agent.as_deref() == Some(id.as_str()),
+            archived: false,
+            is_default,
         })
     }
 }
@@ -239,7 +249,7 @@ fn slug(model: &str) -> String {
     while slug.ends_with('-') {
         slug.pop();
     }
-    slug.truncate(MAX_PROFILE_ID.saturating_sub("local-".len()));
+    slug.truncate(MAX_PROFILE_ID.saturating_sub("local-".len() + "-999".len()));
     while slug.ends_with('-') {
         slug.pop();
     }
@@ -255,17 +265,24 @@ fn slug(model: &str) -> String {
 /// endpoint and model the operator asked for.
 fn local_profile_agent(
     request: &LocalProfileRequest,
-    _id: &str,
+    id: &str,
     base_url: &str,
     model: &str,
 ) -> AgentConfig {
     let display_name = request.display_name.trim();
+    let derived = llm_providers::derived_agent_name(model);
     let behavior = AgentBehaviorConfig {
         context_window_tokens: request.context_window_tokens,
         ..Default::default()
     };
     AgentConfig {
-        name: display_name.to_string(),
+        name: if !display_name.is_empty() {
+            display_name.to_string()
+        } else if derived.is_empty() {
+            id.to_string()
+        } else {
+            derived
+        },
         name_is_custom: !display_name.is_empty(),
         archived: false,
         provider: ProviderConfig {
@@ -384,18 +401,44 @@ mod tests {
         let mut config = config::Config::default();
         config.agent.workspace = workspace.path().to_path_buf();
         config.agent.memory_path = std::path::PathBuf::from("memory.db");
+        let path = workspace.path().join("config.toml");
+        config.save_to_path(&path).unwrap();
         let runtime = crate::RuntimeBuilder::new(config)
             .await
             .unwrap()
+            .with_config_path(path)
             .build()
             .await
             .unwrap();
         (workspace, runtime)
     }
 
+    async fn fake_catalog() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            assert!(request.starts_with(b"GET /v1/models "));
+            let body = r#"{"data":[{"id":"Qwen2.5-Coder:14B"}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        });
+        (base, server)
+    }
+
     #[tokio::test]
     async fn a_registered_local_profile_is_persisted_and_live_without_a_restart() {
-        let (_workspace, runtime) = live_runtime().await;
+        let (workspace, runtime) = live_runtime().await;
+        let path = workspace.path().join("config.toml");
+        let before_bytes = std::fs::read(&path).unwrap();
         let before = runtime.generation();
         assert!(before.tools.get("provider_setup").is_some());
         assert!(!before
@@ -404,12 +447,13 @@ mod tests {
             .agents
             .contains_key("local-qwen2-5-coder-14b"));
 
+        let (base_url, server) = fake_catalog().await;
         let broker = Broker::for_runtime(runtime.inner_handle());
         let profile = broker
             .add_local_profile(LocalProfileRequest {
                 id: String::new(),
                 display_name: String::new(),
-                base_url: "http://127.0.0.1:11434/v1".to_string(),
+                base_url: base_url.clone(),
                 model: "Qwen2.5-Coder:14B".to_string(),
                 context_window_tokens: None,
             })
@@ -428,9 +472,23 @@ mod tests {
             .get(&profile.id)
             .expect("the profile is live");
         assert_eq!(stored.provider.model, "Qwen2.5-Coder:14B");
-        assert_eq!(stored.provider.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(stored.provider.base_url, base_url);
+        server.await.unwrap();
         assert!(stored.provider.api_key_ref.is_none());
         assert!(!stored.provider.secret_configured);
+        assert_eq!(before_bytes, std::fs::read(&path).unwrap());
+        let rebooted = crate::RuntimeBuilder::new(config::Config::load_from_path(&path).unwrap())
+            .await
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        assert!(rebooted
+            .generation()
+            .config
+            .multi_agent
+            .agents
+            .contains_key(&profile.id));
         // The provider service the operator surfaces read follows the reload too.
         assert!(runtime
             .providers()
@@ -438,6 +496,28 @@ mod tests {
             .multi_agent
             .agents
             .contains_key(&profile.id));
+    }
+
+    #[tokio::test]
+    async fn invalid_registration_leaves_storage_and_generation_unchanged() {
+        let (_workspace, runtime) = live_runtime().await;
+        let before = runtime.generation().id;
+        let count = runtime.store().count_provider_profiles().await.unwrap();
+        let result = Broker::for_runtime(runtime.inner_handle())
+            .add_local_profile(LocalProfileRequest {
+                id: "invalid-window".into(),
+                display_name: String::new(),
+                base_url: shared::local_provider::DEFAULT_LOCAL_ENDPOINT.into(),
+                model: "test-model".into(),
+                context_window_tokens: Some(0),
+            })
+            .await;
+        assert!(result.is_err());
+        assert_eq!(runtime.generation().id, before);
+        assert_eq!(
+            runtime.store().count_provider_profiles().await.unwrap(),
+            count
+        );
     }
 
     #[tokio::test]

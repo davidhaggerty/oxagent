@@ -16,14 +16,18 @@ import, so a cell never needs the network and the harness's render check
 The `jade-pagoda-garden` template is a **workspace fixture**: creating it
 materializes this directory into the configured agent workspace (the
 `jade-pagoda-garden` scaffold ships these same files, embedded from here), and
-every cell runs against a copy of it. The brief therefore imports files, never
-a CDN:
+every cell runs against a worktree or copy of it. A cell's workspace **is** this
+directory, so the files sit at its root: the import path is `./vendor/…`, never
+`./fixtures/jade-pagoda-garden/…` (the prefixed path exists only in the
+configured workspace, where the scaffold is materialized as a source). A page
+that imports the prefixed path paints nothing. The brief therefore imports
+files, never a CDN:
 
 ```html
 <script type="importmap">
 { "imports": {
-    "three": "./fixtures/jade-pagoda-garden/vendor/three.module.js",
-    "three/addons/controls/OrbitControls.js": "./fixtures/jade-pagoda-garden/vendor/OrbitControls.js"
+    "three": "./vendor/three.module.js",
+    "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"
 } }
 </script>
 ```

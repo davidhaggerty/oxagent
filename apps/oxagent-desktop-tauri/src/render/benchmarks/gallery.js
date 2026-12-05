@@ -37,6 +37,11 @@ function verdictLabel(column) {
   return "";
 }
 
+function capturedHtml(column) {
+  if (column.loading || column.error || column.artifacts?.captured === false) return null;
+  return column.artifacts?.artifacts?.find((artifact) => artifact.mime === "text/html") ?? null;
+}
+
 function columnHtml(column) {
   const cell = column.cell || {};
   const reviewPending = cell.review_state === "pending" || column.artifacts?.reviewState === "pending";
@@ -44,9 +49,7 @@ function columnHtml(column) {
   const failed = cell.passed === false || column.artifacts?.passed === false;
   const verdict = verdictLabel(column);
   const verdictClass = passed ? "pass" : reviewPending ? "review" : failed ? "bad" : "muted";
-  const htmlArtifact = column.artifacts?.captured !== false && !column.error && !column.loading
-    ? column.artifacts?.artifacts?.find((artifact) => artifact.mime === "text/html")
-    : null;
+  const htmlArtifact = capturedHtml(column);
   const preview = column.previewSrc
     ? `<button type="button" class="artifact-open" data-action="open-artifact-canvas" data-run="${esc(column.runId)}" data-task-run="${esc(column.taskRunId)}" data-path="${esc(column.previewPath || "")}" title="Open in Canvas"><img class="artifact-preview" src="${esc(column.previewSrc)}" alt="Artifact preview for ${esc(column.label)}"></button>`
     : htmlArtifact
@@ -127,14 +130,14 @@ export function renderArtifactGallery() {
   // separately — "3 columns across 1 run" — instead of calling columns runs.
   const runCount = new Set(columns.map((column) => column.runId)).size;
   const totalColumns = gallery.totalColumns || columns.length;
-  const withPreview = columns.filter((column) => column.previewSrc).length;
+  const withArtifact = columns.filter((column) => column.previewSrc || capturedHtml(column)).length;
   const withAnswer = columns.filter((column) => column.output).length;
   const scopeText = runScope
     ? `this run${gallery.runLabel ? ` · ${esc(gallery.runLabel)}` : ""}`
     : `${runCount} run${runCount === 1 ? "" : "s"}`;
   const meta = `${esc(gallery.benchmarkId)} · ${esc(gallery.taskId)} · ${columns.length} column${
     columns.length === 1 ? "" : "s"
-  } · ${scopeText} · ${withPreview} with an artifact · ${withAnswer} with an answer`;
+  } · ${scopeText} · ${withArtifact} with an artifact · ${withAnswer} with an answer`;
   const body = columns.length
     ? `<div class="artifact-gallery-grid">${columns.map(columnHtml).join("")}</div>`
     : `<div class="empty"><p>No run of this benchmark has run this task yet.</p></div>`;

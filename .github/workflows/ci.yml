@@ -67,7 +67,9 @@ jobs:
         run: cargo test --workspace
 
   # Dependency advisory gate. Runs the same scripts/check-deps.sh a developer
-  # runs locally, so CI cannot drift from the documented gate.
+  # runs locally, so CI cannot drift from the documented gate. The script audits
+  # every lockfile in the repository, the frontend's included, so this job needs
+  # npm as well as cargo-audit.
   deps:
     name: Dependency advisories
     runs-on: ubuntu-latest
@@ -84,6 +86,11 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - name: Audit dependencies
         shell: bash
@@ -111,7 +118,7 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/oxagent-desktop-tauri/package-lock.json
 

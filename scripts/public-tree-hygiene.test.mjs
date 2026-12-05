@@ -14,6 +14,10 @@ const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const SKIP_DIRS = new Set([
   ".git", ".oxagent", "node_modules", "target", "dist", "build", "vendor",
   "playwright-report", "test-results", "fixtures",
+  // Byte-compiled check helpers embed the absolute checkout path they were
+  // built from, so a machine that ran the Python gates carries operator paths
+  // in generated files — generated output, never shipped material.
+  "__pycache__",
 ]);
 const self = fileURLToPath(import.meta.url);
 

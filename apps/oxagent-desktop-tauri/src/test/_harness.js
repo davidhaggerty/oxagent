@@ -45,6 +45,15 @@ document.body.innerHTML = `
 
 export const { state, chat, modal, terminalPanel } = await import("../state.js");
 
+// The desktop shell under test is the macOS build — the primary target — so the
+// platform gates that read the webview's user agent (the dictation mic, the
+// canvas screenshot) see macOS by default. A test that pins a different
+// platform overrides this property and restores it in `finally`.
+Object.defineProperty(Navigator.prototype, "userAgent", {
+  value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+  configurable: true,
+});
+
 // Parse an HTML fragment string into a DocumentFragment for querying.
 export function parse(html) {
   const tpl = document.createElement("template");

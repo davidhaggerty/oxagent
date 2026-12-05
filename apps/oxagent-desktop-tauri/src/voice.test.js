@@ -23,6 +23,7 @@ import { showToast } from "./render/_internal.js";
 import {
   __forcePhaseForTests,
   __resetVoiceForTests,
+  desktopDictationAvailable,
   initVoice,
   insertTranscript,
   pickModel,
@@ -36,6 +37,22 @@ import {
 } from "./voice.js";
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/// Desktop capture is gated to macOS — whisper.cpp behind tauri-plugin-stt is
+/// verified there only — so the phase-machine tests declare a macOS webview.
+/// The platform-gate tests below flip this to a Windows UA.
+const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+const WINDOWS_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0";
+
+/// Swap the platform the gate reads, returning the restore (stackable: a
+/// nested call restores the value it replaced).
+function setUserAgent(ua) {
+  const previous = Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent");
+  Object.defineProperty(Navigator.prototype, "userAgent", { value: ua, configurable: true });
+  return () => {
+    if (previous) Object.defineProperty(Navigator.prototype, "userAgent", previous);
+  };
+}
 
 /// Point `invokeMock` at a command → result table for the plugin surface.
 /// Values always resolve through a Promise — the real `invoke` is
@@ -71,6 +88,8 @@ function draftTextarea(value = "", caret = null) {
   return ta;
 }
 
+let restoreUserAgent = null;
+
 beforeEach(() => {
   invokeMock.mockReset();
   pluginListenerMock.mockClear();
@@ -80,11 +99,14 @@ beforeEach(() => {
   __resetVoiceForTests();
   setVoicePolish(false);
   state.webMode = false;
+  restoreUserAgent = setUserAgent(MAC_UA);
   document.body.innerHTML = "";
 });
 
 afterEach(() => {
   state.webMode = false;
+  restoreUserAgent?.();
+  restoreUserAgent = null;
 });
 
 describe("voiceButtonHtml", () => {
@@ -112,6 +134,39 @@ describe("voiceButtonHtml", () => {
     expect(btn.classList.contains("is-busy")).toBe(true);
     expect(btn.getAttribute("aria-pressed")).toBe("true");
     expect(btn.getAttribute("aria-label")).toContain("Stop");
+  });
+});
+
+describe("platform gate — the mic arms only where capture is verified", () => {
+  it("dims the mic on a Windows build and keeps it armed on macOS", () => {
+    const restore = setUserAgent(WINDOWS_UA);
+    try {
+      expect(desktopDictationAvailable()).toBe(false);
+      const btn = parse(voiceButtonHtml({})).querySelector("button");
+      expect(btn.disabled).toBe(true);
+      expect(btn.classList.contains("is-unavailable")).toBe(true);
+      expect(btn.dataset.action).toBeUndefined();
+      expect(btn.getAttribute("title")).toContain("macOS only");
+      expect(voiceShortcutAvailable()).toBe(false);
+    } finally {
+      restore();
+    }
+    expect(desktopDictationAvailable()).toBe(true);
+    const macBtn = parse(voiceButtonHtml({})).querySelector("button");
+    expect(macBtn.disabled).toBe(false);
+    expect(macBtn.dataset.action).toBe("voice-toggle");
+  });
+
+  it("a dimmed build refuses the click without touching the plugin", async () => {
+    const restore = setUserAgent(WINDOWS_UA);
+    try {
+      await toggleDictation();
+      expect(invokeMock).not.toHaveBeenCalled();
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining("macOS only"), "error");
+      expect(voicePhase()).toBe("idle");
+    } finally {
+      restore();
+    }
   });
 });
 
@@ -522,7 +577,7 @@ describe("web dictation (SpeechRecognition)", () => {
     expect(voiceButtonHtml({})).toBe("");
   });
 
-  it("⌥V availability follows the same gate; desktop always claims the key", () => {
+  it("⌥V availability follows the same gate; desktop claims the key only where capture is verified", () => {
     state.webMode = true;
     const web = mockWebSpeech();
     expect(voiceShortcutAvailable()).toBe(true);
@@ -530,6 +585,21 @@ describe("web dictation (SpeechRecognition)", () => {
     expect(voiceShortcutAvailable()).toBe(false);
     state.webMode = false;
     expect(voiceShortcutAvailable()).toBe(true);
+  });
+
+  it("the gate reads the engine, not the OS: a Windows browser page still dictates", () => {
+    // WebView2 on Windows has no capture path, but a paired page with
+    // SpeechRecognition does — so the desktop gate must not follow it here.
+    state.webMode = true;
+    const web = mockWebSpeech();
+    const restore = setUserAgent(WINDOWS_UA);
+    try {
+      expect(parse(voiceButtonHtml({})).querySelector("button")).toBeTruthy();
+      expect(voiceShortcutAvailable()).toBe(true);
+    } finally {
+      restore();
+      web.restore();
+    }
   });
 
   it("starts and stops recognition through the same phase machine", async () => {

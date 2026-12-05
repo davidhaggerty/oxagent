@@ -30,8 +30,8 @@ pub(crate) use discovery::{
 };
 pub use discovery::{
     fetch_available_models, fetch_available_models_detailed, fetch_chatgpt_model_catalog,
-    fetch_model_catalog_detailed, resolve_model, verify_api_key, KeyVerification,
-    ModelCatalogEntry, ModelDiscoveryError,
+    fetch_loopback_model_catalog, fetch_model_catalog_detailed, resolve_model, verify_api_key,
+    KeyVerification, ModelCatalogEntry, ModelDiscoveryError,
 };
 
 mod retry;

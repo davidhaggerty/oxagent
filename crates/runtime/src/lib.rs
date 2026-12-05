@@ -79,7 +79,8 @@ pub use facade::{
 };
 pub use mcp_bridge::{server_catalog, McpServerCatalogEntry};
 pub use provider_config::{
-    hydrate_providers, import_providers_from_config, save_connection, save_profile,
+    hydrate_providers, import_providers_from_config, read_provider_catalog, save_connection,
+    save_profile,
 };
 pub use providers::ProviderRow;
 pub use recovery::{

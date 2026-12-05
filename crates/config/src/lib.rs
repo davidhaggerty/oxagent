@@ -194,6 +194,51 @@ impl ConfigManager {
         Ok(manager)
     }
 
+    /// Load the exact gateway boot document, falling back only if a present
+    /// primary document is invalid. Ordinary config checks remain strict.
+    pub fn load_gateway<P: AsRef<Path>>(config_path: Option<P>) -> Result<GatewayBootConfig> {
+        let path = match config_path {
+            Some(path) => path.as_ref().to_path_buf(),
+            None => Self::default_config_path()?,
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Config::default().save_to_path(&path)?;
+                std::fs::read(&path)?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let (mut config, recovered) = match parse_config_bytes(&bytes, &path) {
+            Ok(config) => (config, false),
+            Err(_) => {
+                let snapshot_path = recovery_snapshot_path(&path);
+                let config = std::fs::read(&snapshot_path).ok()
+                    .and_then(|snapshot| parse_config_bytes(&snapshot, &snapshot_path).ok())
+                    .ok_or_else(|| Error::Config(format!(
+                        "{} is invalid and no valid last-known-good config is available; see Settings diagnostics",
+                        path.display()
+                    )))?;
+                (config, true)
+            }
+        };
+        if recovered {
+            // Never resurrect a stale remote listener or an operator-revoked
+            // explicit token. The local shell handoff (or a new token) still applies.
+            config.gateway.bind = "127.0.0.1".into();
+            config.gateway.tls = None;
+            config.gateway.auth.token = None;
+            config.gateway.allowed_hosts.clear();
+        }
+        apply_env_overrides(&mut config);
+        Ok(GatewayBootConfig {
+            path,
+            config,
+            bytes,
+            recovered,
+        })
+    }
+
     /// Load config from file, or create default if it does not exist.
     ///
     /// Loading never rewrites the file: registered retired keys are
@@ -229,7 +274,7 @@ impl ConfigManager {
     {
         let mut config = self.config.write().await;
         updater(&mut config);
-        config.validate()?;
+        config.validate_document()?;
         config.save(&self.config_path)?;
 
         // Broadcast config changed event
@@ -241,6 +286,45 @@ impl ConfigManager {
     pub fn default_config_path() -> Result<PathBuf> {
         Ok(platform_config_dir()?.join("config.toml"))
     }
+}
+
+/// Startup configuration and the actual primary bytes read at boot.
+pub struct GatewayBootConfig {
+    pub path: PathBuf,
+    pub config: Config,
+    pub bytes: Vec<u8>,
+    pub recovered: bool,
+}
+
+fn parse_config_bytes(bytes: &[u8], path: &Path) -> Result<Config> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| Error::Config("Config is not valid UTF-8".into()))?;
+    parse_config_content(text, path)
+}
+
+fn recovery_snapshot_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".last-good");
+    path.with_file_name(name)
+}
+
+/// Save exact, already applied config bytes atomically with owner-only permissions.
+pub fn save_recovery_snapshot(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_private_config(&recovery_snapshot_path(path), bytes)
+}
+
+/// Replace a config document atomically without widening file permissions.
+pub fn write_private_config(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// Dev-instance overrides, applied after the config file loads and never
@@ -291,7 +375,7 @@ fn parse_config_content(content: &str, path: &Path) -> Result<Config> {
     {
         config.gateway.auth.token = None;
     }
-    config.validate()?;
+    config.validate_document()?;
     for entry in &relocated {
         warn!(
             config = %path.display(),
@@ -327,6 +411,11 @@ impl Config {
 
     /// Save configuration to disk after validation.
     pub fn save_to_path(&self, path: &Path) -> Result<()> {
+        self.save_to_path_with_bytes(path).map(|_| ())
+    }
+
+    /// Save and return the exact bytes for runtime recovery and watcher dedupe.
+    pub fn save_to_path_with_bytes(&self, path: &Path) -> Result<Vec<u8>> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -336,6 +425,25 @@ impl Config {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<()> {
+        self.validate_inner(true)
+    }
+
+    /// Check the persisted document. SQLite catalogs are validated after hydration.
+    pub fn validate_document(&self) -> Result<()> {
+        if let Some(version) = self.multi_agent.catalog_version {
+            if version != 1
+                || !self.multi_agent.agents.is_empty()
+                || !self.multi_agent.connections.is_empty()
+            {
+                return Err(Error::Config("SQLite provider catalog version must be 1 and cannot contain inline provider definitions".into()));
+            }
+            self.validate_inner(false)
+        } else {
+            self.validate()
+        }
+    }
+
+    fn validate_inner(&self, resolved_catalog: bool) -> Result<()> {
         // The order of these calls IS the operator-visible precedence: the
         // first failing check is the one the operator sees, so a check never
         // moves relative to another. Each call owns a slice of the ladder —
@@ -351,14 +459,18 @@ impl Config {
         self.decision.validate()?;
         validate::agent_loop_context(&self.agent)?;
         validate::agent_runtime(&self.agent)?;
-        validate::multi_agent(self)?;
+        if resolved_catalog {
+            validate::multi_agent(self)?;
+        }
         validate::security(&self.gateway, &self.security)?;
         self.grug_agents.validate()?;
         self.mcp.validate()?;
         self.benchmark.pier.validate()?;
         validate::gateway_exposure(&self.gateway)?;
         validate::swarm_bounds(&self.swarm)?;
-        validate::brain_router(&self.brain_router, &self.multi_agent.agents)?;
+        if resolved_catalog {
+            validate::brain_router(&self.brain_router, &self.multi_agent.agents)?;
+        }
         validate::consult(&self.consult)?;
         validate::web_search(&self.web_search)?;
 
@@ -377,13 +489,18 @@ impl Config {
     }
 
     /// Save configuration to file
-    fn save(&self, path: &Path) -> Result<()> {
+    fn save(&self, path: &Path) -> Result<Vec<u8>> {
         // Write to a temporary file before the atomic rename.
         let temp_path = path.with_extension("toml.new");
-        let content = toml::to_string_pretty(self)
+        let mut document = self.clone();
+        if document.multi_agent.catalog_version.is_some() {
+            document.multi_agent.agents.clear();
+            document.multi_agent.connections.clear();
+        }
+        let content = toml::to_string_pretty(&document)
             .map_err(|e| Error::Config(format!("Failed to serialize config: {}", e)))?;
 
-        std::fs::write(&temp_path, content)?;
+        std::fs::write(&temp_path, &content)?;
 
         // Backup old file if exists
         if path.exists() {
@@ -395,7 +512,7 @@ impl Config {
         std::fs::rename(temp_path, path)?;
 
         debug!(path = ?path, "Configuration saved");
-        Ok(())
+        Ok(content.into_bytes())
     }
 }
 

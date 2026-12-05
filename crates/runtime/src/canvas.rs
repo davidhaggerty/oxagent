@@ -245,6 +245,10 @@ impl CanvasService {
     /// so a tab created this way is indistinguishable from any other artifact
     /// tab and every panel affordance (reload, ticket document, screenshot,
     /// open-in-browser) works unchanged.
+    // The caller supplies the display shape (kind, extension, title), the
+    // bytes, and the scope; a struct would move the same seven fields to a call
+    // site that builds them once.
+    #[allow(clippy::too_many_arguments)]
     pub async fn push_document(
         &self,
         session_id: &str,
@@ -253,6 +257,12 @@ impl CanvasService {
         file_extension: &str,
         title: String,
         bytes: &[u8],
+        // Where the document lives inside its ticket's scope, encoded for the
+        // surface that re-mints the ticket (a benchmark cell's page must keep
+        // resolving `./vendor/…` after a panel reload). Stored on the tab row
+        // because the live ticket is minted per snapshot: a scope that is not
+        // recorded here is gone the moment anything re-reads the panel.
+        scope: Option<&str>,
     ) -> Result<CanvasTab> {
         if bytes.len() > CANVAS_MAX_ARTIFACT_BYTES {
             return Err(Error::Config(format!(
@@ -298,7 +308,7 @@ impl CanvasService {
                 CanvasTabInput {
                     kind: kind.to_string(),
                     title: tab.title.clone(),
-                    url: None,
+                    url: scope.map(str::to_string),
                     content_path: Some(canvas_content_path(session_id, &file_name)),
                     source: CANVAS_SOURCE_OPERATOR.to_string(),
                 },

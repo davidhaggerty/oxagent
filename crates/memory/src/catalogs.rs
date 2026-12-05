@@ -86,6 +86,7 @@ impl Memory {
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_provider_profile(
         &self,
+        insert_only: bool,
         id: &str,
         display_name: &str,
         display_name_custom: bool,
@@ -122,7 +123,13 @@ impl Memory {
         stream_stall_seconds: Option<i64>,
     ) -> Result<()> {
         let Some(store) = self.sqlite_store() else {
-            return Ok(());
+            return if insert_only {
+                Err(Error::Memory(
+                    "Provider registration requires SQLite storage".into(),
+                ))
+            } else {
+                Ok(())
+            };
         };
         let id = id.to_string();
         let display_name = display_name.to_string();
@@ -143,6 +150,7 @@ impl Memory {
         let role = role.to_string();
         spawn_blocking(move || {
             store.upsert_provider_profile(
+                insert_only,
                 &id,
                 &display_name,
                 display_name_custom,

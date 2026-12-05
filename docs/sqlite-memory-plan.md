@@ -2,6 +2,19 @@
 
 SQLite is OxAgent's only persistent memory backend. `agent.memory_path` must end in `.db`, `.sqlite`, or `.sqlite3`; config validation and `Memory::load_persistent` reject other formats.
 
+## Provider catalog cutover
+
+Legacy TOML profiles still open normally. On first startup an empty SQLite
+catalog is populated through the existing import; no automatic rewrite of the
+boot file is required. SQLite is authoritative once populated. To remove the
+old mirror, use the documented `config migrate-providers` opt-in cutover. It
+validates the effective catalog in one read-only SQLite snapshot, preserves
+routing and boot settings, backs up the original privately, and atomically
+removes just the duplicate provider blocks. The `catalog_version = 1` marker
+prevents TOML re-import and stops subsequent settings saves from restoring the
+mirror. Never delete the whole boot file: it locates the database and configures
+authentication, listeners, and workspace policy.
+
 ## Current Behavior
 
 - Runtime source of truth for the default config: `~/.oxagent/memory.db`

@@ -550,6 +550,13 @@ pub struct SwarmChildRow {
     pub steps: Option<i64>,
 }
 
+/// Provider catalog rows read together for compatibility validation.
+pub struct ProviderCatalogRows {
+    pub connections: Vec<ProviderConnectionRow>,
+    pub profiles: Vec<ProviderProfileRow>,
+    pub prompts: Vec<PromptAssetRow>,
+}
+
 /// Raw row from `provider_connections` (schema v28). A connection owns one
 /// endpoint + one API key reference (the key value itself lives in the 0600
 /// secrets.json file store, never in SQLite). The runtime maps this to

@@ -44,17 +44,35 @@ pub async fn hydrate_providers(config: &mut config::Config, store: &Store) -> Re
     // in. This runs once per fresh DB. After import (or if SQLite is already
     // populated), SQLite is authoritative.
     let profile_count = store.count_provider_profiles().await?;
-    if profile_count == 0 && !config.multi_agent.agents.is_empty() {
+    if profile_count == 0
+        && config.multi_agent.catalog_version.is_none()
+        && !config.multi_agent.agents.is_empty()
+    {
         import_providers_from_config(config, store).await?;
     }
 
     // Load authoritative state from SQLite into the in-memory maps.
     let connections = store.list_provider_connections().await?;
     let profiles = store.list_provider_profiles().await?;
-    // The first profile in ordinal order — the repair target when the
-    // config-level default dangles. Captured before `profiles` is consumed.
-    let first_profile_id = profiles.first().map(|row| row.id.clone());
     let system_prompts = store.list_system_prompts().await?;
+    apply_provider_catalog(config, connections, profiles, system_prompts)
+}
+
+/// Hydrate and validate without creating or migrating a database or resolving secrets.
+pub fn read_provider_catalog(config: &mut config::Config) -> Result<()> {
+    let rows =
+        memory::sqlite::SqliteMemoryStore::read_provider_catalog(&config.resolved_memory_path())?;
+    apply_provider_catalog(config, rows.connections, rows.profiles, rows.prompts)?;
+    config.validate()
+}
+
+fn apply_provider_catalog(
+    config: &mut config::Config,
+    connections: Vec<ProviderConnectionRow>,
+    profiles: Vec<ProviderProfileRow>,
+    system_prompts: Vec<memory::sqlite::PromptAssetRow>,
+) -> Result<()> {
+    let first_profile_id = profiles.first().map(|row| row.id.clone());
     let system_prompt_bodies = system_prompts
         .into_iter()
         .filter(|prompt| prompt.kind == "system")
@@ -83,19 +101,20 @@ pub async fn hydrate_providers(config: &mut config::Config, store: &Store) -> Re
     // config-level default pointing at a profile that exists only in the TOML
     // dangles. Repair it instead of failing the boot; an empty profile set is
     // left for `Config::validate`'s clearer empty-agents error.
-    if let Some(default) = config.multi_agent.default_agent.clone() {
-        if !config.multi_agent.agents.contains_key(&default) {
-            if let Some(repaired) = first_profile_id {
-                tracing::warn!(
-                    stale = %default,
-                    repaired = %repaired,
-                    "multi_agent.default_agent names no profile in the SQLite store; repaired to the first profile (the store is authoritative for profiles)"
-                );
-                config.multi_agent.default_agent = Some(repaired);
+    if config.multi_agent.catalog_version.is_none() {
+        if let Some(default) = config.multi_agent.default_agent.clone() {
+            if !config.multi_agent.agents.contains_key(&default) {
+                if let Some(repaired) = first_profile_id {
+                    tracing::warn!(
+                        stale = %default,
+                        repaired = %repaired,
+                        "multi_agent.default_agent names no profile in the SQLite store; repaired to the first profile (the store is authoritative for profiles)"
+                    );
+                    config.multi_agent.default_agent = Some(repaired);
+                }
             }
         }
     }
-
     Ok(())
 }
 
@@ -157,6 +176,25 @@ pub async fn save_profile(
     ordinal: i64,
     store: &Store,
 ) -> Result<()> {
+    write_profile(id, agent, ordinal, store, false).await
+}
+
+pub(crate) async fn insert_profile(
+    id: &str,
+    agent: &AgentConfig,
+    ordinal: i64,
+    store: &Store,
+) -> Result<()> {
+    write_profile(id, agent, ordinal, store, true).await
+}
+
+async fn write_profile(
+    id: &str,
+    agent: &AgentConfig,
+    ordinal: i64,
+    store: &Store,
+    insert_only: bool,
+) -> Result<()> {
     let fallback_json = serde_json::to_string(&agent.provider.fallback_providers)
         .unwrap_or_else(|_| "[]".to_string());
     let request_options_json =
@@ -167,6 +205,7 @@ pub async fn save_profile(
         .unwrap_or_else(|_| "[]".to_string());
     store
         .upsert_provider_profile(
+            insert_only,
             id,
             &agent.name,
             agent.name_is_custom,

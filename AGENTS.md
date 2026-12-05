@@ -51,7 +51,7 @@ or per-tool disabling can remove the tools. If unavailable, use bounded
 `glob`/`grep`/`read`. `scripts/install-mcp-config.sh` exposes the index to MCP clients.
 
 Rust 2021, Tokio, Axum, reqwest/rustls, rusqlite/SQLite WAL, serde/TOML,
-and `tracing`. Workspace version 0.5.0; see `Cargo.toml` for the Rust floor.
+and `tracing`. Workspace version 0.5.1; see `Cargo.toml` for the Rust floor.
 
 Dependency edges are enforced by `scripts/check-architecture.sh --enforce all`.
 In particular, `bench_query` must not depend on `runtime`; gateway delegates

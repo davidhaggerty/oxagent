@@ -4,6 +4,19 @@
 use super::*;
 
 impl SqliteMemoryStore {
+    /// Read the provider catalog and referenced prompts from one SQLite snapshot.
+    pub fn read_provider_catalog(path: &Path) -> Result<super::ProviderCatalogRows> {
+        let mut conn =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(sqlite_err)?;
+        let snapshot = conn.transaction().map_err(sqlite_err)?;
+        Ok(super::ProviderCatalogRows {
+            connections: Self::list_provider_connections_on(&snapshot)?,
+            profiles: Self::list_provider_profiles_on(&snapshot)?,
+            prompts: Self::list_system_prompts_on(&snapshot)?,
+        })
+    }
+
     /// Insert or replace a provider connection row. The `api_key_ref` is a
     /// pointer into the secrets.json file store (e.g. `file:connection/<id>/api_key`)
     /// — never the key value itself. `request_options_json` / `headers_json`
@@ -65,6 +78,12 @@ impl SqliteMemoryStore {
     /// All connections, ordered by id. Used by the runtime hydrator.
     pub fn list_provider_connections(&self) -> Result<Vec<ProviderConnectionRow>> {
         let conn = self.conn()?;
+        Self::list_provider_connections_on(&conn)
+    }
+
+    pub(super) fn list_provider_connections_on(
+        conn: &Connection,
+    ) -> Result<Vec<ProviderConnectionRow>> {
         let mut stmt = conn
             .prepare(&sql("list_provider_connections", &[]))
             .map_err(sqlite_err)?;
@@ -98,6 +117,7 @@ impl SqliteMemoryStore {
     #[allow(clippy::too_many_arguments)]
     pub fn upsert_provider_profile(
         &self,
+        insert_only: bool,
         id: &str,
         display_name: &str,
         display_name_custom: bool,
@@ -134,8 +154,18 @@ impl SqliteMemoryStore {
         stream_stall_seconds: Option<i64>,
     ) -> Result<()> {
         let conn = self.conn()?;
+        let insert = sql("insert_provider_profile", &[]);
+        let statement = if insert_only {
+            insert
+        } else {
+            format!(
+                "{insert} {}",
+                sql("update_conflicting_provider_profile", &[])
+            )
+            .into()
+        };
         conn.execute(
-            &sql("upsert_provider_profile", &[]),
+            &statement,
             params![
                 id,
                 display_name,
@@ -260,6 +290,10 @@ impl SqliteMemoryStore {
     /// the runtime hydrator.
     pub fn list_provider_profiles(&self) -> Result<Vec<ProviderProfileRow>> {
         let conn = self.conn()?;
+        Self::list_provider_profiles_on(&conn)
+    }
+
+    pub(super) fn list_provider_profiles_on(conn: &Connection) -> Result<Vec<ProviderProfileRow>> {
         let mut stmt = conn
             .prepare(&sql("list_provider_profiles", &[]))
             .map_err(sqlite_err)?;

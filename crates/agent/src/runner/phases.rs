@@ -45,6 +45,55 @@ const PRESSURE_CRITICAL_FRACTION: f32 = 0.95;
 const PLANNING_NUDGE_WORK_ITERATION: usize = 3;
 const PLANNING_NUDGE_MIN_TOOL_CALLS: usize = 3;
 
+fn tool_completion_event(iteration: usize, call_id: &str, result: &ToolResult) -> OxLoopEvent {
+    let exit_code = (result.tool_name == "process_exec")
+        .then(|| shared::activity::activity_exit_code(result))
+        .flatten();
+    let reason = result.error.as_deref().map(|error| {
+        let error = error.strip_prefix("Tool error: ").unwrap_or(error);
+        if error == "tool_not_available" {
+            "tool_not_available"
+        } else if error.starts_with("Path '")
+            && error.contains("is masked (operator credentials/state)")
+        {
+            "masked_operator_state"
+        } else if result.tool_name == "memory_query"
+            && (error.starts_with("Memory error: Failed to prepare query: no such column:")
+                || error.starts_with("Memory error: Failed to prepare query: no such table:"))
+        {
+            "query_schema_mismatch"
+        } else if error.starts_with("Invalid params for ") {
+            "invalid_arguments"
+        } else if error.starts_with("Plan mode is active") {
+            "plan_mode_denied"
+        } else if error.starts_with("tool call timed out after ") {
+            "tool_timeout"
+        } else if exit_code.is_some_and(|code| code != 0) {
+            "process_exit"
+        } else {
+            "tool_error"
+        }
+    });
+    let outcome = if reason.is_some() { "error" } else { "success" };
+    let verb = if reason.is_some() {
+        "failed"
+    } else {
+        "completed"
+    };
+    OxLoopEvent::new(
+        "oxloop.tool.completed",
+        Some(iteration),
+        format!("Tool {} {verb}", result.tool_name),
+    )
+    .with_payload(serde_json::json!({
+        "tool_call_id": call_id,
+        "tool_name": result.tool_name,
+        "outcome": outcome,
+        "reason_code": reason,
+        "exit_code": exit_code,
+    }))
+}
+
 impl Agent {
     /// Emit this batch's tool results into the transcript: one message per
     /// result, the activity event for each, the progressive-disclosure footer
@@ -65,7 +114,6 @@ impl Agent {
         let mut tool_rows: Vec<Message> = Vec::with_capacity(executed_tools.len());
         for (tool_call, tool_result, timing) in executed_tools {
             let tool_call_id = tool_call.id.clone();
-            let tool_name_for_event = tool_result.tool_name.clone();
             // Tier B of the progressive-disclosure plan (PC-11): the wire
             // schema carries only the one-line summary, so the first result
             // of each tool this run delivers the full contract through the
@@ -94,11 +142,7 @@ impl Agent {
             .await;
             self.push_oxloop_event(
                 ctx.request.session_id,
-                OxLoopEvent::new(
-                    "oxloop.tool.completed",
-                    Some(ctx.iteration),
-                    format!("Tool {} completed", tool_name_for_event),
-                ),
+                tool_completion_event(ctx.iteration, &tool_call_id, &tool_result),
             )
             .await;
             // A background launch is the one tool result that is not the
@@ -144,7 +188,7 @@ impl Agent {
                 .persist_tool_result_view(
                     ctx.request.session_id,
                     &tool_call_id,
-                    &tool_name_for_event,
+                    &tool_result.tool_name,
                     full_output,
                     max,
                 )
@@ -3958,5 +4002,38 @@ impl Agent {
         self.persist_agent_run_audit(ctx.trajectory, AuditPersistMode::Checkpoint)
             .await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod completion_event_tests {
+    use super::*;
+
+    #[test]
+    fn completion_payload_records_outcome_without_copying_tool_text() {
+        for (error, data, outcome, reason, exit_code) in [
+            (None, None, "success", None, None),
+            (Some("Tool error: Path 'private-marker' is masked (operator credentials/state) — not readable"), None, "error", Some("masked_operator_state"), None),
+            (Some("tool_not_available"), None, "error", Some("tool_not_available"), None),
+            (Some("tool call timed out after 50ms"), None, "error", Some("tool_timeout"), None),
+            (Some("Command exited"), Some(serde_json::json!({"exit_code": 1})), "error", Some("process_exit"), Some(1)),
+            (Some("private-marker"), None, "error", Some("tool_error"), None),
+        ] {
+            let result = ToolResult {
+                tool_name: "process_exec".into(),
+                output: "private-marker".into(),
+                error: error.map(str::to_string),
+                data,
+            };
+            let event = tool_completion_event(2, "call-1", &result);
+            assert_eq!(event.name, "oxloop.tool.completed");
+            assert_eq!(event.iteration, Some(2));
+            assert_eq!(event.message.ends_with("failed"), error.is_some());
+            let payload = event_to_record("run-1", &"session-1".into(), &event).payload;
+            assert_eq!(payload, serde_json::json!({
+                "tool_call_id": "call-1", "tool_name": "process_exec", "outcome": outcome,
+                "reason_code": reason, "exit_code": exit_code,
+            }));
+        }
     }
 }

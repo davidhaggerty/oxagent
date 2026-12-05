@@ -2,9 +2,9 @@
 //!
 //! Semantics this module guarantees to the operator:
 //!
-//! - `check` mirrors a boot: registered retired keys never fail it — they
+//! - `check` validates the primary document without gateway recovery. Registered retired keys never fail it — they
 //!   come back as warnings (names only, never values) because the loader
-//!   tolerates them. A `check` failure means a launch would fail too.
+//!   tolerates them. A `check` failure blocks deployment.
 //! - `migrate` parks registered retired keys under `[legacy]` with a
 //!   comment naming the retirement, and carries renamed keys' values to
 //!   their new location. It never deletes an operator value.
@@ -41,9 +41,9 @@ impl ConfigPreflight {
 }
 
 /// Check the persisted schema without writes. Registered retired keys are
-/// warnings (the loader tolerates them at boot), everything else that would
-/// fail a launch still fails here — missing files, unknown keys, invalid
-/// values, no defaults synthesis, no environment overrides.
+/// warnings (the loader tolerates them at boot). Recovery is not preflight:
+/// missing files, unknown keys, invalid
+/// values fail; no defaults synthesis and no environment overrides.
 pub fn check_config(path: &Path) -> Result<ConfigPreflight> {
     let content = fs::read_to_string(path)?;
     let legacy_on_disk = parse_document(&content)
@@ -92,7 +92,7 @@ fn strict_validate(content: &str) -> Result<()> {
                 .into(),
         )
     })?;
-    config.validate().map_err(|_| {
+    config.validate_document().map_err(|_| {
         Error::Config("Config validation failed; review configured constraints privately".into())
     })
 }
@@ -222,6 +222,70 @@ pub fn migrate_config(path: &Path, dry_run: bool, prune_legacy: bool) -> Result<
     })();
     let _ = fs::remove_file(staged);
     result
+}
+
+/// Cut over an already populated catalog. The caller proves that SQLite is
+/// ready using a read-only validator before any file is replaced.
+pub fn migrate_provider_catalog(
+    path: &Path,
+    dry_run: bool,
+    verify: impl FnOnce(&Config, &Config) -> Result<Vec<String>>,
+) -> Result<ConfigPreflight> {
+    if !fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(Error::Config(
+            "Provider migration requires a regular config file".into(),
+        ));
+    }
+    let _lock = if dry_run {
+        None
+    } else {
+        let lock_path = path.with_extension("toml.migration-lock");
+        private_create(&lock_path, b"provider migration in progress\n")?;
+        Some(MigrationLock(lock_path))
+    };
+    let original = fs::read_to_string(path)?;
+    let before = Config::parse_text(&original, path).map_err(|_| {
+        Error::Config("Primary config failed validation; no provider migration applied".into())
+    })?;
+    let mut receipt = ConfigPreflight::empty(path);
+    if before.multi_agent.catalog_version.is_some() {
+        receipt.warnings = verify(&before, &before)?;
+        return Ok(receipt);
+    }
+    let mut document = parse_document(&original)?;
+    if !document.contains_key("multi_agent") {
+        document["multi_agent"] = toml_edit::Item::Table(toml_edit::Table::new());
+        if let Some(id) = &before.multi_agent.default_agent {
+            document["multi_agent"]["default_agent"] = toml_edit::value(id);
+        }
+    }
+    let routing = document["multi_agent"]
+        .as_table_like_mut()
+        .ok_or_else(|| Error::Config("Invalid multi_agent section".into()))?;
+    routing.remove("agents");
+    routing.remove("connections");
+    routing.insert("catalog_version", toml_edit::value(1));
+    let text = document.to_string();
+    let after = Config::parse_text(&text, path)
+        .map_err(|_| Error::Config("Candidate provider document failed validation".into()))?;
+    receipt.warnings = verify(&before, &after)?;
+    receipt
+        .changed_keys
+        .push("multi_agent.catalog_version".into());
+    if dry_run {
+        return Ok(receipt);
+    }
+    let nonce: u64 = rand::random();
+    let backup = path.with_extension(format!("toml.provider-rollback.{nonce:016x}"));
+    private_create(&backup, original.as_bytes())?;
+    if fs::read_to_string(path)? != original {
+        return Err(Error::Config(
+            "Config changed during provider migration; it was not replaced".into(),
+        ));
+    }
+    crate::write_private_config(path, text.as_bytes())?;
+    receipt.backup = Some(backup);
+    Ok(receipt)
 }
 
 /// Resolve the same explicit/default profile as the gateway without creating it.

@@ -42,15 +42,7 @@ DELETE FROM provider_connections WHERE id = :id
 -- name: list_provider_connections
 SELECT * FROM provider_connections ORDER BY id ASC
 
--- name: upsert_provider_profile
--- Update in place so the full column set mirrors AgentConfig and
--- the row is the single source of truth for the profile (no separate behavior
--- table). ordinal preserves the insertion/list order across reloads.
---
--- ON CONFLICT DO UPDATE, not INSERT OR REPLACE: REPLACE deletes the row first,
--- which would reset `archived` and `created_at` to their defaults. Both belong
--- to whoever owns that state (the archive route, the first insert), so every
--- other column is restated and these two are carried.
+-- name: insert_provider_profile
 INSERT INTO provider_profiles
     (id, display_name, display_name_custom, connection_id, base_url, api_key_ref, model, temperature,
      timeout_seconds, max_retries, provider_type, api_mode, auth_mode,
@@ -69,6 +61,9 @@ VALUES
      :max_tool_output_chars, :compact_mode, :tool_use_policy, :inline_images,
      :system_prompt_ids_json, :role, :ordinal, :context_window_tokens, :stream_output_char_cap,
      :stream_stall_seconds, :updated_at)
+
+-- name: update_conflicting_provider_profile
+-- Preserve the existing archive latch and creation time on operator edits.
 ON CONFLICT(id) DO UPDATE SET
     display_name = excluded.display_name,
     display_name_custom = excluded.display_name_custom,

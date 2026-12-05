@@ -287,30 +287,80 @@ pub fn capture_cell_artifacts(
         });
     }
 
+    // A page that names a file the capture does not serve — or a host a sealed
+    // run cannot reach — opens as a blank pane for whoever reviews it. Record
+    // that beside the refusals, so the artifact list says why before anyone
+    // clicks instead of leaving an empty frame with no explanation.
+    let mut unresolved = Vec::new();
+    for artifact in &manifest.files {
+        if artifact.mime != "text/html" {
+            continue;
+        }
+        let Ok(body) = std::fs::read_to_string(directory.join(&artifact.path)) else {
+            continue;
+        };
+        if let Some(reason) =
+            shared::render_check::unservable_import(&directory, &body, &artifact.path, &[])
+        {
+            unresolved.push(SkippedArtifact {
+                path: artifact.path.clone(),
+                reason,
+            });
+        }
+    }
+    manifest.skipped.extend(unresolved);
+
     write_manifest(&directory, &manifest)?;
     Ok(manifest)
 }
 
-/// The workspace-relative files a task's fixture put in the cell, so a capture
-/// can carry the library the page imports (`./vendor/three.module.js`) beside
-/// the page itself. Dotfiles are skipped: `.git` is plumbing and a `.gitignore`
-/// is neither viewable nor worth a manifest row.
+/// The cell-relative files a task's fixture gave the cell, so a capture can
+/// carry the library the page imports (`./vendor/three.module.js`) beside the
+/// page itself. Dotfiles are skipped: `.git` is plumbing and a `.gitignore` is
+/// neither viewable nor worth a manifest row.
+///
+/// A cell's workspace *is* the fixture tree: `prepare_workspace` makes a
+/// worktree or copy of the fixture directory the cell root, so the files the
+/// brief names live at `<cell>/vendor/…`, never at `<cell>/fixtures/<ref>/…`.
+/// Both layouts are enumerated — the nested one first, because an inline or
+/// hand-authored fixture can legitimately keep its files there — or a capture
+/// ships a page whose import 404s and the artifact previews blank.
 pub fn fixture_file_list(workspace: &Path, fixture_ref: Option<&str>) -> Vec<String> {
+    // An inline task has no fixture: its cell *is* the configured workspace,
+    // and sweeping that root would copy the operator's own tree into the
+    // artifact store. Only a declared workspace fixture gets the root fallback.
     let Some(reference) = fixture_ref.map(str::trim).filter(|value| !value.is_empty()) else {
         return Vec::new();
     };
-    let root = workspace.join(reference.trim_start_matches("./"));
     let mut files = Vec::new();
-    collect_fixture_files(&root, workspace, &mut files);
+    let nested = workspace.join(reference.trim_start_matches("./"));
+    if nested.is_dir() {
+        collect_fixture_files(&nested, workspace, &mut files);
+    }
+    if files.is_empty() {
+        collect_fixture_files(workspace, workspace, &mut files);
+    }
     files.sort();
+    files.dedup();
     files
 }
 
+/// Entries one fixture walk may visit. A cell root that is a whole repo (a
+/// `fixture_ref` of `.`) would otherwise walk the entire tree for a list the
+/// capture caps at [`MAX_CELL_FILES`] anyway.
+const MAX_FIXTURE_WALK_ENTRIES: usize = 512;
+
 fn collect_fixture_files(directory: &Path, workspace: &Path, out: &mut Vec<String>) {
+    if out.len() >= MAX_FIXTURE_WALK_ENTRIES {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
     for entry in entries.flatten() {
+        if out.len() >= MAX_FIXTURE_WALK_ENTRIES {
+            return;
+        }
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
@@ -588,6 +638,95 @@ mod tests {
         assert!(cell_dir(root.path(), "run-5", "run-5:agent:t")
             .join("fixtures/jade-pagoda-garden/vendor/three.module.js")
             .is_file());
+    }
+
+    #[test]
+    fn cell_root_layout_still_carries_the_vendored_library() {
+        // The regression this fix exists for: a workspace fixture's cell
+        // workspace IS the fixture directory, so the library sits at
+        // `<cell>/vendor/…` while the brief's `fixtures/<ref>/…` path does not
+        // exist. Enumerating only the nested path captured 17 HTML files and
+        // no library, and every preview opened blank.
+        let root = tempdir().unwrap();
+        let workspace = workspace_with(&[
+            ("pagoda.html", "<html></html>"),
+            ("README.md", "# vendored"),
+            ("vendor/three.module.js", "export const REVISION = '169';"),
+            ("vendor/OrbitControls.js", "export {};"),
+            (".gitignore", "ignored"),
+        ]);
+        let fixtures = fixture_file_list(workspace.path(), Some("fixtures/jade-pagoda-garden"));
+        assert_eq!(
+            fixtures,
+            vec![
+                "README.md".to_string(),
+                "pagoda.html".to_string(),
+                "vendor/OrbitControls.js".to_string(),
+                "vendor/three.module.js".to_string(),
+            ],
+            "the cell root is the fixture tree: every non-dot file belongs to it"
+        );
+        let manifest = capture_cell_artifacts(
+            root.path(),
+            "run-6",
+            "run-6:agent:t",
+            Some(workspace.path()),
+            &["pagoda.html".to_string()],
+            &fixtures,
+        )
+        .unwrap();
+        let library = manifest
+            .files
+            .iter()
+            .find(|file| file.path == "vendor/three.module.js")
+            .expect("the library the page imports must travel with it");
+        assert!(library.fixture);
+        // The page stays the agent's file even though the root walk lists it.
+        assert!(
+            !manifest
+                .files
+                .iter()
+                .find(|file| file.path == "pagoda.html")
+                .expect("page captured")
+                .fixture,
+            "a path in both lists is recorded once, as the agent's"
+        );
+        assert!(cell_dir(root.path(), "run-6", "run-6:agent:t")
+            .join("vendor/three.module.js")
+            .is_file());
+    }
+
+    #[test]
+    fn capture_records_a_page_whose_import_it_cannot_serve() {
+        // The artifact that opens blank: the page names its own library and the
+        // capture does not carry it. The manifest has to say so, or the reviewer
+        // gets an empty frame with no reason.
+        let root = tempdir().unwrap();
+        let workspace = workspace_with(&[(
+            "pagoda.html",
+            "<html><script type=\"importmap\">\
+             {\"imports\":{\"three\":\"./vendor/three.module.js\"}}\
+             </script><script type=\"module\">import * as THREE from 'three';</script></html>",
+        )]);
+        let manifest = capture_cell_artifacts(
+            root.path(),
+            "run-7",
+            "run-7:agent:t",
+            Some(workspace.path()),
+            &["pagoda.html".to_string()],
+            &[],
+        )
+        .unwrap();
+        let refused = manifest
+            .skipped
+            .iter()
+            .find(|entry| entry.path == "pagoda.html")
+            .expect("the page's unservable import is recorded");
+        assert!(
+            refused.reason.contains("vendor/three.module.js"),
+            "{}",
+            refused.reason
+        );
     }
 
     #[test]

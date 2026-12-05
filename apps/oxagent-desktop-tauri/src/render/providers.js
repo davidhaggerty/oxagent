@@ -1064,10 +1064,11 @@ function configFileEditor(configPath) {
   const file = state.configFile || {};
   const contents = typeof file.contents === "string" ? file.contents : "";
   const shownPath = file.path || configPath;
-  return `<details class="advanced-settings" ${contents ? "" : "open"}>
+  return `<details class="advanced-settings" ${contents && !file.warning ? "" : "open"}>
     <summary>Config file</summary>
     <form class="form-stack" data-form="config-file" novalidate>
       <p class="auto-help">Every setting in one file, including the ones with no control here. Saving validates and applies it immediately, with no restart.</p><details class="hint-details"><summary>Why</summary>Most settings have a control on this screen; the rest — [security] extra_child_path_dirs, a provider detail, an agent roster entry — exist only in the file. The gateway validates a save before it lands and applies it to the running process, so a change needs no restart, and a save it refuses comes back with the parser's line and column and leaves the previous file in place. Your comments and formatting are kept: this path never reformats the file.</details>
+      ${file.warning ? `<p class="auto-help" role="status">${esc(file.warning)}</p>` : ""}
       <textarea class="config-file-editor" name="contents" rows="18" spellcheck="false" autocomplete="off" aria-label="config.toml contents" data-live-state-key="config-file">${esc(contents)}</textarea>
       <div class="config-path"><span class="hint">Active config file — applied live on save</span><code>${esc(shownPath)}</code></div>
       <button class="primary" type="submit">Save config file</button>

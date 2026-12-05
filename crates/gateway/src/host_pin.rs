@@ -17,8 +17,8 @@
 //! `Origin` whenever a client sends that header.
 
 use crate::TransportState;
-use axum::extract::{Request, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{MatchedPath, Request, State};
+use axum::http::{header, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -52,7 +52,7 @@ pub(crate) fn host_allowed(host_header: &str, allowed_hosts: &[String]) -> bool 
 /// The `Origin` test: same wall as `Host`, applied when a browser-shaped
 /// client declares where the request came from. `Origin: null` (sandboxed
 /// frames, some redirects) and non-http schemes carry no dialable host and
-/// are refused.
+/// are refused by default.
 pub(crate) fn origin_allowed(origin: &str, allowed_hosts: &[String]) -> bool {
     let Some(rest) = origin
         .strip_prefix("http://")
@@ -98,6 +98,21 @@ fn strip_port(host_header: &str) -> Option<&str> {
     }
 }
 
+pub(crate) const CANVAS_ARTIFACT_PATH_ROUTE: &str =
+    "/api/v1/canvas/artifacts/:session_id/:tab_id/:token/*path";
+
+/// Only the read-only artifact route can handle an opaque origin. The handler
+/// then requires a cell ticket and checks the actual served MIME type.
+fn is_opaque_canvas_read(request: &Request, origin: Option<&str>) -> bool {
+    origin == Some("null")
+        && request.headers().get_all(header::ORIGIN).iter().count() == 1
+        && request.method() == Method::GET
+        && request
+            .extensions()
+            .get::<MatchedPath>()
+            .is_some_and(|path| path.as_str() == CANVAS_ARTIFACT_PATH_ROUTE)
+}
+
 /// Refuse the request when its `Host` — or its `Origin`, when present —
 /// names something no real client of this gateway would dial.
 pub(crate) async fn pin_host(
@@ -127,7 +142,8 @@ pub(crate) async fn pin_host(
         .unwrap_or(false);
     let origin_bad = origin
         .map(|origin| !origin_allowed(origin, &allowed_hosts))
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !is_opaque_canvas_read(&request, origin);
     if !host_bad && !origin_bad {
         return next.run(request).await;
     }

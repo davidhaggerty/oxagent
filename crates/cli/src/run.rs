@@ -299,6 +299,12 @@ pub(crate) async fn command_run(params: RunParams) -> anyhow::Result<bool> {
         config.agent.memory_path = dir.path().join("memory.db");
     }
 
+    let migrated = config.multi_agent.catalog_version.is_some();
+    if migrated {
+        runtime::read_provider_catalog(&mut config)?;
+        config.agent.memory_path = config.resolved_memory_path();
+    }
+
     if let Some(base_url) = base_url {
         // clap enforces model-with-base-url; minting goes through the same
         // serde shape a `[multi_agent.agents.headless]` TOML block would, so
@@ -341,10 +347,14 @@ pub(crate) async fn command_run(params: RunParams) -> anyhow::Result<bool> {
         .validate()
         .map_err(|error| anyhow::anyhow!("run config invalid: {error}"))?;
 
-    let runtime = runtime::RuntimeBuilder::new(config.clone())
-        .await?
-        .build()
-        .await?;
+    let builder = runtime::RuntimeBuilder::new(config.clone()).await?;
+    let runtime = if migrated {
+        builder.with_resolved_catalog()
+    } else {
+        builder
+    }
+    .build()
+    .await?;
     match runtime.recover_startup().await {
         Ok(report) => {
             if report.benchmark_runs > 0 {

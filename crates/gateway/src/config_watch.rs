@@ -148,7 +148,10 @@ pub(crate) async fn apply_persisted_text(
 ) -> shared::error::Result<u64> {
     let config = config::Config::parse_text(text, path)?;
     let receipt = runtime
-        .reload(runtime::ConfigEdit::ApplyPersisted(config))
+        .reload(runtime::ConfigEdit::ApplyPersisted {
+            config,
+            bytes: text.as_bytes().to_vec(),
+        })
         .await?;
     Ok(receipt.generation_id)
 }

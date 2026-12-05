@@ -132,7 +132,7 @@ impl Tool for MemoryQueryTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             self.name(),
-            "Query this instance's memory database read-only: runs, run steps, run events, command approvals, benchmark cells, sessions. Pass `sql` for one SELECT/WITH statement, or `rollup` for a curated report (`rollup: \"list\"` names them). Writes, DDL and multi-statement batches are refused. Prefer aggregates and narrow WHERE clauses; results are capped. `messages.content` is raw transcript text and can hold whatever a past tool printed.",
+            "Query this instance's memory database read-only: runs, run steps, run events, command approvals, benchmark cells, sessions. Pass `sql` for one SELECT/WITH statement, or `rollup` for a curated report (`rollup: \"list\"` names them). Start session triage with `session_overview` and use `diagnostics_schema` to discover supported table columns before writing SQL. Writes, DDL and multi-statement batches are refused. Prefer aggregates and narrow WHERE clauses; results are capped. `messages.content` is raw transcript text and can hold whatever a past tool printed.",
             json!({
                 "type": "object",
                 "properties": {
@@ -191,7 +191,17 @@ impl Tool for MemoryQueryTool {
             ));
         };
         let rows = tokio::task::spawn_blocking(move || match question {
-            Question::Sql(sql) => memory::query_readonly(&path, &sql),
+            Question::Sql(sql) => memory::query_readonly(&path, &sql).map_err(|error| match error {
+                Error::Memory(message)
+                    if message.starts_with("Failed to prepare query: no such column:")
+                        || message.starts_with("Failed to prepare query: no such table:") =>
+                {
+                    Error::Memory(format!(
+                        "{message}. Use `memory_query` with rollup `diagnostics_schema` to check session and run table columns."
+                    ))
+                }
+                other => other,
+            }),
             Question::Rollup(name) => memory::run_rollup(&path, &name),
         })
         .await
@@ -254,6 +264,27 @@ mod tests {
                 .await;
         }
         (dir, store)
+    }
+
+    #[tokio::test]
+    async fn schema_errors_point_to_the_diagnostics_catalog() {
+        let (_dir, store) = seeded_store().await;
+        let tool = MemoryQueryTool::new(store);
+        for sql in ["SELECT missing FROM sessions", "SELECT * FROM absent"] {
+            let error = tool
+                .execute(context(), json!({"sql": sql}))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("diagnostics_schema"), "{error}");
+        }
+        let schema = tool
+            .execute(
+                context(),
+                json!({"rollup": "diagnostics_schema", "limit": 200}),
+            )
+            .await
+            .unwrap();
+        assert!(schema.output.contains("tool_results_json"));
     }
 
     fn context() -> tools::ToolContext {

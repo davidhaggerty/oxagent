@@ -5491,9 +5491,13 @@ fn jade_pagoda_garden_ships_as_the_human_reviewed_showcase() {
     // The pinned version is the vendored one, and the brief names the file the
     // cell must import — not a CDN URL the check could not resolve.
     assert!(task.prompt.contains("r169"));
-    assert!(task
-        .prompt
-        .contains("./fixtures/jade-pagoda-garden/vendor/three.module.js"));
+    // The library lives at the cell's own root: the cell workspace IS the
+    // fixture directory, so a `fixtures/<ref>/…` import resolves nowhere.
+    assert!(task.prompt.contains("./vendor/three.module.js"));
+    assert!(
+        !task.prompt.contains("./fixtures/jade-pagoda-garden/vendor"),
+        "the brief must name the cell-root path: a prefixed import paints nothing"
+    );
     assert!(
         !task.prompt.contains("cdn.jsdelivr.net"),
         "the brief must not send the cell to a CDN: the library is vendored"
@@ -5594,8 +5598,7 @@ fn jade_pagoda_garden_ships_as_the_human_reviewed_showcase() {
         );
     }
     assert!(
-        task.prompt
-            .contains("fixtures/jade-pagoda-garden/vendor/three.module.js")
+        task.prompt.contains("vendor/three.module.js")
             && task.prompt.contains("There is **no network**"),
         "the brief must name what the cell was given and that it cannot fetch \
          anything — otherwise the model hunts for a CDN it cannot reach"

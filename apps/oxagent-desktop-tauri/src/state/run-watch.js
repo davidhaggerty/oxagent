@@ -29,7 +29,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { state } from "./core.js";
 import { requestRender, maybeRender } from "./render-scheduling.js";
-import { isStreaming, streamFor, clearStream, abandonOrphanedStream, attachActiveRun, recoverPendingApprovals, drainQueuedWhenIdle } from "./streaming.js";
+import { isStreaming, streamFor, clearStream, abandonOrphanedStream, attachActiveRun, recoverPendingApprovals, drainQueuedWhenIdle, queuedMessages } from "./streaming.js";
 import { fetchPendingApprovals, loadSession } from "../api.js";
 
 const STALL_THRESHOLD_MS = 5 * 60 * 1000;
@@ -111,9 +111,22 @@ export async function runWatchTick() {
     watchStartedAt = Date.now();
   }
   if (!runActive()) {
-    await adoptGatewayRun();
+    const adoption = await adoptGatewayRun();
     if (state.selectedSessionId) lastActivityBySession.set(state.selectedSessionId, Date.now());
     if (stalledSessions.delete(state.selectedSessionId)) requestRender();
+    // Stranded-draft backstop. A queued draft's own delivery is the run
+    // terminal it was waiting on (this thread's stream terminal, the
+    // gateway-run terminal in `pollGatewayRun`, the swarm handoff). A terminal
+    // the client never runs — a socket dropped mid-run, the window hidden
+    // through the final frame, a stream torn down without its finalize —
+    // leaves nothing to fire the queue: the words sit in the composer reading
+    // "runs next turn" while nothing is coming. This
+    // tick is the one recurring surface that survives a missed terminal, so it
+    // re-asks the queue through the same idle gate the terminals use. It fires
+    // only on positive gateway proof that the thread is idle (`"idle"`), never
+    // on "the client saw nothing" — a run this client has not adopted must
+    // never take a duplicate turn.
+    if (adoption === "idle" && !runActive()) await drainStrandedQueue();
     return;
   }
   // Healthy streams need no snapshot poll. A quiet one may have missed its
@@ -191,27 +204,75 @@ export async function fetchActiveRun(sessionId) {
   return body?.active_run || body?.activeRun || null;
 }
 
+/// The session's run state from one `?detail=false` snapshot, three ways:
+/// `"idle"` only when the gateway says `active_run: null` in an explicit 2xx
+/// payload, `"active"` when it names a run, and `"unknown"` for everything
+/// else — an error status, a truncated body, or a transport failure.
+///
+/// The distinction is the whole point: the stranded-draft backstop fires a
+/// queued message on `"idle"`, so "the payload we could not read showed no
+/// run" must never be mistaken for the gateway reporting an idle session.
+async function probeRunState(sessionId) {
+  const res = await invoke("gateway_request", {
+    baseUrl: state.baseUrl,
+    path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/oxloop?detail=false`,
+    token: state.token,
+    method: "GET",
+    body: null,
+  });
+  const payload = typeof res === "string" ? JSON.parse(res) : res;
+  if (typeof payload?.status === "number" && (payload.status < 200 || payload.status >= 300)) {
+    return { state: "unknown", activeRun: null };
+  }
+  const body = typeof payload?.body === "string" ? JSON.parse(payload.body) : payload?.body ?? payload;
+  if (body?.active_run === null || body?.activeRun === null) return { state: "idle", activeRun: null };
+  const activeRun = body?.active_run || body?.activeRun || null;
+  return activeRun ? { state: "active", activeRun } : { state: "unknown", activeRun: null };
+}
+
+/// What one idle-tick adoption learned, and the reason it is a three-way
+/// answer rather than a boolean: `"idle"` is positive gateway proof that
+/// nothing is running on this session, `"active"` is proof that something is,
+/// and `"unknown"` (a refused or failed probe) is neither. Only `"idle"`
+/// licenses the stranded-draft backstop — a queue must never be fired on
+/// silence.
 async function adoptGatewayRun() {
   const sessionId = state.selectedSessionId;
   // Per-session guard: another thread's live stream is no reason to refuse
   // adopting THIS session's gateway-active run (parallel streams).
-  if (adopting || !sessionId || isStreaming(sessionId) || document.hidden) return;
+  if (adopting || !sessionId || isStreaming(sessionId) || document.hidden) return "unknown";
   adopting = true;
   try {
-    const activeRun = await fetchActiveRun(sessionId);
-    if (activeRun && !state.streams[sessionId] && state.selectedSessionId === sessionId) {
+    const probe = await probeRunState(sessionId);
+    if (probe.state === "idle") return "idle";
+    if (probe.state === "unknown") return "unknown";
+    const activeRun = probe.activeRun;
+    if (!state.streams[sessionId] && state.selectedSessionId === sessionId) {
       state.oxloop = activeRun;
       // Reads state.oxloop for the run id — set first, then attach.
       attachActiveRun(sessionId);
       hydrateAdoptedApprovals(sessionId, activeRun);
       requestRender();
     }
+    return "active";
   } catch {
     // Unreachable gateway — the gateway-health watch owns the down banner;
     // the next idle tick re-asks.
+    return "unknown";
   } finally {
     adopting = false;
   }
+}
+
+/// Deliver a draft stranded in the viewed thread's queue. The idle tick calls
+/// this only behind positive gateway proof that nothing is running (see the
+/// backstop in `runWatchTick`); the drain re-checks every gate itself — viewed
+/// thread, no live stream, no double-send latch — and consumes the queue entry
+/// synchronously, so a second tick cannot send the same words twice.
+async function drainStrandedQueue() {
+  const sessionId = state.selectedSessionId;
+  if (!sessionId || !queuedMessages(sessionId).length) return;
+  await drainQueuedWhenIdle(sessionId).catch(() => {});
 }
 
 /// Refresh state.oxloop from the gateway snapshot. On a terminal transition

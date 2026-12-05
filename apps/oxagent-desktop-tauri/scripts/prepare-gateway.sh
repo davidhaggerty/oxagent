@@ -25,7 +25,14 @@ stage_gateway() {
     chmod +x "$target"
     case "${APPLE_SIGNING_IDENTITY:-}" in
         'Developer ID Application:'*)
-            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$target"
+            # The release workflow exports this identity on every platform, and
+            # codesign exists only on macOS: a Linux or Windows staging run must
+            # skip signing rather than die on a missing tool.
+            if [ "$(uname -s)" = "Darwin" ] && command -v codesign > /dev/null 2>&1; then
+                codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$target"
+            else
+                echo "[prepare-gateway] codesign unavailable on this platform; staging the gateway unsigned" >&2
+            fi
             ;;
     esac
 }

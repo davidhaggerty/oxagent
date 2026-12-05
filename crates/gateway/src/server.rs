@@ -64,6 +64,26 @@ pub async fn serve(
     config_path: PathBuf,
     parent_pid: Option<u32>,
 ) -> Result<()> {
+    serve_inner(config, config_path, parent_pid, None).await
+}
+
+/// Start from an exact config document selected by the gateway boot loader.
+pub async fn serve_boot(boot: config::GatewayBootConfig, parent_pid: Option<u32>) -> Result<()> {
+    let snapshot = if boot.recovered {
+        warn!(path = %boot.path.display(), "Starting with last-known-good config; the rejected file was preserved");
+        None
+    } else {
+        Some(boot.bytes)
+    };
+    serve_inner(Arc::new(boot.config), boot.path, parent_pid, snapshot).await
+}
+
+async fn serve_inner(
+    config: Arc<config::Config>,
+    config_path: PathBuf,
+    parent_pid: Option<u32>,
+    snapshot: Option<Vec<u8>>,
+) -> Result<()> {
     // Raise the soft fd limit to the hard limit before any listener or pool
     // exists — a long-lived gateway under autonomous goal loops lives and
     // dies by its descriptor budget, and boot is the one moment the raise is
@@ -380,11 +400,6 @@ pub async fn serve(
     // lost) would otherwise never be retried. The sweep re-checks every session
     // holding queued operator input.
     crate::http::messaging::spawn_inbox_sweep(state.clone());
-    // Config hot reload: an edit to `config.toml` itself — Settings' file
-    // editor, an agent writing the file, a hand fix — lands through the same
-    // reload transaction the settings PATCH routes use, so the running gateway
-    // never serves a config older than the file on disk.
-    crate::config_watch::spawn_config_watch(state.runtime.clone(), config_path.clone());
     // The benchmark worker drains the queued-run queue: any run created via the
     // REST API (or re-queued after a crash) is picked up here and executed
     // through the service layer, behind the BenchmarkAgentInvoker seam.
@@ -525,6 +540,10 @@ pub async fn serve(
         }
         None => (None, None),
     };
+    if let Some(bytes) = snapshot {
+        runtime.record_boot_config(bytes);
+    }
+    crate::config_watch::spawn_config_watch(runtime.clone(), config_path.clone());
     // Both listeners stop on the same signal. A watch channel carries it rather
     // than the oneshot: a notification fired before a listener registered its
     // waiter would be lost, while a watch keeps the value.

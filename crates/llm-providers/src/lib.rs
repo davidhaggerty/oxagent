@@ -14,9 +14,9 @@ pub use decisions::{
 };
 pub use openai::{
     fetch_available_models, fetch_available_models_detailed, fetch_chatgpt_model_catalog,
-    fetch_model_catalog_detailed, is_rate_limit_error, take_error_provider_attempts,
-    thinking_preview, verify_api_key, KeyVerification, ModelCatalogEntry, ModelDiscoveryError,
-    OpenAIProvider,
+    fetch_loopback_model_catalog, fetch_model_catalog_detailed, is_rate_limit_error,
+    take_error_provider_attempts, thinking_preview, verify_api_key, KeyVerification,
+    ModelCatalogEntry, ModelDiscoveryError, OpenAIProvider,
 };
 pub use secrets::{
     delete_secret_ref, provider_api_key_ref, provider_api_key_ref_file, resolve_secret_ref,

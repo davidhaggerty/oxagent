@@ -15811,8 +15811,10 @@ async fn test_canvas_push_opens_a_benchmark_artifact_as_an_html_tab() {
 /// the browser can render it — while every path stays inside that one cell.
 #[tokio::test]
 async fn canvas_artifact_document_serves_a_cell_pages_own_imports() {
+    use axum::http::header;
+
     let (state, _provider, _workspace) = make_test_state_with_responses(Vec::new()).await;
-    let app = build_rest_router(state.clone());
+    let app = assembled_app(&state);
     let workspace = tempfile::tempdir().unwrap();
     let session_id = "canvas-cell-session".to_string();
     state
@@ -15876,15 +15878,55 @@ async fn canvas_artifact_document_serves_a_cell_pages_own_imports() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let pushed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(pushed["tab"]["artifact_path"], "pagoda.html");
     let tab_id = pushed["tab"]["id"].as_str().unwrap().to_string();
     let token = pushed["tab"]["artifact_token"]
         .as_str()
         .unwrap()
         .to_string();
 
-    let document = |path: &str| {
+    // A snapshot re-mints the ticket — the panel reloads constantly, and the
+    // app restarts. The cell scope has to survive that minting, or the page's
+    // own imports stop resolving the moment the tab is re-read, which is the
+    // blank pane with no explanation.
+    let response = send_request(
+        app.clone(),
+        auth_request("GET", format!("/api/v1/sessions/{session_id}/canvas")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let snapshot: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(snapshot["tabs"][0]["artifact_path"], "pagoda.html");
+    let snapshot_token = snapshot["tabs"][0]["artifact_token"]
+        .as_str()
+        .expect("a snapshot re-mints the artifact ticket")
+        .to_string();
+    let response = send_request(
+        app.clone(),
         Request::builder()
             .method("GET")
+            .header(header::ORIGIN, "null")
+            .uri(format!(
+                "/api/v1/canvas/artifacts/{session_id}/{tab_id}/{snapshot_token}\
+                 /fixtures/jade-pagoda-garden/vendor/three.module.js"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "the snapshot's ticket must still serve the cell's own files"
+    );
+
+    let document = |path: &str, origin: Option<&str>| {
+        let mut request = Request::builder().method("GET");
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        request
             .uri(format!(
                 "/api/v1/canvas/artifacts/{session_id}/{tab_id}/{token}/{path}"
             ))
@@ -15901,10 +15943,13 @@ async fn canvas_artifact_document_serves_a_cell_pages_own_imports() {
     };
 
     // The page itself, addressed by its own path inside the cell scope.
-    let response = send_request(app.clone(), document("pagoda.html")).await;
+    let response = send_request(app.clone(), document("pagoda.html", None)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let mime = content_type(&response);
     assert!(mime.starts_with("text/html"), "{mime}");
+    assert!(!response
+        .headers()
+        .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
     let page = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(String::from_utf8_lossy(&page).contains("importmap"));
 
@@ -15912,21 +15957,52 @@ async fn canvas_artifact_document_serves_a_cell_pages_own_imports() {
     // vendored-library page renderable in the panel at all.
     let response = send_request(
         app.clone(),
-        document("fixtures/jade-pagoda-garden/vendor/three.module.js"),
+        document(
+            "fixtures/jade-pagoda-garden/vendor/three.module.js",
+            Some("null"),
+        ),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let mime = content_type(&response);
     assert!(mime.starts_with("text/javascript"), "{mime}");
+    assert_eq!(
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .unwrap(),
+        "null"
+    );
     let library = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(String::from_utf8_lossy(&library).contains("REVISION"));
 
+    const MODULE: &str = "fixtures/jade-pagoda-garden/vendor/three.module.js";
+    let response = send_request(app.clone(), document(MODULE, Some("https://example.com"))).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = send_request(app.clone(), document("pagoda.html", Some("null"))).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let mut bad_host = document(MODULE, Some("null"));
+    bad_host
+        .headers_mut()
+        .insert(header::HOST, "example.com".parse().unwrap());
+    let response = send_request(app.clone(), bad_host).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let mut invalid = document(MODULE, Some("null"));
+    *invalid.uri_mut() =
+        format!("/api/v1/canvas/artifacts/{session_id}/{tab_id}/invalid-ticket/{MODULE}")
+            .parse()
+            .unwrap();
+    let response = send_request(app.clone(), invalid).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(!response
+        .headers()
+        .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+
     // Nothing outside the captured cell is reachable through the ticket.
-    let response = send_request(app, document("../../../etc/passwd")).await;
-    assert!(
-        !response.status().is_success(),
-        "a traversal path must never serve: {response:?}"
-    );
+    let response = send_request(app, document("../../../etc/passwd", Some("null"))).await;
+    assert!(!response.status().is_success());
 }
 
 #[tokio::test]
@@ -19487,6 +19563,14 @@ async fn canvas_artifact_document_is_ticket_gated_and_carries_its_own_policy() {
          page cannot load one it references: {policy}"
     );
     assert!(
+        policy.contains("script-src 'self'"),
+        "the artifact document must admit its own origin: a page's relative \
+         imports and sibling files are served by this gateway under the \
+         ticket's scope, so a policy naming only https: refuses the vendored \
+         library, the module never evaluates, and the panel shows an empty \
+         page with the page's HTML chrome around it: {policy}"
+    );
+    assert!(
         policy.contains("frame-ancestors 'self' tauri://localhost"),
         "the artifact document must pin who may frame it — a page elsewhere \
          embedding a leaked URL must be refused, not used as a live-ticket \
@@ -20894,6 +20978,101 @@ async fn session_title_transient_error_defers_nothing() {
         ),
         "a transient failure must not defer the agent: {outcome:?}"
     );
+}
+
+#[tokio::test]
+async fn paired_session_registers_a_local_model_without_editing_its_boot_file() {
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", upstream.local_addr().unwrap());
+    let tool_args = serde_json::json!({"op":"add", "id":"paired-model", "base_url":endpoint, "model":"paired-model"}).to_string();
+    let catalog = tokio::spawn(async move {
+        let app = axum::Router::new()
+            .route("/v1/models", axum::routing::get(|| async {
+                axum::Json(serde_json::json!({"data": [{"id": "paired-model"}]}))
+            }))
+            .route("/v1/chat/completions", axum::routing::post(move |axum::Json(request): axum::Json<serde_json::Value>| {
+                let arguments = tool_args.clone();
+                async move {
+                    let registered = request["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool");
+                    let delta = if registered {
+                        serde_json::json!({"role":"assistant", "content":"Done"})
+                    } else {
+                        serde_json::json!({"role":"assistant", "tool_calls":[{"index":0,"id":"register-provider","type":"function","function":{"name":"provider_setup","arguments":arguments}}]})
+                    };
+                    let finish = if registered { "stop" } else { "tool_calls" };
+                    let chunk = serde_json::json!({"choices": [{"index":0,"delta":delta,"finish_reason":finish}]});
+                    ([("content-type", "text/event-stream")], format!("data: {chunk}\n\ndata: [DONE]\n\n"))
+                }
+            }));
+        axum::serve(upstream, app).await.unwrap();
+    });
+    let workspace = tempfile::tempdir().unwrap();
+    let path = workspace.path().join("config.toml");
+    let mut config = config::Config::default();
+    config.agent.workspace = workspace.path().into();
+    config.agent.memory_path = workspace.path().join("memory.db");
+    config.security.approval_policy = config::ApprovalPolicy::Unattended;
+    config
+        .multi_agent
+        .agents
+        .get_mut("local")
+        .unwrap()
+        .provider
+        .base_url = endpoint;
+    let runtime = runtime::RuntimeBuilder::new(config)
+        .await
+        .unwrap()
+        .with_config_path(path.clone())
+        .build()
+        .await
+        .unwrap();
+    let state =
+        TransportState::from_runtime(runtime, path, vec![TEST_GATEWAY_TOKEN.into()], None, None);
+    let generation = state.runtime.generation();
+    let path = state.config_path.as_ref();
+    let original = generation.config.save_to_path_with_bytes(path).unwrap();
+    let app = build_rest_router(state.clone());
+    let (_, code) = state.claim_codes.issue();
+    let claim = json_request(
+        "POST",
+        "/api/v1/pairing/claim",
+        serde_json::json!({"code":code}).to_string(),
+    );
+    let response = send_request(app.clone(), claim).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let auth =
+        axum::http::HeaderValue::from_str(&format!("Bearer {}", body["token"].as_str().unwrap()))
+            .unwrap();
+    let session = "paired-provider-test";
+    state
+        .runtime
+        .store()
+        .create_session(session.into(), shared::types::SessionMetadata::new())
+        .await
+        .unwrap();
+    let mut send = json_request(
+        "POST",
+        format!("/api/v1/sessions/{session}/message"),
+        serde_json::json!({"message":"Add this local provider", "origin":"mobile"}).to_string(),
+    );
+    send.headers_mut().insert("authorization", auth.clone());
+    let response = send_request(app.clone(), send).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut picker = auth_request("GET", "/api/v1/provider-config");
+    picker.headers_mut().insert("authorization", auth);
+    let response = send_request(app, picker).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(body["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["agent_id"] == "paired-model"));
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    catalog.abort();
 }
 
 #[tokio::test]

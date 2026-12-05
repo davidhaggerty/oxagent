@@ -7866,6 +7866,303 @@ async fn process_control_requires_a_registry_and_rejects_unknown_jobs() {
     assert!(error.contains("Unknown job id"), "{error}");
 }
 
+/// A `wait` that spends its window on a still-running job says so and points at
+/// the free delivery path (the boundary notice) instead of inviting another
+/// blocking poll — the loop that turns one long build into minutes of dead
+/// turn time. An instant `status` poll and a terminal wait stay silent.
+#[tokio::test]
+async fn wait_that_expires_on_a_running_job_nudges_instead_of_looping() {
+    let dir = tempdir().unwrap();
+    let (ctx, _registry) = bg_ctx(dir.path().to_path_buf(), exec_prefixes());
+    let launched = ProcessExecTool
+        .execute(
+            ctx.clone(),
+            serde_json::json!({"command": "sleep", "args": ["30"], "background": true}),
+        )
+        .await
+        .unwrap();
+    let job = launched.data.unwrap()["background_job_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let waited = ProcessControlTool
+        .execute(
+            ctx.clone(),
+            serde_json::json!({"job_id": job, "action": "wait", "timeout_seconds": 1}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        waited.data.as_ref().unwrap()["state"].as_str(),
+        Some("running")
+    );
+    assert!(
+        waited
+            .output
+            .contains("Still running when the 1s wait window expired"),
+        "{}",
+        waited.output
+    );
+    assert!(
+        waited
+            .output
+            .contains("the completion notice delivers the exit at the next boundary"),
+        "{}",
+        waited.output
+    );
+
+    // Instant: costs no turn, so no nudge.
+    let polled = ProcessControlTool
+        .execute(
+            ctx.clone(),
+            serde_json::json!({"job_id": job, "action": "status"}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !polled.output.contains("Still running when the"),
+        "{}",
+        polled.output
+    );
+
+    // Terminal: there is nothing left to wait on.
+    ProcessControlTool
+        .execute(
+            ctx.clone(),
+            serde_json::json!({"job_id": job, "action": "kill"}),
+        )
+        .await
+        .unwrap();
+    let terminal = ProcessControlTool
+        .execute(
+            ctx,
+            serde_json::json!({"job_id": job, "action": "wait", "timeout_seconds": 1}),
+        )
+        .await
+        .unwrap();
+    assert_ne!(
+        terminal.data.as_ref().unwrap()["state"].as_str(),
+        Some("running")
+    );
+    assert!(
+        !terminal.output.contains("Still running when the"),
+        "{}",
+        terminal.output
+    );
+}
+
+// ---- `process_control { until: [...] }`: world-state waits ----
+
+/// `until` is a condition poll, not a sleep: a condition that already holds is
+/// answered by the first probe, and the deadline is a ceiling rather than a
+/// duration spent.
+#[tokio::test]
+async fn until_file_check_answers_on_the_first_probe_when_the_marker_exists() {
+    let dir = tempdir().unwrap();
+    let ctx = test_ctx(dir.path().to_path_buf());
+    std::fs::write(dir.path().join("ready"), "listening on 8000\n").unwrap();
+
+    let result = ProcessControlTool
+        .execute(
+            ctx.clone(),
+            serde_json::json!({
+                "action": "wait",
+                "until": [{"kind": "file", "path": "ready"}],
+                "timeout_seconds": 120,
+            }),
+        )
+        .await
+        .unwrap();
+    let data = result.data.expect("wait carries a payload");
+    assert_eq!(data["satisfied"], serde_json::json!(true), "{data}");
+    let elapsed = data["elapsed_ms"].as_u64().unwrap();
+    assert!(
+        elapsed < 500,
+        "an already-true condition must not spend the window: {elapsed} ms"
+    );
+
+    // The same marker carrying the expected line, through `contains`.
+    let result = ProcessControlTool
+        .execute(
+            ctx,
+            serde_json::json!({
+                "action": "wait",
+                "until": [{"kind": "file", "path": "ready", "contains": "listening on 8000"}],
+                "timeout_seconds": 5,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.data.expect("wait carries a payload")["satisfied"],
+        serde_json::json!(true)
+    );
+}
+
+/// An outstanding condition reports itself at the deadline instead of sleeping
+/// silently, so the next call can act on the verdict.
+#[tokio::test]
+async fn until_file_check_reports_the_outstanding_condition_at_the_deadline() {
+    let dir = tempdir().unwrap();
+    let ctx = test_ctx(dir.path().to_path_buf());
+    let result = ProcessControlTool
+        .execute(
+            ctx,
+            serde_json::json!({
+                "action": "wait",
+                "until": [{"kind": "file", "path": "ready"}],
+                "timeout_seconds": 1,
+            }),
+        )
+        .await
+        .unwrap();
+    let data = result.data.expect("wait carries a payload");
+    assert_eq!(data["satisfied"], serde_json::json!(false), "{data}");
+    assert!(
+        data["elapsed_ms"].as_u64().unwrap() >= 900,
+        "the deadline bounds the poll: {data}"
+    );
+    assert!(result.output.contains("not there yet"), "{}", result.output);
+    assert!(
+        result.output.contains("timeout_seconds"),
+        "an unmet condition names the knob that extends it: {}",
+        result.output
+    );
+
+    // A marker inside a masked or traversal-escaping path is a policy denial,
+    // never a condition that silently never holds.
+    let error = ProcessControlTool
+        .execute(
+            test_ctx(dir.path().to_path_buf()),
+            serde_json::json!({
+                "action": "wait",
+                "until": [{"kind": "file", "path": "../escape.txt"}],
+                "timeout_seconds": 1,
+            }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("traversal"), "{error}");
+}
+
+#[tokio::test]
+async fn until_port_check_reads_the_listener_not_the_clock() {
+    let dir = tempdir().unwrap();
+    let ctx = test_ctx(dir.path().to_path_buf());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let result = ProcessControlTool
+        .execute(
+            ctx.clone(),
+            serde_json::json!({
+                "action": "wait",
+                "until": [{"kind": "port", "port": port}],
+                "timeout_seconds": 30,
+            }),
+        )
+        .await
+        .unwrap();
+    let data = result.data.expect("wait carries a payload");
+    assert_eq!(data["satisfied"], serde_json::json!(true), "{data}");
+    assert!(
+        data["elapsed_ms"].as_u64().unwrap() < 500,
+        "a live listener answers the first probe: {data}"
+    );
+    assert!(
+        result.output.contains("accepting connections"),
+        "{}",
+        result.output
+    );
+    drop(listener);
+
+    // A closed port stays unsatisfied and says why.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let result = ProcessControlTool
+        .execute(
+            ctx,
+            serde_json::json!({
+                "action": "wait",
+                "until": [{"kind": "port", "port": closed_port}],
+                "timeout_seconds": 1,
+            }),
+        )
+        .await
+        .unwrap();
+    let data = result.data.expect("wait carries a payload");
+    assert_eq!(data["satisfied"], serde_json::json!(false), "{data}");
+    assert!(
+        result.output.contains("no listener yet"),
+        "{}",
+        result.output
+    );
+}
+
+/// A predicate the evaluator cannot read is a shape error naming the field,
+/// not a poll that quietly times out.
+#[tokio::test]
+async fn until_rejects_predicates_it_cannot_read() {
+    let dir = tempdir().unwrap();
+    let ctx = test_ctx(dir.path().to_path_buf());
+    let reject = |params: serde_json::Value| {
+        let ctx = ctx.clone();
+        async move {
+            ProcessControlTool
+                .execute(ctx, params)
+                .await
+                .unwrap_err()
+                .to_string()
+        }
+    };
+
+    let error = reject(serde_json::json!({"action": "wait", "until": [{"kind": "port"}]})).await;
+    assert!(error.contains("needs `port`"), "{error}");
+
+    let error = reject(serde_json::json!({
+        "action": "wait",
+        "until": [{"kind": "port", "port": 8000, "url": "http://127.0.0.1:1/"}],
+    }))
+    .await;
+    assert!(error.contains("takes no `url`"), "{error}");
+
+    let error = reject(
+        serde_json::json!({"action": "wait", "until": [{"kind": "http", "url": "not a url"}]}),
+    )
+    .await;
+    assert!(error.contains("unparseable `url`"), "{error}");
+
+    let error = reject(serde_json::json!({"action": "wait", "until": [{"kind": "job"}]})).await;
+    assert!(error.contains("needs `job_id`"), "{error}");
+
+    // An off-host probe needs the session's network grant; the default
+    // confined profile has none, and the denial names the loopback fix.
+    let error = reject(serde_json::json!({
+        "action": "wait",
+        "until": [{"kind": "http", "url": "https://example.com/health"}],
+    }))
+    .await;
+    assert!(error.contains("no network"), "{error}");
+    assert!(error.contains("127.0.0.1"), "{error}");
+
+    let error = reject(serde_json::json!({
+        "action": "status",
+        "job_id": "bj_x",
+        "until": [{"kind": "file", "path": "ready"}],
+    }))
+    .await;
+    assert!(error.contains("belongs to action"), "{error}");
+
+    let error = reject(serde_json::json!({"action": "status"})).await;
+    assert!(error.contains("needs `job_id`"), "{error}");
+
+    let error = reject(serde_json::json!({"action": "sprint", "job_id": "bj_x"})).await;
+    assert!(error.contains("Unknown process_control action"), "{error}");
+}
+
 /// The read-only tools' argument errors carry a next step, not just a
 /// cause — the model must be able to retry from the message alone. The
 /// dead-end strings are pinned here so the
@@ -7961,6 +8258,25 @@ fn an_unloadable_config_edit_is_refused_before_it_lands() {
         b"[agent]\nmodel = \"\"\nworkspace = \"/tmp/w\"\n",
     );
     assert!(invalid.is_err(), "validation must run, not just parsing");
+
+    let mut edited =
+        config::Config::parse_text(std::str::from_utf8(&loadable).unwrap(), &live).unwrap();
+    edited
+        .multi_agent
+        .agents
+        .get_mut("local")
+        .unwrap()
+        .provider
+        .model = "different-model".into();
+    let other = dir.path().join("candidate.toml");
+    edited.save_to_path(&other).unwrap();
+    let refused = super::workspace::guard_live_config_against(
+        Some(&live),
+        &live,
+        &std::fs::read(other).unwrap(),
+    )
+    .unwrap_err();
+    assert!(refused.to_string().contains("Use provider_setup"));
 
     // A loadable edit passes, and any other path is never second-guessed.
     assert!(super::workspace::guard_live_config_against(Some(&live), &live, &loadable).is_ok());

@@ -1363,6 +1363,7 @@ pub fn default_multi_agent_config() -> llm_providers::MultiAgentConfig {
     );
 
     llm_providers::MultiAgentConfig {
+        catalog_version: None,
         agents,
         connections: HashMap::new(),
         default_agent: Some("local".to_string()),

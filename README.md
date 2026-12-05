@@ -75,40 +75,49 @@ See [benchmark templates and scoring](docs/advanced-usage.md#built-in-templates)
 
 ### Jade pagoda showcase
 
-The `jade-pagoda-garden` suite gives models one brief: build an interactive
-voxel garden around a pagoda. These archived captures show two models’ actual
-entries open in **Canvas**. This suite uses human review rather than an
-automatic grade.
+The `jade-pagoda-garden` suite gives models the same brief: build an interactive
+voxel garden around a pagoda. These 18-second orbits show what a local model and
+a cloud model built from that brief. The suite uses human review rather than
+an automatic grade; these clips are examples, not rankings.
 
-| glm-5.3-flash | deepseek-flash |
+| Qwen4-35B-A3B · Local (`UD-IQ2_M`) | DeepSeek Flash · Cloud |
 |---|---|
-| ![Jade-roofed pagoda with coral timber and pink blossoms](assets/screenshots/pagoda-glm-5.3-flash.png) | ![Pagoda on a floating island with pastel blossom trees](assets/screenshots/pagoda-deepseek-flash.png) |
+| [![Qwen4's jade-roofed pagoda among pink blossoms — watch the orbit](https://djhaggerty.com/jade-pagoda/qwen4.jpg)](https://djhaggerty.com/jade-pagoda/qwen4.mp4) | [![DeepSeek Flash's pagoda on a floating island — watch the orbit](https://djhaggerty.com/jade-pagoda/deepseek-flash.jpg)](https://djhaggerty.com/jade-pagoda/deepseek-flash.mp4) |
+| [Watch Qwen4's orbit](https://djhaggerty.com/jade-pagoda/qwen4.mp4) | [Watch DeepSeek Flash's orbit](https://djhaggerty.com/jade-pagoda/deepseek-flash.mp4) |
 
-[See both gardens in the comparison view](assets/screenshots/compare-stage.png).
-These examples are from earlier builds; see the [capture notes](assets/screenshots/README.md#archived-pagoda-showcase).
+[**Jade Pagoda Garden — full benchmark results**](https://djhaggerty.com/projects/oxagent/jade-pagoda-garden)
+has the full model comparison, run statistics, and 4K videos. The
+[earlier Canvas captures](assets/screenshots/README.md#archived-pagoda-showcase)
+remain in the screenshot archive.
 
 ## Platform support
 
 **macOS on Apple Silicon is the primary desktop target.** Linux and Windows
 builds are experimental. The [Linux and Windows CI workflow](.github/workflows/ci-min.yml)
-checks the Rust workspace and runs the desktop shell tests; it does not test
-installers or launch the app in a desktop session.
+checks the Rust workspace and runs the desktop shell tests, and the
+[release workflow](.github/workflows/release.yml) builds and publishes their
+installers on every release — but neither installs the app nor launches it in a
+desktop session.
 
 | Platform | Native desktop status |
 |---|---|
 | macOS (Apple Silicon) | Local DMG build and packaged startup tested. Signed and notarized downloads are unverified. |
 | macOS (Intel) | Desktop build, installation, and launch are unverified. |
-| Linux | Shell tested in CI. On Ubuntu 24.04 ARM64, it also started with a gateway under a headless X server. Installation and launch on an actual device are unverified. |
-| Windows | Shell tested in CI. Installation and launch on an actual device are unverified. |
+| Linux | **Experimental.** CI builds, bundles (`.deb`, `.rpm`, AppImage) and publishes them; on Ubuntu 24.04 ARM64 the shell also started with a gateway under a headless X server. Installation and launch on real hardware are unverified. |
+| Windows | **Experimental.** CI builds, bundles (`.msi`, NSIS `.exe`) and publishes them; installation and WebView2 launch on real hardware are unverified. |
 
 Desktop support is separate from [CLI source builds](docs/cli.md#install-and-configure)
 and the [paired browser interface](#browser-access-and-device-pairing).
+
+Voice dictation in the desktop shell is macOS-only in this preview: the composer
+dims its mic on Linux and Windows, where no verified microphone path ships. The
+paired browser page keeps the browser's own speech recognition instead.
 
 ## Get started
 
 ### Install the desktop app from source
 
-Install **Git**, **Rust 1.96+**, **Node.js 22.12+** with npm, and the
+Install **Git**, **Rust 1.96+**, **Node.js 24+** with npm, and the
 [Tauri prerequisites for your OS](https://v2.tauri.app/start/prerequisites/).
 See the [native build dependencies](CONTRIBUTING.md#building-from-source) for
 Linux packages and Windows LLVM setup. From a directory that does not already
@@ -203,3 +212,7 @@ open source, with no warranty. Development happens as the maintainer's time and 
 allow; there is no support commitment or guaranteed response time.
 
 Created by [David J Haggerty](https://github.com/davidhaggerty).
+
+
+Existing TOML profiles still open without migration. To optionally remove the
+legacy provider mirror, see [the SQLite provider cutover](docs/cli.md#move-an-existing-provider-catalog-to-sqlite-only-settings).

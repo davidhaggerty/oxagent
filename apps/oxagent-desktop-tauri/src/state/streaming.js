@@ -374,13 +374,29 @@ function raiseBanner({ sessionId, lead, sentence, severity, coalesceMs = 0 }) {
   }
 }
 
+// The action layer installs the banner's click-through at boot (actions.js
+// registers actions/command-center.js's openSessionThread). State stays free of
+// a static actions edge, and the edge is a one-time registration instead of a
+// per-click dynamic import of a module the boot graph already loads — which is
+// why that import could never split and only ever warned.
+let openThreadFromBanner = null;
+
+/// Install the action layer's thread opener for banner clicks. One call at
+/// boot; until then, and if it is ever cleared, a banner click is a no-op.
+export function setBannerThreadOpener(opener) {
+  openThreadFromBanner = typeof opener === "function" ? opener : null;
+}
+
 /// Click-through shared by the banner toast and the OS notification: switch
 /// to the named thread. Best-effort — a failed open must never turn a
 /// heads-up into a second error.
 function openBannerThread(sessionId) {
-  import("../actions/command-center.js")
-    .then((m) => m.openSessionThread(sessionId))
-    .catch(() => {});
+  if (!sessionId || !openThreadFromBanner) return;
+  try {
+    Promise.resolve(openThreadFromBanner(sessionId)).catch(() => {});
+  } catch {
+    // The opener's own error path owns the report; the banner has none.
+  }
 }
 
 /// Lazily request OS notification permission on the first send, so completion

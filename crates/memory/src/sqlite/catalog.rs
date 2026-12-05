@@ -23,6 +23,10 @@ impl SqliteMemoryStore {
     /// List user-selectable system prompt assets.
     pub fn list_system_prompts(&self) -> Result<Vec<PromptAssetRow>> {
         let conn = self.conn()?;
+        Self::list_system_prompts_on(&conn)
+    }
+
+    pub(super) fn list_system_prompts_on(conn: &Connection) -> Result<Vec<PromptAssetRow>> {
         let mut stmt = conn
             .prepare(&sql("list_system_prompts", &[]))
             .map_err(sqlite_err)?;

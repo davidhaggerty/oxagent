@@ -2004,7 +2004,7 @@ export function canvasArtifactDocumentUrl(sessionId, tab) {
     id,
     tab.id,
     tab.artifact_token,
-    state.canvasArtifactPaths?.[tab.id],
+    tab.artifact_path ?? state.canvasArtifactPaths?.[tab.id],
   );
 }
 

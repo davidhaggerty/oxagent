@@ -41,6 +41,7 @@ describe("renderArtifactGallery", () => {
     const open = chat.querySelector('[data-action="open-artifact-canvas"]');
     expect(open?.dataset).toMatchObject({ run: "run-1", taskRun: "cell-1", path: "pagoda.html" });
     expect(chat.textContent).not.toContain("No renderable artifact");
+    expect(chat.textContent).toContain("1 with an artifact");
   });
 
   it("explains how to open it when no task was chosen", () => {

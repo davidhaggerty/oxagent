@@ -2005,3 +2005,26 @@ fn documented_loop_keys(docs: &str) -> Vec<(String, String)> {
     }
     keys.into_iter().collect()
 }
+
+#[test]
+fn gateway_recovers_from_the_rejected_provider_block_without_changing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut config = Config::default();
+    config.gateway.auth.token = Some("test-explicit-token".into());
+    let good = config.save_to_path_with_bytes(&path).unwrap();
+    let bad = [
+        good.as_slice(),
+        b"\n[multi_agent.agents.qwen4_35b_a3b_splash_big.settings]\n",
+    ]
+    .concat();
+    std::fs::write(&path, &bad).unwrap();
+    assert!(ConfigManager::load_gateway(Some(&path)).is_err());
+    save_recovery_snapshot(&path, &good).unwrap();
+    let recovered = ConfigManager::load_gateway(Some(&path)).unwrap();
+    assert!(recovered.recovered);
+    assert_eq!(recovered.config.gateway.bind, "127.0.0.1");
+    assert!(recovered.config.gateway.auth.token.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), bad);
+    assert!(Config::load_from_path(&path).is_err());
+}

@@ -820,6 +820,8 @@ mod tests {
             "fd-telemetry.log",
             "secrets.json",
             "secrets.json.bak-20261003",
+            "config.toml.last-good",
+            "config.toml.provider-rollback.e235",
             "gateway-token",
             "push-vapid-keys.json",
             "pairing-tls-off",
@@ -848,6 +850,8 @@ mod tests {
         for name in [
             "secrets.json",
             "secrets.json.bak-20261003",
+            "config.toml.last-good",
+            "config.toml.provider-rollback.e235",
             "gateway-token",
             "push-vapid-keys.json",
             "certs",

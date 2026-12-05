@@ -41,6 +41,12 @@ describe("artifactDocumentUrl", () => {
     expect(artifactDocumentUrl("http://x", "s1", "t1", "", "pagoda.html")).toBeNull();
   });
 
+  it("uses the persisted artifact path from a fresh snapshot", () => {
+    expect(canvasArtifactDocumentUrl("s1", { id: "t1", artifact_token: "tok", artifact_path: "scene/pagoda.html" })).toBe(
+      "http://127.0.0.1:18789/api/v1/canvas/artifacts/s1/t1/tok/scene/pagoda.html",
+    );
+  });
+
   it("folds the remembered artifact path into the panel's URL", () => {
     state.canvasArtifactPaths = { t1: "pagoda.html" };
     expect(canvasArtifactDocumentUrl("s1", { id: "t1", artifact_token: "tok" })).toBe(

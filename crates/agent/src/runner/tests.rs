@@ -2019,7 +2019,14 @@ async fn default_core_surface_stays_under_wire_budget() {
     // than domain-admitted. Measured 9,292 bytes with the tool's description
     // already trimmed to its one-line wire form; the next addition still has
     // to earn its bytes.
-    const CORE_SURFACE_BUDGET_BYTES: usize = 9_400;
+    // 9_400 → 9_750 carries `process_control`'s `until` predicate list
+    // (world-state waits: port / http / file / job, which return the moment a
+    // condition holds instead of sleeping out a window) — one parameter array
+    // plus a short prose block, measured 9,652 bytes. The growth is the
+    // capability, not padding, and no other tool's description was touched to
+    // pay for it; the ceiling sits just above the measurement so the next
+    // addition still has to find its own bytes.
+    const CORE_SURFACE_BUDGET_BYTES: usize = 9_750;
 
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path());

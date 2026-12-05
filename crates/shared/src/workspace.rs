@@ -105,12 +105,12 @@ pub fn canonical_nearest_ancestor(path: &Path) -> Option<PathBuf> {
 /// The denial message for a path inside the masked operator-state set — the
 /// one dialect every surface that refuses a masked read or write speaks, so a
 /// refusal is recognizable across the tools and the gateway. It names the
-/// sanctioned alternative: the masked set is closed at every rung, so a model
-/// the agent may still set up is a loopback one, through `provider_setup`.
+/// sanctioned alternatives for diagnostics and provider setup.
 pub fn masked_state_denial_message(path: &Path, disposition: &str) -> String {
     format!(
         "Path '{}' is masked (operator credentials/state) — not {disposition}. \
-         Credentials and config are operator-only: a model server on this machine is \
+         For session or run diagnostics, use `memory_query` (rollup `session_overview`); \
+         it does not read log files. Credentials and config are operator-only: a model server on this machine is \
          registered with the `provider_setup` tool (loopback only, no API key), and a \
          cloud provider is added by the operator in Settings → Providers.",
         path.display()
@@ -327,6 +327,7 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("not readable"), "{message}");
+        assert!(message.contains("memory_query"), "{message}");
         // The refusal names the sanctioned alternative, so an agent that hits
         // the boundary does not retry the config dir or reach for a cloud
         // endpoint of its own.

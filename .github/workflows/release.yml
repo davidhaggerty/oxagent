@@ -1,62 +1,206 @@
 name: Release
 
+# One publish, one release. The mirror is published by a digest push to `main`
+# (publish-public); this workflow turns that push into the matching tag, the
+# source archive, and the desktop and CLI binaries. A tag push is the deliberate
+# re-cut, and a manual dispatch rebuilds a tag that exists.
+#
+# Auto-runs are limited to the public mirror: a branch or tag push in the private
+# archive is development and must not spend metered minutes. The manual dispatch
+# stays available anywhere for a deliberate build.
 on:
+  push:
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and publish (e.g. v0.2.6). Push the tag to the repo first.'
+        description: 'Release tag to build and publish (e.g. v0.5.2). Must match apps/oxagent-desktop-tauri/package.json.'
         required: true
         type: string
+      force:
+        description: 'Rebuild a tag whose release is already published.'
+        required: false
+        default: false
+        type: boolean
+      skip_macos:
+        description: 'Ship without the macOS desktop bundle (no Apple signing credentials).'
+        required: false
+        default: false
+        type: boolean
+      plan_only:
+        description: 'Dry run: create the tag and stop before any build.'
+        required: false
+        default: false
+        type: boolean
+      only_macos:
+        description: 'Rehearsal: build only the macOS desktop bundle, no CLI archives.'
+        required: false
+        default: false
+        type: boolean
+      desktop_only:
+        description: 'Rehearsal: build the desktop bundles, skip the four CLI archives.'
+        required: false
+        default: false
+        type: boolean
 
-env:
-  RELEASE_TAG: ${{ inputs.tag }}
+# A publish and a re-cut of the same tag must not build over each other.
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
+  # Cheapest job first: it decides whether there is anything to build and fails
+  # on missing credentials before any platform runner is reserved.
+  plan:
+    if: github.repository == 'davidhaggerty/oxagent' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      should_build: ${{ steps.plan.outputs.should_build }}
+      macos: ${{ steps.plan.outputs.macos }}
+      cli: ${{ steps.plan.outputs.cli }}
+      desktop_matrix: ${{ steps.plan.outputs.desktop_matrix }}
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      # The decision script comes from the ref this run was dispatched on, not
+      # from the tag: a rehearsal input added after the tag was cut has to be
+      # honoured when that tag is rebuilt. Every downstream job still checks out
+      # the tag itself, so artifacts always describe the released revision.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Decide what this publish releases
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          FORCE_REBUILD: ${{ inputs.force }}
+          SKIP_MACOS: ${{ inputs.skip_macos }}
+          ONLY_MACOS: ${{ inputs.only_macos }}
+          DESKTOP_ONLY: ${{ inputs.desktop_only }}
+          # The publish path passes no inputs, so the presence of the Apple
+          # credential set is what decides whether the bundle is buildable at
+          # all; a half-configured set counts as absent.
+          APPLE_CREDENTIALS: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+        run: node scripts/plan-release.mjs
+
+      # The tag is the release marker, so the mirror's tag and its artifacts can
+      # never describe different commits. Only a branch push creates one: a
+      # dispatch builds a tag that already exists.
+      - name: Create the release tag
+        if: steps.plan.outputs.should_build == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          if gh api "repos/${{ github.repository }}/git/ref/tags/$TAG" > /dev/null 2>&1; then
+            echo "Tag $TAG already exists; releasing the commit it names."
+          else
+            gh api -X POST "repos/${{ github.repository }}/git/refs" \
+              -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          fi
+
+      - name: Refuse a dispatch for a tag that does not exist
+        if: steps.plan.outputs.should_build == 'true' && github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: gh api "repos/${{ github.repository }}/git/ref/tags/$TAG" > /dev/null
+
+      # Every platform's credentials are checked here, not inside each matrix
+      # job: a missing key must fail in seconds, never after a platform runner
+      # has compiled a release build. A release without Apple credentials still
+      # ships — it just ships no macOS desktop bundle.
+      - name: Verify release credentials
+        if: steps.plan.outputs.should_build == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          MACOS: ${{ steps.plan.outputs.macos }}
+        run: |
+          required=(TAURI_SIGNING_PRIVATE_KEY)
+          if [ "$MACOS" = "true" ]; then
+            required+=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+              APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
+          fi
+          missing=()
+          for name in "${required[@]}"; do
+            if [ -z "$(printenv "$name" || true)" ]; then missing+=("$name"); fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Missing release secrets for $TAG: ${missing[*]}"
+            echo "Re-run with skip_macos to release without the macOS desktop bundle."
+            exit 1
+          fi
+          echo "Release credentials present for the updater gate (macOS bundle: $MACOS)."
+
   source:
+      needs: plan
+      # A plan-only dispatch stops here: it exists to prove the tag and the
+      # credential preflight without spending a platform runner.
+      if: needs.plan.outputs.should_build == 'true' && inputs.plan_only != true
       permissions:
         contents: write
       runs-on: ubuntu-24.04
+      env:
+        RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       steps:
         - uses: actions/checkout@v4
           with:
-            ref: ${{ inputs.tag }}
+            ref: ${{ needs.plan.outputs.tag }}
         - uses: dtolnay/rust-toolchain@stable
           with:
             toolchain: 1.96.0
         - uses: actions/setup-node@v4
           with:
             node-version: 24
-        - run: node scripts/check-release.mjs "$RELEASE_TAG" --tag-only
+        - run: node scripts/check-release.mjs "${{ needs.plan.outputs.tag }}" --tag-only
         - run: npm ci --prefix apps/oxagent-desktop-tauri
         - run: cargo install cargo-about --version 0.9.2 --locked --features cli
         - run: node scripts/generate-notices.mjs --check
-        - run: node scripts/package-source.mjs "$RUNNER_TEMP/source" "$RELEASE_TAG"
+        - run: node scripts/package-source.mjs "$RUNNER_TEMP/source" "${{ needs.plan.outputs.tag }}"
         - uses: softprops/action-gh-release@v2
           with:
-            tag_name: ${{ inputs.tag }}
+            tag_name: ${{ needs.plan.outputs.tag }}
             files: ${{ runner.temp }}/source/oxagent-source-*.tar.gz
             draft: true
 
   release:
-      needs: source
+      # `plan` must be a direct dependency: the job reads
+      # `needs.plan.outputs.tag`, and a `needs` context only exposes direct
+      # dependencies. With `needs: source` alone the expression is invalid, so
+      # the job failed at creation and the run reported a failure with no job.
+      needs: [plan, source]
       permissions:
         contents: write
       strategy:
         fail-fast: false
         matrix:
-          include:
-            - platform: 'macos-15'
-              target: 'aarch64-apple-darwin'
-            - platform: 'ubuntu-latest'
-              target: 'x86_64-unknown-linux-gnu'
-            - platform: 'windows-latest'
-              target: 'x86_64-pc-windows-msvc'
+          # The macOS entry carries the signing gate; plan drops it when the
+          # release has no Apple credentials.
+          include: ${{ fromJSON(needs.plan.outputs.desktop_matrix) }}
 
       runs-on: ${{ matrix.platform }}
+      env:
+        RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       steps:
         - uses: actions/checkout@v4
           with:
-            ref: ${{ inputs.tag }}
+            ref: ${{ needs.plan.outputs.tag }}
 
         - name: Install Rust
           uses: dtolnay/rust-toolchain@stable
@@ -87,7 +231,7 @@ jobs:
             APPLE_ID: ${{ secrets.APPLE_ID }}
             APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
             APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          run: node scripts/check-release.mjs "$RELEASE_TAG"
+          run: node scripts/check-release.mjs "${{ needs.plan.outputs.tag }}"
 
         - name: Import macOS distribution certificate
           if: runner.os == 'macOS'
@@ -111,8 +255,23 @@ jobs:
         - name: Build web UI
           working-directory: apps/oxagent-desktop-tauri
           env:
+            # The in-app update check is build-time opt-in (updater.js reads
+            # import.meta.env). Without this the shipped bundle dims Settings →
+            # Updates for good, which docs/releasing.md already promises it does
+            # not.
             VITE_OXAGENT_UPDATER_ENABLED: "true"
           run: npm run web:build
+
+        - name: Keep Windows build paths short
+          if: runner.os == 'Windows'
+          shell: bash
+          run: |
+            # whisper-rs-sys configures itself with CMake, and MSVC's file
+            # tracker fails with FTK1011 ("could not create the new file
+            # tracking log file") when its scratch path passes MAX_PATH. A short
+            # cargo target root keeps the whole tree well under the limit.
+            mkdir -p /c/oxbuild
+            echo 'CARGO_TARGET_DIR=C:\oxbuild' >> "$GITHUB_ENV"
 
         - name: Build gateway binary
           run: cargo build --locked --release -p oxagent --target ${{ matrix.target }}
@@ -123,7 +282,8 @@ jobs:
             mkdir -p apps/oxagent-desktop-tauri/src-tauri/resources
             GATEWAY_NAME=oxagent
             if [ "${{ matrix.platform }}" = windows-latest ]; then GATEWAY_NAME=oxagent.exe; fi
-            GATEWAY_BINARY="$GITHUB_WORKSPACE/target/${{ matrix.target }}/release/$GATEWAY_NAME"
+            TARGET_ROOT="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}"
+            GATEWAY_BINARY="$TARGET_ROOT/${{ matrix.target }}/release/$GATEWAY_NAME"
             PROFILE="$(mktemp -d)"
             if [ "$RUNNER_OS" = Windows ]; then PROFILE="$(cygpath -m "$PROFILE")"; fi
             export OXAGENT_CONFIG_DIR="$PROFILE"
@@ -149,9 +309,12 @@ jobs:
           with:
             projectPath: apps/oxagent-desktop-tauri
             args: --target ${{ matrix.target }} --config '{"build":{"beforeBuildCommand":"npm run prepare:gateway"}}'
-            tagName: ${{ inputs.tag }}
-            releaseName: 'OxAgent ${{ inputs.tag }}'
-            releaseBody: 'OxAgent. Source-available under the OxAgent Public License 1.0.0 (OxPL-1.0), not open source. The matching source archive is included alongside the binaries.'
+            tagName: ${{ needs.plan.outputs.tag }}
+            releaseName: 'OxAgent ${{ needs.plan.outputs.tag }}'
+            # The platform posture ships with every release: CI builds and
+            # publishes the Linux and Windows installers, and nobody has
+            # installed or launched them on real hardware.
+            releaseBody: 'OxAgent. Source-available under the OxAgent Public License 1.0.0 (OxPL-1.0), not open source. macOS on Apple Silicon is the primary desktop target. The Linux and Windows desktop builds are experimental: CI builds, bundles and publishes their installers, but they have not been installed or launched on real hardware. The matching source archive is included alongside the binaries.'
             releaseDraft: true
             prerelease: false
             # Publish latest.json beside the signed updater bundles.
@@ -169,7 +332,10 @@ jobs:
   # release assets so the installers (scripts/install-cli.{sh,ps1}) can fetch
   # them. Runs on the same tag as the desktop release.
   cli:
-      needs: source
+      needs: [plan, source]
+      # A desktop-only rehearsal skips the four CLI jobs: they carry no bundle
+      # gate to rehearse and are the expensive half of a private run.
+      if: needs.plan.outputs.should_build == 'true' && needs.plan.outputs.cli == 'true'
       permissions:
         contents: write
       strategy:
@@ -190,10 +356,12 @@ jobs:
               artifact: 'oxagent-x86_64-pc-windows-msvc.zip'
 
       runs-on: ${{ matrix.platform }}
+      env:
+        RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       steps:
         - uses: actions/checkout@v4
           with:
-            ref: ${{ inputs.tag }}
+            ref: ${{ needs.plan.outputs.tag }}
 
         - name: Install Rust
           uses: dtolnay/rust-toolchain@stable
@@ -229,7 +397,7 @@ jobs:
           run: cargo build --locked --release -p oxagent --target ${{ matrix.target }}
 
         - name: Sign and notarize macOS CLI
-          if: runner.os == 'macOS'
+          if: runner.os == 'macOS' && needs.plan.outputs.macos == 'true'
           env:
             APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
             APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -238,7 +406,7 @@ jobs:
             APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
             APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           run: |
-            node scripts/check-release.mjs "$RELEASE_TAG" --tag-only
+            node scripts/check-release.mjs "${{ needs.plan.outputs.tag }}" --tag-only
             node scripts/import-macos-signing.mjs
             bash scripts/sign-macos-cli.sh "target/${{ matrix.target }}/release/oxagent"
 
@@ -265,6 +433,6 @@ jobs:
         - name: Upload CLI asset
           uses: softprops/action-gh-release@v2
           with:
-            tag_name: ${{ inputs.tag }}
+            tag_name: ${{ needs.plan.outputs.tag }}
             files: ${{ runner.temp }}/${{ matrix.artifact }}
             draft: true

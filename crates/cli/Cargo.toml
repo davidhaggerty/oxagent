@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-license = "LicenseRef-OxPL-1.0"
 license-file.workspace = true
+# Private on purpose: this crate is published to nobody, and `about.toml`
+# excludes private crates from the third-party notice report. Without this the
+# report tries to license OxAgent itself and fails synthesis, which blocks the
+# release source job.
+publish = false
 description = "OxAgent CLI — coding-agent sessions, gateway control, and the OxAgent eval harness"
 
 [[bin]]

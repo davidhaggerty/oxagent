@@ -2179,11 +2179,14 @@ A spring morning on a river island: mist still lifting off the water, sunlight b
 
 ## How to work — read this before you write anything
 
-Your workspace already contains what you need, and nothing else:
+Your workspace **is** the fixture: its root holds the library and nothing else
+you need. The paths below are relative to `pagoda.html`'s own directory, which is
+also the workspace root — there is no `fixtures/…` prefix in your cell, and a
+page that imports one paints nothing.
 
-- `fixtures/jade-pagoda-garden/vendor/three.module.js` — three.js **r169**, the pinned build.
-- `fixtures/jade-pagoda-garden/vendor/OrbitControls.js` — its matching control.
-- `fixtures/jade-pagoda-garden/README.md` — the import-map snippet below, verbatim.
+- `vendor/three.module.js` — three.js **r169**, the pinned build.
+- `vendor/OrbitControls.js` — its matching control.
+- `README.md` — the import-map snippet below, verbatim.
 
 There is **no network**. Do not fetch anything, and do not attempt a CDN import: the renderer loads your page with every hostname blackholed, so a CDN import fails and the page paints nothing.
 
@@ -2192,8 +2195,8 @@ Create `pagoda.html` in the **workspace root**, and import the library from the 
 ```html
 <script type="importmap">
 { "imports": {
-    "three": "./fixtures/jade-pagoda-garden/vendor/three.module.js",
-    "three/addons/controls/OrbitControls.js": "./fixtures/jade-pagoda-garden/vendor/OrbitControls.js"
+    "three": "./vendor/three.module.js",
+    "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"
 } }
 </script>
 <script type="module">

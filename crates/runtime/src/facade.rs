@@ -721,7 +721,9 @@ pub enum ConfigEdit {
     /// Replace the live config whose exact text is ALREADY on disk — the
     /// operator or an agent edited the file itself. Nothing is rewritten, so
     /// comments, ordering, and formatting survive the reload.
-    ApplyPersisted(Config),
+    ApplyPersisted { config: Config, bytes: Vec<u8> },
+    /// Prepare and validate text before replacing the primary file.
+    WriteText { config: Config, bytes: Vec<u8> },
     /// Merge command approval settings into the latest generation under the reload lock.
     CommandApprovals {
         allow: Option<Vec<String>>,
@@ -827,17 +829,14 @@ pub(crate) struct RuntimeInner {
 }
 
 impl RuntimeInner {
-    /// Record the config file's current bytes as the text the live generation
-    /// was applied from. Best-effort: an unreadable file leaves the previous
-    /// record, and the watcher then simply applies the next change.
-    fn record_config_file_bytes(&self, path: &std::path::Path) {
-        let Ok(bytes) = std::fs::read(path) else {
-            return;
-        };
-        let mut slot = match self.config_file_bytes.lock() {
-            Ok(slot) => slot,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+    fn record_applied_config(&self, path: &std::path::Path, bytes: Vec<u8>) {
+        if let Err(error) = config::save_recovery_snapshot(path, &bytes) {
+            tracing::warn!(%error, "Could not refresh the last-known-good config snapshot");
+        }
+        let mut slot = self
+            .config_file_bytes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         *slot = Some(Arc::from(bytes));
     }
 }
@@ -911,6 +910,7 @@ pub struct RuntimeBuilder {
     store: Arc<Store>,
     config_path: Option<PathBuf>,
     agent_override: Option<Arc<AgentPool>>,
+    catalog_already_resolved: bool,
 }
 
 impl RuntimeBuilder {
@@ -920,10 +920,17 @@ impl RuntimeBuilder {
             store,
             config_path: None,
             agent_override: None,
+            catalog_already_resolved: false,
         }
     }
 
     pub async fn new(config: Config) -> Result<Self> {
+        if config.multi_agent.catalog_version.is_some() && !config.resolved_memory_path().is_file()
+        {
+            return Err(shared::error::Error::Config(
+                "The configured SQLite provider catalog is missing".into(),
+            ));
+        }
         let store = Store::open_sqlite(config.resolved_memory_path()).await?;
         Ok(Self::from_config_and_store(config, store))
     }
@@ -938,6 +945,12 @@ impl RuntimeBuilder {
         self
     }
 
+    /// Use a resolved catalog with invocation-local overrides, without writing it back.
+    pub fn with_resolved_catalog(mut self) -> Self {
+        self.catalog_already_resolved = true;
+        self
+    }
+
     pub async fn build(self) -> Result<OxAgentRuntime> {
         // Hydrate provider connections + profiles from SQLite into the
         // in-memory Config before validation. The TOML file is the source for
@@ -948,7 +961,9 @@ impl RuntimeBuilder {
         let store = self.store;
         let config_path = self.config_path;
         let agent_override = self.agent_override;
-        crate::hydrate_providers(&mut config, &store).await?;
+        if !self.catalog_already_resolved {
+            crate::hydrate_providers(&mut config, &store).await?;
+        }
         config.validate()?;
         let config = Arc::new(config);
         let events: Arc<dyn EventHub> = Arc::new(BroadcastEventHub::default());
@@ -1373,6 +1388,13 @@ impl OxAgentRuntime {
         reload_generation(&self.inner, edit).await
     }
 
+    /// Record the boot document after successful listener setup, before the watcher starts.
+    pub fn record_boot_config(&self, bytes: Vec<u8>) {
+        if let Some(path) = &self.inner.config_path {
+            self.inner.record_applied_config(path, bytes);
+        }
+    }
+
     /// The `config.toml` bytes the live generation was applied from, when the
     /// runtime was given a config path and a reload has happened since.
     ///
@@ -1651,10 +1673,8 @@ fn register_repo_index_tools(
 
 /// Rebuild the live generation from a replaced config snapshot.
 ///
-/// Two callers: [`OxAgentRuntime::reload`] — the settings PATCH and provider
-/// routes — and the `provider_setup` broker, which registers a local model
-/// mid-session and needs the new profile live without a restart. Both go
-/// through this one body so they cannot drift on what a reload means.
+/// Settings edits and provider registration share generation preparation,
+/// publication, and the reload lock, but provider registration never saves TOML.
 ///
 /// After a successful swap the file's bytes are recorded
 /// (`RuntimeInner::config_file_bytes`), so the gateway's watcher can tell its
@@ -1665,11 +1685,12 @@ pub(crate) async fn reload_generation(
 ) -> Result<ReloadReceipt> {
     let _guard = inner.reload_lock.lock().await;
     let current = inner.generation.load_full();
-    let (mut config, persist) = match edit {
-        ConfigEdit::Replace(config) => (config, true),
+    let (mut config, text) = match edit {
+        ConfigEdit::Replace(config) => (config, None),
         // The file already holds this exact text: rewriting it would strip the
         // comments and formatting the operator (or an agent) just wrote.
-        ConfigEdit::ApplyPersisted(config) => (config, false),
+        ConfigEdit::ApplyPersisted { config, bytes } => (config, Some((bytes, false))),
+        ConfigEdit::WriteText { config, bytes } => (config, Some((bytes, true))),
         ConfigEdit::CommandApprovals { allow, deny, add } => {
             let mut config = (*current.config).clone();
             if let Some(allow) = allow {
@@ -1683,46 +1704,85 @@ pub(crate) async fn reload_generation(
                     config.security.approved_command_prefixes.push(prefix);
                 }
             }
-            (config, true)
+            (config, None)
         }
     };
+    if config.multi_agent.catalog_version != current.config.multi_agent.catalog_version {
+        return Err(shared::error::Error::Config(
+            "Provider storage changes require an offline migration and restart".into(),
+        ));
+    }
+    if config.multi_agent.catalog_version.is_some()
+        && config.resolved_memory_path() != current.config.resolved_memory_path()
+    {
+        return Err(shared::error::Error::Config(
+            "The SQLite catalog path cannot change during a reload".into(),
+        ));
+    }
     // Re-hydrate providers from SQLite: the passed config carries non-provider
     // settings (gateway/agent/loop/security/etc.); provider connections +
     // profiles are SQLite-authoritative. This keeps the in-memory Config the
     // single validated source of truth regardless of which path mutated state.
     crate::hydrate_providers(&mut config, &inner.store).await?;
+    let candidate = prepare_generation(inner, current.id + 1, config.clone()).await?;
+    let applied = if let Some(path) = &inner.config_path {
+        if let Some((bytes, write)) = text {
+            if write {
+                config::write_private_config(path, &bytes)?;
+            } else if std::fs::read(path)?.as_slice() != bytes {
+                return Err(shared::error::Error::Config(
+                    "Config changed during reload".into(),
+                ));
+            }
+            Some((path, bytes))
+        } else {
+            let bytes = config.save_to_path_with_bytes(path)?;
+            Some((path, bytes))
+        }
+    } else {
+        None
+    };
+    let receipt = activate_generation(inner, candidate);
+    if let Some((path, bytes)) = applied {
+        inner.record_applied_config(path, bytes);
+    }
+    Ok(receipt)
+}
+
+pub(crate) async fn prepare_generation(
+    inner: &RuntimeInner,
+    id: u64,
+    config: Config,
+) -> Result<RuntimeGeneration> {
     config.validate()?;
-    let next_id = current.id + 1;
-    let candidate = build_generation(
-        next_id,
-        Arc::new(config.clone()),
+    build_generation(
+        id,
+        Arc::new(config),
         &inner.store,
         Arc::clone(&inner.events),
         Arc::clone(&inner.runs) as Arc<dyn RunSupervisor>,
         None,
         Arc::clone(&inner.provider_setup),
     )
-    .await?;
-    if let Some(path) = &inner.config_path {
-        // Persist the config to TOML. Provider connections + profiles are
-        // also written here (SQLite remains authoritative — hydrate replaces
-        // these maps on every load), but keeping them in the file preserves a
-        // human-readable/git-diffable copy and ensures the TOML is valid in
-        // isolation (validate() requires ≥1 agent). Drift is impossible:
-        // hydrate overwrites both maps wholesale from SQLite on startup.
-        if persist {
-            config.save_to_path(path)?;
-        }
-        inner.record_config_file_bytes(path);
-    }
+    .await
+}
+
+/// Publish a prepared generation. Callers hold the reload lock across
+/// preparation, persistence and publication.
+pub(crate) fn activate_generation(
+    inner: &RuntimeInner,
+    candidate: RuntimeGeneration,
+) -> ReloadReceipt {
+    let generation_id = candidate.id;
+    let previous_generation_id = inner.generation.load().id;
     inner.generation.store(Arc::new(candidate));
     inner
         .services
         .replace_config(Arc::clone(&inner.generation.load().config));
-    Ok(ReloadReceipt {
-        previous_generation_id: current.id,
-        generation_id: next_id,
-    })
+    ReloadReceipt {
+        previous_generation_id,
+        generation_id,
+    }
 }
 
 async fn build_generation(
@@ -2239,9 +2299,16 @@ mod tests {
     /// paired with `view_image`: a run that renders a clip mid-turn must be able
     /// to hear it without the tool being keyword-gated out of the prompt.
     /// Measured 11,476 bytes over 24 tools, both budgets otherwise unchanged.
+    ///
+    /// 11,600 → 11,950 carries `process_control`'s `until` predicates (port /
+    /// http / file / job world-state waits that return the moment a condition
+    /// holds instead of sleeping out a window). The growth is the capability's
+    /// own parameter list plus one short prose block — measured 11,836 bytes
+    /// over 24 tools — and no other tool's description was trimmed to pay for
+    /// it. Revisit if the surface needs the bytes back.
     #[tokio::test]
     async fn default_wire_surface_stays_under_its_total_budget() {
-        const DEFAULT_WIRE_BUDGET_BYTES: usize = 11_600;
+        const DEFAULT_WIRE_BUDGET_BYTES: usize = 11_950;
         let config = Arc::new(config::Config::default());
         let mut builder = tools::ToolCatalogBuilder::new().register_builtins(&config.tools);
         for tool in agent::context_tools::context_tools() {

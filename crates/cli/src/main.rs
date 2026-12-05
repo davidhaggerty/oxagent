@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 use dialoguer::{theme::ColorfulTheme, Confirm, Input, Select};
 
 use config::ConfigManager;
-use gateway::serve as start_gateway;
+use gateway::serve_boot as start_gateway;
 use runtime::memory::{BenchmarkRunQuery, FlightReceiptQuery};
 use shared::{Message, MessageRole};
 
@@ -537,6 +537,15 @@ enum ConfigAction {
         prune_legacy: bool,
     },
 
+    /// Remove legacy provider mirrors after verifying the SQLite catalog (stop the gateway first)
+    MigrateProviders {
+        #[arg(long)]
+        dry_run: bool,
+        /// Keep SQLite when legacy definitions differ; preserve a private rollback copy
+        #[arg(long)]
+        keep_sqlite: bool,
+    },
+
     /// Show current configuration
     Show,
 
@@ -926,9 +935,41 @@ async fn main() -> anyhow::Result<()> {
     // creation, secret resolution, or startup diagnostics that echo values.
     if let Commands::Config { action } = &cli.command {
         let receipt = match action {
-            ConfigAction::Check => Some(config::preflight::check_config(
-                &config::preflight::config_target(cli.config.clone())?,
-            )?),
+            ConfigAction::Check => {
+                let path = config::preflight::config_target(cli.config.clone())?;
+                let receipt = config::preflight::check_config(&path)?;
+                let mut document = config::Config::load_from_path(&path)
+                    .map_err(|_| anyhow::anyhow!("Primary config failed validation"))?;
+                if document.multi_agent.catalog_version.is_some() {
+                    runtime::read_provider_catalog(&mut document).map_err(|_| {
+                        anyhow::anyhow!(
+                            "SQLite provider catalog missing or invalid; deployment blocked"
+                        )
+                    })?;
+                }
+                Some(receipt)
+            }
+            ConfigAction::MigrateProviders {
+                dry_run,
+                keep_sqlite,
+            } => {
+                let path = config::preflight::config_target(cli.config.clone())?;
+                if !dry_run
+                    && gateway_lifecycle::read_pid_file(&gateway_lifecycle::config_dir_from_path(
+                        &path,
+                    ))
+                    .is_some_and(gateway_lifecycle::is_pid_running)
+                {
+                    anyhow::bail!("Stop the gateway before applying provider migration");
+                }
+                Some(config::preflight::migrate_provider_catalog(
+                    &path,
+                    *dry_run,
+                    |before, after| {
+                        verify_provider_cutover(before, after, *dry_run || *keep_sqlite)
+                    },
+                )?)
+            }
             ConfigAction::Migrate {
                 dry_run,
                 prune_legacy,
@@ -1197,15 +1238,11 @@ async fn command_gateway_action(
             background: true, ..
         } => {
             // Background mode: spawn a detached gateway process.
-            let config_manager = ConfigManager::new(config_path)
-                .await
+            let boot = ConfigManager::load_gateway(config_path)
                 .map_err(|e| anyhow::anyhow!("Failed to load config: {}", e))?;
-            let config_path = config_manager.path().to_path_buf();
-            let config = config_manager.get().await.clone();
-
-            std::fs::create_dir_all(&config.agent.workspace)?;
-            let child = gateway_lifecycle::start_managed_gateway(&config, &config_path).await?;
-            print_managed_gateway_banner(child.id(), &config, &config_path);
+            std::fs::create_dir_all(&boot.config.agent.workspace)?;
+            let child = gateway_lifecycle::start_managed_gateway(&boot.config, &boot.path).await?;
+            print_managed_gateway_banner(child.id(), &boot.config, &boot.path);
             // Detach — don't wait for the child.
             let _ = child.id();
             Ok(())
@@ -1273,10 +1310,10 @@ async fn command_gateway_action(
                 println!("Cancelled.");
                 return Ok(());
             }
-            let config_manager = ConfigManager::new(config_path)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to load config: {}", e))?;
-            let config_path = config_manager.path().to_path_buf();
+            let config_path = match config_path {
+                Some(path) => path,
+                None => ConfigManager::default_config_path()?,
+            };
             let config_dir = gateway_lifecycle::config_dir_from_path(&config_path);
             if gateway_lifecycle::stop_managed_gateway(&config_dir)? {
                 println!("Gateway stopped.");
@@ -1295,24 +1332,16 @@ async fn command_gateway(
 ) -> anyhow::Result<()> {
     info!("Starting gateway...");
 
-    let config_manager = ConfigManager::new(config_path)
-        .await
+    let boot = ConfigManager::load_gateway(config_path)
         .map_err(|e| anyhow::anyhow!("Failed to load config: {}", e))?;
-    let config_path = config_manager.path().to_path_buf();
-    let config = Arc::new(config_manager.get().await.clone());
-
-    // Ensure workspace exists
-    std::fs::create_dir_all(&config.agent.workspace)?;
-
-    // Print a readable banner *before* the server blocks so the user knows
-    // where it's listening and what auth is required. Detail stays in logs.
-    print_gateway_banner(&config);
+    std::fs::create_dir_all(&boot.config.agent.workspace)?;
+    print_gateway_banner(&boot.config);
 
     if let Some(pid) = parent_pid {
         info!("Parent watchdog armed: gateway exits when PID {pid} disappears");
     }
 
-    start_gateway(config, config_path, parent_pid)
+    start_gateway(boot, parent_pid)
         .await
         .map_err(|e| anyhow::anyhow!("Gateway error: {}", e))?;
 
@@ -1716,7 +1745,9 @@ async fn command_config(config_path: Option<PathBuf>, action: ConfigAction) -> a
     let config_manager = ConfigManager::new(config_path).await?;
 
     match action {
-        ConfigAction::Check | ConfigAction::Migrate { .. } => {
+        ConfigAction::Check
+        | ConfigAction::Migrate { .. }
+        | ConfigAction::MigrateProviders { .. } => {
             unreachable!("preflight commands dispatch before mutable startup")
         }
         ConfigAction::Show => {
@@ -1766,11 +1797,27 @@ async fn command_config(config_path: Option<PathBuf>, action: ConfigAction) -> a
             table.insert(last_key, item);
 
             let new_toml = doc.to_string();
-            let new_config: config::Config = toml::from_str(&new_toml)?;
+            let new_config = config::Config::parse_text(&new_toml, config_manager.path())?;
+            if new_config.multi_agent.catalog_version != current.multi_agent.catalog_version {
+                anyhow::bail!("Use the provider migration command to change provider storage");
+            }
+            if new_config.multi_agent.catalog_version.is_some() {
+                let mut resolved = new_config.clone();
+                runtime::read_provider_catalog(&mut resolved)?;
+            }
             config_manager.update(|c| *c = new_config.clone()).await?;
             println!("Set {} = {}", key, value);
         }
         ConfigAction::Reset => {
+            if config_manager
+                .get()
+                .await
+                .multi_agent
+                .catalog_version
+                .is_some()
+            {
+                anyhow::bail!("Reset is unavailable for a migrated provider catalog; use Settings to change individual options");
+            }
             if Confirm::with_theme(&ColorfulTheme::default())
                 .with_prompt("Reset configuration to defaults? This cannot be undone.")
                 .interact()?
@@ -2170,6 +2217,60 @@ fn resolve_skill_scope(
         .ok_or_else(|| anyhow::anyhow!("skill '{name}' not found"))
 }
 
+fn verify_provider_cutover(
+    before: &config::Config,
+    after: &config::Config,
+    allow_conflicts: bool,
+) -> shared::error::Result<Vec<String>> {
+    let mut hydrated = after.clone();
+    runtime::read_provider_catalog(&mut hydrated).map_err(|_| shared::error::Error::Config(
+        "SQLite provider catalog missing or invalid. Open the legacy profile normally first; the migration did not modify it".into()
+    ))?;
+    if before.multi_agent.catalog_version.is_some() {
+        return Ok(Vec::new());
+    }
+    let mut warnings = Vec::new();
+    let mut profiles: Vec<_> = before.multi_agent.agents.iter().collect();
+    profiles.sort_by_key(|(id, _)| *id);
+    for (id, legacy) in profiles {
+        let matches = hydrated.multi_agent.agents.get(id).is_some_and(|stored| {
+            let mut legacy = legacy.clone();
+            if !legacy.name_is_custom {
+                legacy.name.clone_from(&stored.name);
+            }
+            serde_json::to_value(legacy).ok() == serde_json::to_value(stored).ok()
+        });
+        if !matches {
+            warnings.push(format!(
+                "Legacy provider profile {id:?} differs from SQLite or is absent there"
+            ));
+        }
+    }
+    let mut connections: Vec<_> = before.multi_agent.connections.iter().collect();
+    connections.sort_by_key(|(id, _)| *id);
+    for (id, legacy) in connections {
+        if !hydrated
+            .multi_agent
+            .connections
+            .get(id)
+            .is_some_and(|stored| {
+                serde_json::to_value(legacy).ok() == serde_json::to_value(stored).ok()
+            })
+        {
+            warnings.push(format!(
+                "Legacy provider connection {id:?} differs from SQLite or is absent there"
+            ));
+        }
+    }
+    if !warnings.is_empty() && !allow_conflicts {
+        return Err(shared::error::Error::Config(format!(
+            "{}; preview with --dry-run or explicitly keep SQLite with --keep-sqlite",
+            warnings.join("; ")
+        )));
+    }
+    Ok(warnings)
+}
+
 /// System health checks
 async fn command_doctor(config_path: Option<PathBuf>) -> anyhow::Result<bool> {
     println!("Running OxAgent Doctor...\n");
@@ -2191,6 +2292,22 @@ async fn command_doctor(config_path: Option<PathBuf>) -> anyhow::Result<bool> {
             return Ok(false);
         }
     };
+
+    let mut config = config;
+    if config.resolved_memory_path().is_file() {
+        let mut resolved = config.clone();
+        match runtime::read_provider_catalog(&mut resolved) {
+            Ok(()) => config = resolved,
+            Err(_) if config.multi_agent.catalog_version.is_some() => {
+                println!("✗ SQLite provider catalog missing or invalid");
+                return Ok(false);
+            }
+            Err(_) => {}
+        }
+    } else if config.multi_agent.catalog_version.is_some() {
+        println!("✗ SQLite provider catalog missing");
+        return Ok(false);
+    }
 
     // 2. Workspace
     let ws = &config.agent.workspace;
@@ -2704,6 +2821,10 @@ async fn command_secrets(
                         runtime::llm_providers::set_secret_ref(&new_ref, &key)?;
                         if let Some(agent) = config.multi_agent.agents.get_mut(id) {
                             agent.provider.api_key_ref = Some(new_ref.clone());
+                            if config.multi_agent.catalog_version.is_some() {
+                                let ordinal = store.provider_profile_ordinal(id.clone()).await?;
+                                runtime::save_profile(id, agent, ordinal, &store).await?;
+                            }
                         }
                         migrated += 1;
                         println!(
@@ -2726,7 +2847,7 @@ async fn command_secrets(
                 }
             }
 
-            if migrated > 0 {
+            if migrated > 0 && config.multi_agent.catalog_version.is_none() {
                 config.save_to_path(config_manager.path())?;
             }
             println!(
@@ -2923,6 +3044,15 @@ fn default_provider_config(
 
 /// Interactive onboarding wizard
 async fn command_onboard(config_path: Option<PathBuf>, auto: bool) -> anyhow::Result<()> {
+    let target = config::preflight::config_target(config_path.clone())?;
+    if target.is_file()
+        && config::Config::load_from_path(&target)?
+            .multi_agent
+            .catalog_version
+            .is_some()
+    {
+        anyhow::bail!("This profile already uses SQLite provider settings. Use Settings → Providers to change its provider.");
+    }
     if !auto && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         anyhow::bail!(
             "interactive onboarding needs a terminal — run `oxagent onboard --auto` for scripted setup"

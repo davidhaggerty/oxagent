@@ -10,7 +10,7 @@ maintainer is not obligated to accept it.
 ## Building from source
 
 For local desktop installers, use the [source install commands](README.md#install-the-desktop-app-from-source).
-For development, install Rust 1.96+, Node.js 22.12+ with npm, and the
+For development, install Rust 1.96+, Node.js 24+ with npm, and the
 [Tauri prerequisites for your OS](https://v2.tauri.app/start/prerequisites/).
 On Linux, install `libdbus-1-dev` and `pkg-config` (Debian/Ubuntu names) for
 native dependencies and `bubblewrap` for the preferred sandbox backend. The

@@ -12,7 +12,7 @@ use crate::canvas_tickets::ArtifactScope;
 use crate::http::project_explorer::resolve_workspace;
 use axum::{
     extract::{Path, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -36,6 +36,8 @@ struct CanvasTabView {
     tab: CanvasTab,
     #[serde(skip_serializing_if = "Option::is_none")]
     artifact_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact_path: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +100,27 @@ pub(super) struct CanvasPushRequest {
     benchmark_artifact: Option<CanvasBenchmarkArtifactRef>,
 }
 
+/// A canvas tab row records a benchmark page's scope in its `url` column —
+/// the one free text field on the row, unused for document tabs. It names the
+/// run, the cell, and the path inside the cell directory, separated by unit
+/// separators because a cell id already contains `:` and task names may too.
+const CANVAS_SCOPE_BENCHMARK_ARTIFACT: &str = "benchmark-artifact:";
+const CANVAS_SCOPE_SEPARATOR: char = '\u{1f}';
+
+/// Decode a tab row's scope: `(run_id, task_run_id, path)`.
+fn scope_ref(url: &str) -> Option<(&str, &str, &str)> {
+    let rest = url.strip_prefix(CANVAS_SCOPE_BENCHMARK_ARTIFACT)?;
+    let mut parts = rest.split(CANVAS_SCOPE_SEPARATOR);
+    let run_id = parts.next()?;
+    let task_run_id = parts.next()?;
+    let path = parts.next()?;
+    (!run_id.is_empty() && !task_run_id.is_empty() && !path.is_empty()).then_some((
+        run_id,
+        task_run_id,
+        path,
+    ))
+}
+
 /// `GET /api/v1/sessions/:id/canvas` — tab snapshot (late join / refresh /
 /// reopen).
 pub(super) async fn get_canvas_tabs(
@@ -115,12 +138,40 @@ pub(super) async fn get_canvas_tabs(
             let tab_count = tabs.len();
             let tabs = tabs
                 .into_iter()
-                .map(|tab| CanvasTabView {
+                .map(|tab| {
                     // Browser tabs have no artifact bytes to load, so they
                     // carry no ticket.
-                    artifact_token: (tab.kind != CANVAS_KIND_BROWSER)
-                        .then(|| state.canvas_tickets.mint(&session_id, &tab.id)),
-                    tab,
+                    let artifact_token = (tab.kind != CANVAS_KIND_BROWSER).then(|| {
+                        // A benchmark page's scope is recorded on its row. The
+                        // ticket is minted per snapshot, so re-deriving the cell
+                        // here is what keeps `./vendor/…` resolving after a
+                        // panel reload instead of degrading to a plain document
+                        // whose imports 404.
+                        match tab.url.as_deref().and_then(scope_ref) {
+                            Some((run_id, task_run_id, page)) => {
+                                state.canvas_tickets.mint_for_cell(
+                                    &session_id,
+                                    &tab.id,
+                                    runtime::benchmarks::artifacts::cell_dir(
+                                        state.benchmark_artifacts_root.as_ref(),
+                                        run_id,
+                                        task_run_id,
+                                    ),
+                                    page.to_string(),
+                                )
+                            }
+                            None => state.canvas_tickets.mint(&session_id, &tab.id),
+                        }
+                    });
+                    CanvasTabView {
+                        artifact_path: tab
+                            .url
+                            .as_deref()
+                            .and_then(scope_ref)
+                            .map(|(_, _, page)| page.to_string()),
+                        tab,
+                        artifact_token,
+                    }
                 })
                 .collect();
             json_response(CanvasSnapshotResponse {
@@ -260,8 +311,23 @@ pub(super) async fn push_canvas_tab(
                 "text/markdown" => ("markdown", "md".to_string(), bytes),
                 _ => ("file", extension, bytes),
             };
+            // The scope travels with the row so every later snapshot can
+            // re-mint a cell-scoped ticket: a page's relative imports resolve
+            // against the cell directory, and a plain ticket has none.
+            let scope = format!(
+                "{CANVAS_SCOPE_BENCHMARK_ARTIFACT}{}{CANVAS_SCOPE_SEPARATOR}{}{CANVAS_SCOPE_SEPARATOR}{}",
+                reference.run_id, reference.task_run_id, reference.path
+            );
             canvas
-                .push_document(&session_id, &workspace, kind, &extension, title, &payload)
+                .push_document(
+                    &session_id,
+                    &workspace,
+                    kind,
+                    &extension,
+                    title,
+                    &payload,
+                    Some(&scope),
+                )
                 .await
         }
         other => {
@@ -284,6 +350,11 @@ pub(super) async fn push_canvas_tab(
             json_response(CanvasTabResponse {
                 session_id,
                 tab: CanvasTabView {
+                    artifact_path: tab
+                        .url
+                        .as_deref()
+                        .and_then(scope_ref)
+                        .map(|(_, _, page)| page.to_string()),
                     tab,
                     artifact_token,
                 },
@@ -385,7 +456,12 @@ pub(super) async fn get_canvas_tab_raw(
 /// loopback page — not an `srcdoc` inheriting the app's CSP — so this header,
 /// not the app's policy, governs it: remote `https:` libraries load (the
 /// reason the document is served rather than inlined) and inline script and
-/// style stay allowed (a generated document is one file). `frame-ancestors`
+/// style stay allowed (a generated document is one file). `'self'` is the
+/// gateway origin the document itself is served from, and it is what makes a
+/// page's own relative files load: a benchmark artifact's `./vendor/three.js`
+/// is a same-origin read through the ticket's scope, so a policy naming only
+/// `https:` refuses the library, the module never evaluates, and the panel
+/// shows an empty page with the page's HTML chrome around it. `frame-ancestors`
 /// pins who may embed the document: the gateway's own pages (`'self'` — the
 /// paired-phone UI frames artifacts same-origin), the desktop shell's webview
 /// (`tauri://localhost` on macOS/Linux, `http://tauri.localhost` on Windows)
@@ -394,12 +470,12 @@ pub(super) async fn get_canvas_tab_raw(
 /// The ticket remains the real gate — it names one tab, expires after its
 /// idle window, and dies with the gateway.
 const CANVAS_ARTIFACT_CSP: &str = "default-src 'none'; \
-     script-src 'unsafe-inline' 'unsafe-eval' https:; \
-     style-src 'unsafe-inline' https:; \
-     img-src data: blob: https:; \
-     media-src data: blob: https:; \
-     font-src data: https:; \
-     connect-src blob: https:; \
+     script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; \
+     style-src 'self' 'unsafe-inline' https:; \
+     img-src 'self' data: blob: https:; \
+     media-src 'self' data: blob: https:; \
+     font-src 'self' data: https:; \
+     connect-src 'self' blob: https:; \
      frame-ancestors 'self' tauri://localhost http://tauri.localhost http://127.0.0.1:5173; \
      base-uri 'none'; form-action 'none'; object-src 'none'";
 
@@ -418,7 +494,7 @@ pub(super) async fn get_canvas_artifact_document(
     State(state): State<TransportState>,
     Path((session_id, tab_id, token)): Path<(String, String, String)>,
 ) -> Response {
-    serve_canvas_artifact(state, session_id, tab_id, token, None).await
+    serve_canvas_artifact(state, session_id, tab_id, token, None, false).await
 }
 
 /// `GET /api/v1/canvas/artifacts/:session_id/:tab_id/:token/*path` — the same
@@ -432,8 +508,12 @@ pub(super) async fn get_canvas_artifact_document(
 pub(super) async fn get_canvas_artifact_document_path(
     State(state): State<TransportState>,
     Path((session_id, tab_id, token, path)): Path<(String, String, String, String)>,
+    headers: HeaderMap,
 ) -> Response {
-    serve_canvas_artifact(state, session_id, tab_id, token, Some(path)).await
+    let opaque_origin = headers
+        .get(header::ORIGIN)
+        .is_some_and(|origin| origin == "null");
+    serve_canvas_artifact(state, session_id, tab_id, token, Some(path), opaque_origin).await
 }
 
 async fn serve_canvas_artifact(
@@ -442,6 +522,7 @@ async fn serve_canvas_artifact(
     tab_id: String,
     token: String,
     path: Option<String>,
+    opaque_origin: bool,
 ) -> Response {
     let resolved = state.canvas_tickets.resolve_scoped(&token);
     let names_this_tab = matches!(
@@ -461,10 +542,32 @@ async fn serve_canvas_artifact(
             .map(str::to_string)
             .unwrap_or(page);
         return match read_cell_artifact_file(&dir, &relative) {
-            Ok(Some((mime, bytes))) => artifact_document_response(mime, bytes),
+            Ok(Some((mime, bytes))) => {
+                if opaque_origin && mime != "text/javascript" {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                let mut response = artifact_document_response(mime, bytes);
+                // Module fetches from the sandboxed frame use Origin: null.
+                // Grant reads only to JavaScript already authorized by this
+                // cell ticket; never grant gateway credentials or HTML reads.
+                if mime == "text/javascript" {
+                    let headers = response.headers_mut();
+                    headers.append(header::VARY, HeaderValue::from_static("Origin"));
+                    if opaque_origin {
+                        headers.insert(
+                            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                            HeaderValue::from_static("null"),
+                        );
+                    }
+                }
+                response
+            }
             Ok(None) => json_not_found("Canvas artifact", &relative),
             Err(message) => json_error(StatusCode::BAD_REQUEST, message),
         };
+    }
+    if opaque_origin {
+        return StatusCode::FORBIDDEN.into_response();
     }
     let workspace = match resolve_workspace(&state, &session_id).await {
         Ok(workspace) => workspace,

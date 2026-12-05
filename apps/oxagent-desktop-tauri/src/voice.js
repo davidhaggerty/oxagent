@@ -138,18 +138,41 @@ export function webDictationAvailable() {
   return Boolean(state.webMode && globalThis.isSecureContext && speechRecognitionConstructor());
 }
 
-/// Whether ⌥V may claim the key: always on desktop (a missing plugin toasts
-/// honestly on click), in the browser build only where the speech API
-/// exists — ⌥V types a character into text fields when unhandled.
-export function voiceShortcutAvailable() {
-  return !state.webMode || webDictationAvailable();
+/// The desktop build's capture path is whisper.cpp behind tauri-plugin-stt,
+/// verified on macOS only. A Windows or Linux desktop build ships no verified
+/// microphone path, so the composer dims the mic and refuses the click instead
+/// of arming a control that fails at capture time. One predicate, so enabling
+/// another platform is a change here once that platform is verified.
+export function desktopDictationAvailable() {
+  return /Macintosh|Mac OS X/i.test(globalThis.navigator?.userAgent ?? "");
 }
+
+/// Whichever engine this build would use — the single answer the composer, the
+/// shortcut, and the click path agree on.
+export function voiceAvailable() {
+  return state.webMode ? webDictationAvailable() : desktopDictationAvailable();
+}
+
+/// Whether ⌥V may claim the key: only where dictation can actually start —
+/// ⌥V/Alt+V types a character into text fields when unhandled.
+export function voiceShortcutAvailable() {
+  return voiceAvailable();
+}
+
+/// Why the composer keeps a dimmed mic on a desktop build without a verified
+/// capture path: the control stays discoverable and its title says what would
+/// enable it, instead of the button vanishing as if the feature never existed.
+const UNAVAILABLE_TITLE =
+  "Voice dictation is available on macOS only for now — this build has no verified microphone path";
 
 /// The composer's mic button — same icon-button pattern as attach. The
 /// template reads the live phase, so any render paints the current state
 /// even if a phase change raced a repaint.
 export function voiceButtonHtml({ inputDisabled = false } = {}) {
   if (state.webMode && !webDictationAvailable()) return "";
+  if (!voiceAvailable()) {
+    return `<button type="button" class="composer-voice icon is-unavailable" disabled aria-disabled="true" aria-pressed="false" aria-label="${UNAVAILABLE_TITLE}" title="${UNAVAILABLE_TITLE}">${icon("mic")}</button>`;
+  }
   const phase = voice.phase;
   const recording = phase === "recording";
   const busy = phase !== "idle";
@@ -231,6 +254,13 @@ export async function toggleDictation() {
     if (voice.phase !== "idle") return;
     voice.error = null;
     startWebDictation();
+    return;
+  }
+  // A desktop build with no verified capture path refuses the click here too:
+  // the button is disabled, but ⌥V and a direct call must not start a flow that
+  // can only fail at the stream.
+  if (!desktopDictationAvailable()) {
+    showToast(`${UNAVAILABLE_TITLE}.`, "error");
     return;
   }
   escapeStuckPhase();

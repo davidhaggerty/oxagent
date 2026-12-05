@@ -538,8 +538,11 @@ fn default_max_tool_output() -> usize {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MultiAgentConfig {
+    /// Version of the SQLite-only provider document contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_version: Option<u32>,
     /// All registered agents
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub agents: HashMap<String, AgentConfig>,
     /// Reusable provider connections keyed by id. A profile references one via
     /// [`AgentConfig::connection`]; the connection supplies the endpoint + key +

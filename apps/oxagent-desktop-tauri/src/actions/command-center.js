@@ -70,8 +70,9 @@ function openThread(sessionId) {
 
 // The same switch, exported for the app's other alert surfaces — the
 // run-ended toast/banner (state/streaming.js) opens the thread it names on
-// click, and this is that click. A dynamic import on the caller's side keeps
-// the state→actions edge lazy; this wrapper is the one stable seam.
+// click, and this is that click. actions.js registers it once through
+// state/streaming.js's setBannerThreadOpener, so the state layer carries no
+// static actions import while the banner never waits on a lazy load.
 export function openSessionThread(sessionId) {
   if (!sessionId) return Promise.resolve();
   return openThread(sessionId);

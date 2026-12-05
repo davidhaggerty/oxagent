@@ -275,7 +275,15 @@ export default defineConfig({
     // put parallel chunks behind the same first paint. The 500 kB default
     // warning is tuned for network delivery; this bundle loads from local
     // disk inside the Tauri webview, so the limit tracks the real bundle.
-    chunkSizeWarningLimit: 1500,
+    //
+    // Measured 2026-12 (vite 6.4.5): index 2866 kB / 502 kB gzip. Probed with
+    // a node_modules manualChunks split, the whole vendor side is 512 kB
+    // (highlight.js 156, marked 42, tauri 22, rest 293) — so vendor shuffling
+    // cannot bring the boot chunk near a network-sized ceiling, and the
+    // remaining weight is the app's own templates. Re-measure with `npm run
+    // web:build` before raising this; a real shrink needs a closed surface
+    // (benchmarks lab, settings) loading behind its own import.
+    chunkSizeWarningLimit: 3000,
   },
   server: {
     // Poll the tree instead of trusting fsevents: this checkout lives on an

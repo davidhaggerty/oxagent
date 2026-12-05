@@ -148,7 +148,7 @@ import { clicks as canvasClicks, submits as canvasSubmits } from "./actions/canv
 import { clicks as linksClicks, installLinkMenu } from "./actions/links.js";
 import { clicks as compareStageClicks } from "./actions/compare.js";
 import { clicks as composerClicks } from "./actions/composer.js";
-import { clicks as commandCenterClicks, submits as commandCenterSubmits } from "./actions/command-center.js";
+import { clicks as commandCenterClicks, submits as commandCenterSubmits, openSessionThread } from "./actions/command-center.js";
 import { clicks as floatWindowsClicks, submits as floatWindowsSubmits, closeFloatWindowSurface } from "./actions/float-windows.js";
 import {
   topmostUnpinnedFloatWindow,
@@ -158,7 +158,7 @@ import {
 import { initFloatGesture } from "./float-gesture.js";
 import { setSwarmApprovalPolicy, isSwarmActive, cancelSwarm } from "./state/swarm.js";
 import { isRouterActive, cancelRouter } from "./state/router.js";
-import { isStreaming, streamFor, streamStop, cancelActiveRun } from "./state/streaming.js";
+import { isStreaming, streamFor, streamStop, cancelActiveRun, setBannerThreadOpener } from "./state/streaming.js";
 import { fitTerminal } from "./terminal.js";
 import { toggleDictation, voiceShortcutAvailable } from "./voice.js";
 import { wirePressHold } from "./lib/press-hold.js";
@@ -167,6 +167,12 @@ export { resetBenchmarkEditorDirty };
 
 const clicks = { ...shellClicks, ...sessionsClicks, ...benchRunsClicks, ...authoringClicks, ...pierTargetClicks, ...providersClicks, ...skillsClicks, ...mcpClicks, ...swarmClicks, ...routerClicks, ...projectClicks, ...commandCenterClicks, ...floatWindowsClicks, ...canvasClicks, ...composerClicks, ...linksClicks, ...compareStageClicks };
 const submits = { ...canvasSubmits, ...shellSubmits, ...sessionsSubmits, ...benchRunsSubmits, ...authoringSubmits, ...pierTargetSubmits, ...providersSubmits, ...skillsSubmits, ...swarmSubmits, ...routerSubmits, ...projectSubmits, ...commandCenterSubmits, ...floatWindowsSubmits };
+
+// The run-ended banner's "Open thread" click-through lands here: state/streaming.js
+// owns when a banner is raised, the action layer owns what switching threads
+// means, and this is the one seam between them (registered at boot, so a banner
+// click never waits on a lazy load).
+setBannerThreadOpener(openSessionThread);
 
 // Debounced re-render of the sidebar on search typing. `state.search` stays
 // live so the next render reads the latest value; only the DOM write is

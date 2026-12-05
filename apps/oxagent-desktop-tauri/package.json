@@ -2,14 +2,18 @@
   "name": "oxagent-desktop-tauri",
   "private": true,
   "license": "SEE LICENSE IN src/license.txt",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=24"
   },
   "type": "module",
+  "//overrides": "Dev-toolchain advisory pin. happy-dom 21.0.4 resolves ws 8.21.3 (GHSA-37g9-w4hg-h9qr, high) and has no newer release, so the patched ws is pinned here. Drop the entry once happy-dom ships ws >= 8.23.0 on its own.",
+  "overrides": {
+    "ws": "^8.23.1"
+  },
   "scripts": {
     "audit:a11y": "node scripts/axe-audit.mjs",
-    "bench": "cross-env NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest bench",
+    "bench": "vitest bench",
     "build": "tauri build",
     "dev": "tauri dev",
     "dev:quick": "OXAGENT_DEV_SKIP_BUILD=1 tauri dev",
@@ -107,8 +111,8 @@
     "drill:product-screenshots": "node scripts/drills/product-screenshots.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "tauri",
-    "test": "cross-env NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run",
-    "test:watch": "cross-env NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "web:build": "vite build",
     "web:dev": "vite --host 127.0.0.1",
     "audit:swarm-banner": "node scripts/drills/axe-swarm-banner.mjs",
@@ -127,9 +131,12 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
     "axe-core": "^4.13.0",
-    "cross-env": "^10.1.0",
     "happy-dom": "^21.0.4",
     "playwright-core": "^1.62.1",
     "vitest": "^5.0.5"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true,
+    "fsevents@2.3.3": true
   }
 }

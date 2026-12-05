@@ -186,11 +186,11 @@ impl Tool for ProviderSetupTool {
              Ollama, llama.cpp, vLLM, or any other OpenAI-compatible endpoint on \
              loopback). Operations: `discover` probes the usual local ports and \
              reports each server's models; `list` shows the registered profiles; \
-             `add` registers a loopback endpoint + model as a provider profile and \
-             makes it live immediately. This tool is the only way an agent may \
-             register a provider: agent file tools are closed against the operator's \
-             config directory, and this path accepts loopback endpoints only, never \
-             an API key. A remote/cloud provider and its key are added by the \
+             `add` verifies the model is listed by the loopback endpoint and \
+             makes its profile live without restarting. Never edit config.toml \
+             or use a shell script to register a provider, even in Full Access. \
+             This path accepts loopback endpoints only, never an API key. If it \
+             fails, report why. Remote/cloud providers and keys are added by the \
              operator in Settings → Providers.",
             serde_json::json!({
                 "type": "object",

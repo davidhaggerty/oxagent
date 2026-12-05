@@ -31,6 +31,31 @@ pub struct Rollup {
 /// Every curated rollup, bounded and read-only.
 pub const ROLLUPS: &[Rollup] = &[
     Rollup {
+        name: "session_overview",
+        summary: "Recently updated visible sessions and their latest run, including status and usage",
+        sql: "WITH recent AS ( \
+                  SELECT id, title, updated_at FROM sessions \
+                  WHERE coalesce(json_extract(metadata_json, '$.\"oxagent.hidden\"'), 0) = 0 \
+                  ORDER BY updated_at DESC, id LIMIT 20 \
+              ) \
+              SELECT s.id AS session_id, s.title, s.updated_at, r.run_id, r.status, r.model, \
+                     r.started_at, r.finished_at, r.total_tool_calls, r.provider_attempts, \
+                     r.prompt_tokens, r.completion_tokens \
+              FROM recent s LEFT JOIN agent_runs r ON r.run_id = ( \
+                  SELECT run_id FROM agent_runs WHERE session_id = s.id \
+                  ORDER BY started_at DESC, run_id DESC LIMIT 1 \
+              ) ORDER BY s.updated_at DESC, s.id LIMIT 20",
+    },
+    Rollup {
+        name: "diagnostics_schema",
+        summary: "Column names and types for session, run, step, event and approval queries (no row data)",
+        sql: "WITH tables(name) AS (VALUES ('sessions'), ('agent_runs'), ('agent_run_steps'), \
+                                         ('agent_run_events'), ('agent_command_approvals')) \
+              SELECT t.name AS table_name, c.name AS column_name, c.type AS column_type \
+              FROM tables t JOIN pragma_table_info(t.name) c \
+              ORDER BY t.name, c.cid LIMIT 200",
+    },
+    Rollup {
         name: "recent_failures",
         summary: "Runs that did not finish clean, newest first, with the error head",
         sql: "SELECT run_id, session_id, model, status, started_at, finished_at, \
@@ -219,6 +244,13 @@ mod tests {
         for rollup in ROLLUPS {
             let rows = run_rollup(&path, rollup.name)
                 .unwrap_or_else(|error| panic!("{} failed to run: {error}", rollup.name));
+            if rollup.name == "diagnostics_schema" {
+                assert!(rows
+                    .iter()
+                    .any(|row| row[0].1 == "agent_run_steps" && row[1].1 == "tool_results_json"));
+                assert!(rows.iter().all(|row| row[0].1 != "provider_profiles"));
+                continue;
+            }
             assert!(
                 rows.is_empty(),
                 "{} returned rows from an empty store",
@@ -263,6 +295,11 @@ mod tests {
                     .unwrap();
             }
         }
+
+        let overview = run_rollup(&path, "session_overview").unwrap();
+        assert_eq!(overview.len(), 1);
+        assert_eq!(overview[0][0].1, "s1");
+        assert_eq!(overview[0][3].1, "r2");
 
         let failures = run_rollup(&path, "recent_failures").unwrap();
         assert_eq!(failures.len(), 1, "only the failing run belongs here");

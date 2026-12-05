@@ -3943,6 +3943,7 @@ fn provider_connection_and_profile_round_trip() {
     // base_url empty, model set).
     store
         .upsert_provider_profile(
+            false,
             "deepseek_pro",
             "DeepSeek Pro",
             true,
@@ -4065,6 +4066,7 @@ fn archiving_a_profile_is_a_narrow_latch_a_resave_cannot_clear() {
     let save = |model: &str, role: &str, name: &str| {
         store
             .upsert_provider_profile(
+                false,
                 "retired",
                 name,
                 true,
@@ -4158,6 +4160,7 @@ fn provider_profile_ordinal_returns_existing_or_one_past_max() {
     for (id, ordinal) in [("alpha", 0i64), ("beta", 5i64)] {
         store
             .upsert_provider_profile(
+                false,
                 id,
                 id,
                 true,

@@ -73,7 +73,10 @@ oxagent flight-recorder list --status failed
 
 The desktop **Analytics** view also lets you explore results by model, suite,
 or task. `db rollup` lists the built-in summaries; `db query` accepts a single
-read-only query against local history.
+read-only query against local history. Use `oxagent db rollup session_overview`
+for recent visible sessions and their latest runs, or
+`oxagent db rollup diagnostics_schema` to check telemetry column names before
+writing SQL. The same rollups are available to agents through `memory_query`.
 
 ## Gateway and automation
 
@@ -101,3 +104,22 @@ oxagent benchmark run deep-swe --agent pier:oxagent
 
 The same suites can be launched from the desktop run wizard. Use
 `oxagent --help` and each subcommand's `--help` for the full options.
+
+
+### Move an existing provider catalog to SQLite-only settings
+
+Existing profiles do not have to migrate to open the app. First open the profile
+normally so the gateway can populate SQLite if needed. To remove the redundant
+provider blocks, preview with `oxagent config migrate-providers --dry-run` (use
+`-c` for a non-default profile). The preview does not change the config or
+catalog. Stop the gateway and close other config writers before running
+`oxagent config migrate-providers`. If the preview lists conflicts, the apply
+refuses unless you explicitly pass `--keep-sqlite`. This preserves the currently
+stored SQLite rows; it never silently re-imports or replaces them.
+
+The command leaves boot settings in place and prints the path of a private
+rollback copy. Keep the SQLite database and the rollback copy; do not delete
+`config.toml`. A release predating this command cannot read the new marker, so
+restoring the original config with all writers stopped is required to roll back
+to an older binary. Run `oxagent config check` before starting the new binary;
+it validates both the boot document and the SQLite catalog for migrated profiles.

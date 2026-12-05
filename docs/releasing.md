@@ -117,8 +117,12 @@ set to the matching `v<version>` tag.
 A publish is one `publish-public` digest push to the mirror's `main`, and the
 **Release** workflow turns that push into the release: it reads the version
 from `apps/oxagent-desktop-tauri/package.json`, creates the `v<version>` tag on
-the published commit when the tag is absent, and builds the source archive, the
-desktop bundles, and the standalone CLI archives into one **draft** release.
+the published commit when the tag is absent, and builds the source archive
+and the desktop installers into one **draft** release: Apple Silicon `.dmg`,
+Windows x86_64 NSIS `.exe`, and Debian/Ubuntu amd64 `.deb`. Signature files,
+`latest.json`, and the signed macOS app archive support in-app updates; they
+are not separate installers. The release does not build standalone CLI
+archives; the CLI is still available [from source](cli.md).
 `scripts/plan-release.mjs` makes that decision and is unit-tested; the workflow
 only creates drafts, so publishing one stays an operator act. The release body
 states the platform posture, because the installers and the caveat have to ship
@@ -130,11 +134,9 @@ The workflow runs automatically on the public mirror only — a branch or tag
 push in the private archive is development and builds nothing. A manual
 `workflow_dispatch` with a tag rebuilds anywhere; its `force` input rebuilds a
 tag whose release is already published, `skip_macos` releases without the macOS
-desktop bundle, `only_macos` builds that bundle alone, `desktop_only` builds the
-desktop bundles without the four CLI archives, and `plan_only` creates the tag
-and stops before any build. The two rehearsal inputs exist because the mirror
-builds every platform for free: a private run buys only the gate it exercises,
-which for `only_macos` is signing and notarization. The plan job reads
+desktop bundle, `only_macos` rehearses macOS signing and notarization without
+building the other installers, and `plan_only` creates the tag and stops
+before any build. The plan job reads
 `scripts/plan-release.mjs` from the ref the run was dispatched on, not from the
 tag, so a rehearsal input can be used against a tag cut before that input
 existed; every build job still checks out the tag.
@@ -150,7 +152,7 @@ What follows from the version line:
   own repository secrets.
 - The macOS bundle follows that credential set: a publish with no Apple
   credentials (or a half-configured set) releases the source archive, the Linux
-  and Windows desktop shells, and every CLI archive instead of failing. An
+  and Windows desktop installers instead of failing. An
   unsigned bundle Gatekeeper refuses is worse than no bundle. `skip_macos` does
   the same deliberately, and installing the credentials needs no workflow edit —
   the next publish carries the bundle.
@@ -162,9 +164,7 @@ clean-machine install, updater check, and the source archive downloadable
 beside the binaries, all verified on the draft before it is published.
 The source archive must remain downloadable beside the matching binaries.
 See [SOURCE.md](../SOURCE.md) for rebuilding and network-service obligations.
-The desktop and CLI archives contain `LICENSE`, `SOURCE.txt`, and dependency
-notices. The shell installer retains them under `oxagent-licenses` next to
-the installed CLI; the Windows installer extracts them into its install folder.
+The desktop bundles contain `LICENSE`, `SOURCE.txt`, and dependency notices.
 
 ## macOS signing
 
@@ -183,14 +183,12 @@ Use GitHub's secret interface; never commit or paste these values into docs.
 Apple Development and ad-hoc signing do not satisfy this distribution gate.
 The release job imports the certificate into a temporary keychain, signs the
 bundled gateway before the app, and deletes the keychain at job completion.
-Standalone macOS CLI binaries are signed and submitted to notarization too.
 
 Run `scripts/verify-macos-release.sh /path/to/OxAgent.app` after building. It
 checks Developer ID signatures on the app and gateway, stapling, Gatekeeper,
 and bundled license/source notices. Test installation and launch from the
 downloaded archive on a separate profile before publishing the draft.
-Supported build runners are `macos-15` for Apple Silicon and
-`macos-15-intel` for the Intel CLI; no retired `macos-13` runner is used.
+The macOS release uses `macos-15` for Apple Silicon.
 
 ## Isolated updater verification
 

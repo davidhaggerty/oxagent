@@ -43,10 +43,10 @@ echo "==> Latest version: $VERSION"
 # Find matching asset
 case "$PLATFORM" in
   macos)
-    PATTERN="\.dmg"
+    PATTERN="_aarch64\.dmg$"
     ;;
   linux)
-    PATTERN="\.AppImage"
+    PATTERN="_amd64\.deb$"
     ;;
 esac
 
@@ -60,8 +60,9 @@ if [ -z "$ASSET_URL" ]; then
 fi
 
 ASSET_NAME=$(basename "$ASSET_URL")
-TMPDIR=$(mktemp -d)
-TMPFILE="$TMPDIR/$ASSET_NAME"
+DOWNLOAD_DIR=$(mktemp -d)
+trap 'rm -rf "$DOWNLOAD_DIR"' EXIT
+TMPFILE="$DOWNLOAD_DIR/$ASSET_NAME"
 
 echo "==> Downloading $ASSET_NAME..."
 curl -fSL --progress-bar "$ASSET_URL" -o "$TMPFILE"
@@ -81,21 +82,16 @@ case "$PLATFORM" in
     echo "==> Launch: open /Applications/$APP_NAME"
     ;;
   linux)
-    INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
-    mkdir -p "$INSTALL_DIR"
-    INSTALL_PATH="$INSTALL_DIR/oxagent"
-    echo "==> Installing to $INSTALL_PATH..."
-    chmod +x "$TMPFILE"
-    mv "$TMPFILE" "$INSTALL_PATH"
-    echo "==> Installed $INSTALL_PATH"
-    if ! echo "$PATH" | grep -q "$INSTALL_DIR"; then
-      echo "==> Warning: $INSTALL_DIR is not in your PATH"
-      echo "    Add this to your shell profile:"
-      echo "    export PATH=\"$INSTALL_DIR:\$PATH\""
+    if ! command -v apt-get >/dev/null 2>&1; then
+      echo "ERROR: The Linux installer requires a Debian-based system with apt-get." >&2
+      exit 1
     fi
-    echo "==> Launch: oxagent"
+    if [ "$(id -u)" -eq 0 ]; then
+      apt-get install "$TMPFILE"
+    else
+      sudo apt-get install "$TMPFILE"
+    fi
     ;;
 esac
 
-rm -rf "$TMPDIR"
 echo "==> Done!"

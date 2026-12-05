@@ -103,8 +103,8 @@ desktop session.
 |---|---|
 | macOS (Apple Silicon) | Local DMG build and packaged startup tested. Signed and notarized downloads are unverified. |
 | macOS (Intel) | Desktop build, installation, and launch are unverified. |
-| Linux | **Experimental.** CI builds, bundles (`.deb`, `.rpm`, AppImage) and publishes them; on Ubuntu 24.04 ARM64 the shell also started with a gateway under a headless X server. Installation and launch on real hardware are unverified. |
-| Windows | **Experimental.** CI builds, bundles (`.msi`, NSIS `.exe`) and publishes them; installation and WebView2 launch on real hardware are unverified. |
+| Linux | **Experimental.** CI builds, publishes a `.deb` installer; on Ubuntu 24.04 ARM64 the shell also started with a gateway under a headless X server. Installation and launch on real hardware are unverified. |
+| Windows | **Experimental.** CI builds, publishes an NSIS `.exe` installer; installation and WebView2 launch on real hardware are unverified. |
 
 Desktop support is separate from [CLI source builds](docs/cli.md#install-and-configure)
 and the [paired browser interface](#browser-access-and-device-pairing).

@@ -42,19 +42,19 @@ export function resolveRelease({ version, requestedTag = "", release = "none", f
 
 /// The desktop matrix. macOS carries the signing and notarization gate, so it
 /// is the one entry a credentials-free release drops: a bundle Gatekeeper
-/// refuses is worse than no bundle, and the Linux and Windows shells plus the
-/// CLI archives still ship. `onlyMacos` is the rehearsal switch: the signing
+/// refuses is worse than no bundle, and the Linux and Windows installers
+/// still ship. `onlyMacos` is the rehearsal switch: the signing
 /// gate is the part a private run is worth spending metered minutes on, and the
 /// mirror builds every platform for free on the same tag.
 export function desktopTargets({ macos = true, onlyMacos = false } = {}) {
-  if (onlyMacos) {
-    return macos ? [{ platform: "macos-15", target: "aarch64-apple-darwin" }] : [];
-  }
+  // The app bundle supplies the signed macOS updater archive; the DMG is for manual installs.
+  const mac = { platform: "macos-15", target: "aarch64-apple-darwin", bundle: "dmg,app" };
+  if (onlyMacos) return macos ? [mac] : [];
   const targets = [
-    { platform: "ubuntu-latest", target: "x86_64-unknown-linux-gnu" },
-    { platform: "windows-latest", target: "x86_64-pc-windows-msvc" },
+    { platform: "ubuntu-latest", target: "x86_64-unknown-linux-gnu", bundle: "deb" },
+    { platform: "windows-latest", target: "x86_64-pc-windows-msvc", bundle: "nsis" },
   ];
-  if (macos) targets.unshift({ platform: "macos-15", target: "aarch64-apple-darwin" });
+  if (macos) targets.unshift(mac);
   return targets;
 }
 
@@ -64,13 +64,6 @@ export function desktopTargets({ macos = true, onlyMacos = false } = {}) {
 /// An operator can also drop the bundle deliberately.
 export function macosBundle({ skipMacos = false, appleCredentials = false } = {}) {
   return appleCredentials && !skipMacos;
-}
-
-/// Whether this run publishes the standalone CLI archives. A private rehearsal
-/// that is only after the desktop bundles skips them: the four CLI jobs — two of
-/// them on macOS at the 10x runner rate — carry no bundle gate to rehearse.
-export function shipsCli({ onlyMacos = false, desktopOnly = false } = {}) {
-  return !onlyMacos && !desktopOnly;
 }
 
 /// The release state for a tag. A 404 is "no release object yet", which is the
@@ -103,9 +96,7 @@ async function main() {
     appleCredentials: (process.env.APPLE_CREDENTIALS ?? "").toLowerCase() === "true",
   });
   const onlyMacos = (process.env.ONLY_MACOS ?? "").toLowerCase() === "true";
-  const desktopOnly = (process.env.DESKTOP_ONLY ?? "").toLowerCase() === "true";
   const desktopMatrix = desktopTargets({ macos, onlyMacos });
-  const cli = shipsCli({ onlyMacos, desktopOnly });
   const repository = process.env.GITHUB_REPOSITORY;
   const token = process.env.GITHUB_TOKEN;
   if (!repository || !token) throw new Error("GITHUB_REPOSITORY and GITHUB_TOKEN are required.");
@@ -128,14 +119,14 @@ async function main() {
     console.log("macOS desktop bundle skipped: this release has no Apple signing credentials.");
   }
   if (onlyMacos) {
-    console.log(`macOS-only run: ${desktopMatrix.length} desktop target(s), CLI archives skipped.`);
+    console.log(`macOS-only run: ${desktopMatrix.length} desktop target(s).`);
   }
   const output = process.env.GITHUB_OUTPUT;
   if (output) {
     appendFileSync(
       output,
       `tag=${decision.tag}\nshould_build=${decision.shouldBuild}\nreason=${decision.reason}\n` +
-        `macos=${macos}\ncli=${cli}\n` +
+        `macos=${macos}\n` +
         `desktop_matrix=${JSON.stringify(desktopMatrix)}\n`,
     );
   }

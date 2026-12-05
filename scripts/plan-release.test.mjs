@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { desktopTargets, macosBundle, releaseState, resolveRelease, shipsCli, tagForVersion } from "./plan-release.mjs";
+import { desktopTargets, macosBundle, releaseState, resolveRelease, tagForVersion } from "./plan-release.mjs";
 
 const stub = (status, body) => async () => ({
   status,
@@ -86,13 +86,6 @@ test("a macOS-only rehearsal builds the one target that carries the signing gate
 
 test("a macOS-only rehearsal with no Apple credentials builds nothing, rather than the other shells", () => {
   assert.deepEqual(desktopTargets({ macos: false, onlyMacos: true }), []);
-});
-
-test("the CLI archives ship unless the run is a rehearsal", () => {
-  assert.equal(shipsCli({}), true);
-  assert.equal(shipsCli({ onlyMacos: true }), false);
-  assert.equal(shipsCli({ desktopOnly: true }), false);
-  assert.equal(shipsCli({ onlyMacos: true, desktopOnly: true }), false);
 });
 
 test("the bundle follows the credential set, because a publish passes no inputs", () => {

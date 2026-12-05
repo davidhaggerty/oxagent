@@ -2,7 +2,7 @@ name: Release
 
 # One publish, one release. The mirror is published by a digest push to `main`
 # (publish-public); this workflow turns that push into the matching tag, the
-# source archive, and the desktop and CLI binaries. A tag push is the deliberate
+# source archive and the desktop installers. A tag push is the deliberate
 # re-cut, and a manual dispatch rebuilds a tag that exists.
 #
 # Auto-runs are limited to the public mirror: a branch or tag push in the private
@@ -34,12 +34,7 @@ on:
         default: false
         type: boolean
       only_macos:
-        description: 'Rehearsal: build only the macOS desktop bundle, no CLI archives.'
-        required: false
-        default: false
-        type: boolean
-      desktop_only:
-        description: 'Rehearsal: build the desktop bundles, skip the four CLI archives.'
+        description: 'Rehearsal: build only the macOS desktop bundle.'
         required: false
         default: false
         type: boolean
@@ -61,7 +56,6 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       should_build: ${{ steps.plan.outputs.should_build }}
       macos: ${{ steps.plan.outputs.macos }}
-      cli: ${{ steps.plan.outputs.cli }}
       desktop_matrix: ${{ steps.plan.outputs.desktop_matrix }}
     env:
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -92,7 +86,6 @@ jobs:
           FORCE_REBUILD: ${{ inputs.force }}
           SKIP_MACOS: ${{ inputs.skip_macos }}
           ONLY_MACOS: ${{ inputs.only_macos }}
-          DESKTOP_ONLY: ${{ inputs.desktop_only }}
           # The publish path passes no inputs, so the presence of the Apple
           # credential set is what decides whether the bundle is buildable at
           # all; a half-configured set counts as absent.
@@ -308,7 +301,7 @@ jobs:
             APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           with:
             projectPath: apps/oxagent-desktop-tauri
-            args: --target ${{ matrix.target }} --config '{"build":{"beforeBuildCommand":"npm run prepare:gateway"}}'
+            args: --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} --config '{"build":{"beforeBuildCommand":"npm run prepare:gateway"}}'
             tagName: ${{ needs.plan.outputs.tag }}
             releaseName: 'OxAgent ${{ needs.plan.outputs.tag }}'
             # The platform posture ships with every release: CI builds and
@@ -327,112 +320,3 @@ jobs:
         - name: Remove macOS release keychain
           if: always() && runner.os == 'macOS'
           run: node scripts/cleanup-macos-signing.mjs
-
-  # Standalone CLI binaries for users without source access. Published as
-  # release assets so the installers (scripts/install-cli.{sh,ps1}) can fetch
-  # them. Runs on the same tag as the desktop release.
-  cli:
-      needs: [plan, source]
-      # A desktop-only rehearsal skips the four CLI jobs: they carry no bundle
-      # gate to rehearse and are the expensive half of a private run.
-      if: needs.plan.outputs.should_build == 'true' && needs.plan.outputs.cli == 'true'
-      permissions:
-        contents: write
-      strategy:
-        fail-fast: false
-        matrix:
-          include:
-            - platform: 'macos-15'
-              target: 'aarch64-apple-darwin'
-              artifact: 'oxagent-aarch64-apple-darwin.tar.gz'
-            - platform: 'macos-15-intel'
-              target: 'x86_64-apple-darwin'
-              artifact: 'oxagent-x86_64-apple-darwin.tar.gz'
-            - platform: 'ubuntu-latest'
-              target: 'x86_64-unknown-linux-gnu'
-              artifact: 'oxagent-x86_64-unknown-linux-gnu.tar.gz'
-            - platform: 'windows-latest'
-              target: 'x86_64-pc-windows-msvc'
-              artifact: 'oxagent-x86_64-pc-windows-msvc.zip'
-
-      runs-on: ${{ matrix.platform }}
-      env:
-        RELEASE_TAG: ${{ needs.plan.outputs.tag }}
-      steps:
-        - uses: actions/checkout@v4
-          with:
-            ref: ${{ needs.plan.outputs.tag }}
-
-        - name: Install Rust
-          uses: dtolnay/rust-toolchain@stable
-          with:
-            toolchain: 1.96.0
-            targets: ${{ matrix.target }}
-
-        - name: Cache Cargo
-          uses: Swatinem/rust-cache@v2
-          with:
-            key: cli-${{ matrix.target }}
-
-        - name: Install Linux dependencies
-          if: matrix.platform == 'ubuntu-latest'
-          run: |
-            sudo apt-get update
-            sudo apt-get install -y libdbus-1-dev pkg-config
-
-        - name: Install Node.js
-          uses: actions/setup-node@v4
-          with:
-            node-version: 24
-            cache: npm
-            cache-dependency-path: apps/oxagent-desktop-tauri/package-lock.json
-
-        - name: Build web UI
-          working-directory: apps/oxagent-desktop-tauri
-          run: |
-            npm ci
-            npm run web:build
-
-        - name: Build CLI (release)
-          run: cargo build --locked --release -p oxagent --target ${{ matrix.target }}
-
-        - name: Sign and notarize macOS CLI
-          if: runner.os == 'macOS' && needs.plan.outputs.macos == 'true'
-          env:
-            APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-            APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-            APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-            APPLE_ID: ${{ secrets.APPLE_ID }}
-            APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-            APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          run: |
-            node scripts/check-release.mjs "${{ needs.plan.outputs.tag }}" --tag-only
-            node scripts/import-macos-signing.mjs
-            bash scripts/sign-macos-cli.sh "target/${{ matrix.target }}/release/oxagent"
-
-        - name: Remove macOS CLI keychain
-          if: always() && runner.os == 'macOS'
-          run: node scripts/cleanup-macos-signing.mjs
-
-        - name: Package CLI
-          shell: bash
-          run: |
-            STAGE="$(mktemp -d)"
-            node scripts/prepare-release-resources.mjs
-            cp LICENSE "$STAGE/LICENSE"
-            cp apps/oxagent-desktop-tauri/src-tauri/resources/SOURCE.txt "$STAGE/SOURCE.txt"
-            cp apps/oxagent-desktop-tauri/src/third-party-notices.txt "$STAGE/third-party-notices.txt"
-            if [ "${{ matrix.platform }}" = "windows-latest" ]; then
-              cp "target/${{ matrix.target }}/release/oxagent.exe" "$STAGE/oxagent.exe"
-              (cd "$STAGE" && 7z a "$RUNNER_TEMP/${{ matrix.artifact }}" oxagent.exe LICENSE SOURCE.txt third-party-notices.txt)
-            else
-              cp "target/${{ matrix.target }}/release/oxagent" "$STAGE/oxagent"
-              tar -C "$STAGE" -czf "$RUNNER_TEMP/${{ matrix.artifact }}" oxagent LICENSE SOURCE.txt third-party-notices.txt
-            fi
-
-        - name: Upload CLI asset
-          uses: softprops/action-gh-release@v2
-          with:
-            tag_name: ${{ needs.plan.outputs.tag }}
-            files: ${{ runner.temp }}/${{ matrix.artifact }}
-            draft: true

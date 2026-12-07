@@ -2823,6 +2823,11 @@ fn forward_migration_advances_below_current_database() {
     // v101 → v102: the swarm run's launch/delegated ownership marker.
     conn.execute_batch("ALTER TABLE swarm_runs DROP COLUMN origin")
         .unwrap();
+    conn.execute_batch(
+        "ALTER TABLE provider_profiles DROP COLUMN turn_text_char_cap;
+         ALTER TABLE benchmark_tasks DROP COLUMN turn_text_char_cap;",
+    )
+    .unwrap();
     // v24 removes prompt_lessons_json; a real pre-v24 database had it, so
     // reconstruct it here so the v24 DROP COLUMN has something to drop.
     conn.execute_batch(
@@ -3978,6 +3983,7 @@ fn provider_connection_and_profile_round_trip() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -4101,6 +4107,7 @@ fn archiving_a_profile_is_a_narrow_latch_a_resave_cannot_clear() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
     };
@@ -4192,6 +4199,7 @@ fn provider_profile_ordinal_returns_existing_or_one_past_max() {
                 "[]",
                 "big",
                 ordinal,
+                None,
                 None,
                 None,
                 None,
@@ -5998,6 +6006,7 @@ fn benchmark_definitions_runs_and_scorecards_roundtrip() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "oxmark-14:exact_response".to_string(),
             benchmark_id: "oxmark-14".to_string(),
@@ -6258,6 +6267,7 @@ fn harness_features_roundtrip_through_the_store() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "harness-bench:swarm".to_string(),
             benchmark_id: "harness-bench".to_string(),
@@ -6415,6 +6425,7 @@ fn usage_benchmark_recent_runs_names_each_run_and_sums_its_cells() {
             tasks: vec![
                 BenchmarkTask {
                     additional_write_roots: Vec::new(),
+                    turn_text_char_cap: None,
                     render_check: None,
                     task_id: "spend-b:task-0".to_string(),
                     benchmark_id: "spend-b".to_string(),
@@ -6441,6 +6452,7 @@ fn usage_benchmark_recent_runs_names_each_run_and_sums_its_cells() {
                 },
                 BenchmarkTask {
                     additional_write_roots: Vec::new(),
+                    turn_text_char_cap: None,
                     render_check: None,
                     task_id: "spend-b:task-1".to_string(),
                     benchmark_id: "spend-b".to_string(),
@@ -6669,6 +6681,7 @@ fn delete_benchmark_run_cascades_to_task_runs_and_scorecard() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "oxmark-14:exact_response".to_string(),
             benchmark_id: "oxmark-14".to_string(),
@@ -7235,6 +7248,7 @@ fn test_benchmark_definition(id: &str, now: chrono::DateTime<chrono::Utc>) -> Be
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: format!("{id}:t1"),
             benchmark_id: id.to_string(),
@@ -7332,6 +7346,7 @@ fn delete_benchmark_cascades_to_runs_tasks_and_scorecards() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "schema-refactor-5:rename".to_string(),
             benchmark_id: "schema-refactor-5".to_string(),
@@ -7432,6 +7447,7 @@ fn delete_benchmark_runs_unlocks_definition_edit() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "edit-unlock-bench:pagoda".to_string(),
             benchmark_id: "edit-unlock-bench".to_string(),
@@ -7586,6 +7602,7 @@ fn benchmark_definition_round_trips_its_cell_fan_out() {
 
     let mut benchmark = test_benchmark_definition("cc-round-trip", now);
     benchmark.cell_concurrency = Some(3);
+    benchmark.tasks[0].turn_text_char_cap = Some(0);
     let stored = store.upsert_benchmark(&benchmark).unwrap();
     assert_eq!(stored.cell_concurrency, Some(3));
     let read = store
@@ -7593,6 +7610,7 @@ fn benchmark_definition_round_trips_its_cell_fan_out() {
         .unwrap()
         .expect("stored");
     assert_eq!(read.cell_concurrency, Some(3));
+    assert_eq!(read.tasks[0].turn_text_char_cap, Some(0));
 
     // NULL is "the definition holds no opinion", not "one cell at a time" —
     // the run inherits the gateway setting only when the column is unset.
@@ -7621,6 +7639,7 @@ fn upsert_benchmark_rejected_when_runs_exist() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "history-test:task1".to_string(),
             benchmark_id: "history-test".to_string(),
@@ -7715,6 +7734,7 @@ fn upsert_benchmark_rejected_when_runs_exist() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "history-test:task1-v2".to_string(),
             benchmark_id: "history-test".to_string(),
@@ -7780,6 +7800,7 @@ fn upsert_benchmark_bumps_version_on_update_and_returns_stored_definition() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "ver-test:task1".to_string(),
             benchmark_id: "ver-test".to_string(),
@@ -7848,6 +7869,7 @@ fn benchmark_ids_with_runs_is_exact_and_window_independent() {
             updated_at: now,
             tasks: vec![BenchmarkTask {
                 additional_write_roots: Vec::new(),
+                turn_text_char_cap: None,
                 render_check: None,
                 task_id: format!("{id}:t1"),
                 benchmark_id: id.to_string(),
@@ -11359,6 +11381,7 @@ fn seed_catalog_benchmark(
     for t in 0..task_count {
         tasks.push(crate::BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: format!("{id}:task-{t}"),
             benchmark_id: id.to_string(),

@@ -226,6 +226,18 @@ pub enum AgentActivity {
         /// stream) still parses per frame.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         delta_only: bool,
+        /// Milliseconds from this reasoning phase's first chunk to this frame,
+        /// stamped by the emitter. A live row's "thinking… · Ns" clock and its
+        /// settled "thought for Ns" span are phase-scoped, and the phase's
+        /// start is only knowable server-side: a client that joins mid-phase (a
+        /// reopened transcript pane, a reloaded window attaching to a live run)
+        /// sees its first delta long after the model started thinking. Seeding
+        /// the local clock from this age makes the label read the phase's real
+        /// span instead of restarting at zero on every attach. Absent from
+        /// producers that don't stamp it; such a frame keeps the historical
+        /// shape.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<u64>,
     },
     /// Incremental answer content. Same delta+accumulated shape.
     ContentDelta {
@@ -554,16 +566,36 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_delta_serializes_with_accumulated() {
+    fn reasoning_delta_serializes_with_accumulated_and_phase_age() {
         let e = event(AgentActivity::ReasoningDelta {
             delta: "thinking".into(),
             accumulated: "thinking".into(),
             accumulated_truncated: false,
             delta_only: false,
+            elapsed_ms: Some(2_500),
         });
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["activity"]["type"], "reasoning_delta");
         assert_eq!(v["activity"]["accumulated"], "thinking");
+        // A client that joins mid-phase dates the live row's clock from this
+        // age, so it has to ride the frame.
+        assert_eq!(v["activity"]["elapsed_ms"], 2_500);
+    }
+
+    #[test]
+    fn reasoning_delta_omits_phase_age_when_unstamped() {
+        // A producer that doesn't stamp the age keeps the historical wire
+        // shape: absent field, not a null or a zero the client would read as
+        // "this phase just started".
+        let e = event(AgentActivity::ReasoningDelta {
+            delta: "x".into(),
+            accumulated: "x".into(),
+            accumulated_truncated: false,
+            delta_only: false,
+            elapsed_ms: None,
+        });
+        let v = serde_json::to_value(&e).unwrap();
+        assert!(v["activity"].get("elapsed_ms").is_none(), "{v}");
     }
 
     #[test]
@@ -839,7 +871,8 @@ mod tests {
             delta: "".into(),
             accumulated: "".into(),
             accumulated_truncated: false,
-            delta_only: false
+            delta_only: false,
+            elapsed_ms: None
         }
         .durable());
         assert!(!AgentActivity::ContentDelta {
@@ -933,6 +966,7 @@ mod tests {
                     accumulated: "".into(),
                     accumulated_truncated: false,
                     delta_only: false,
+                    elapsed_ms: None,
                 },
             ),
             (

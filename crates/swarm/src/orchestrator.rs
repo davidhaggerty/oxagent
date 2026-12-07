@@ -1175,7 +1175,7 @@ async fn run_with_child_deadline<T>(
 /// work did. `swarm_status` is the planner's cheap mid-wave read, so a harness
 /// kill must not render as an ordinary failure that invites a re-task.
 fn deadline_roster_status(error: &Error) -> Option<&'static str> {
-    let deadline = error.is_timeout() || error.to_string().contains("Turn watchdog fired");
+    let deadline = error.is_timeout() || error.is_turn_watchdog();
     deadline.then_some("failed (deadline)")
 }
 

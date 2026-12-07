@@ -3614,6 +3614,15 @@ textarea { resize: vertical; }
 .run-banner__dismiss:hover { color: var(--text); border-color: var(--border); }
 
 .provider-strip { display: grid; gap: 10px; }
+/* A benchmark subpage renders header → strip → scrollable body and has no
+   composer, so the workspace's four-row template put the strip in the flexible
+   row and the body in an auto row: the strip stretched (a 270px empty band
+   under a two-line subtitle on a short suite) or collapsed to zero while the
+   body's auto row grew past the pane and clipped the cards under the footer.
+   Give the subpage its own template and let the body own the flexible row. */
+.chat-workspace:has(> .provider-strip) { grid-template-rows: auto auto auto minmax(0, 1fr); }
+.chat-workspace:has(> .provider-strip) > .provider-strip { grid-row: 3; align-content: start; }
+.chat-workspace:has(> .provider-strip) > #transcript { grid-row: 4 / -1; }
 .provider-strip-label h3 { font-size: 12px; }
 .provider-strip-label p { color: var(--muted); font-size: 11px; }
 
@@ -5084,15 +5093,26 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   white-space: nowrap;
 }
 .benchmark-definition .lock-badge { flex: none; }
+/* The lock note is orientation, not a banner: one sentence beside its icon, on
+   the callout step, so it cannot out-shout the suite it explains. */
 .benchmark-definition-detail .lock-note {
-  margin: 0 0 var(--space-6);
-  padding: var(--space-5) var(--space-6);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
   background: var(--overlay-soft);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-callout);
+  line-height: 1.5;
 }
+.benchmark-definition-detail .lock-note svg { flex: none; margin-top: 2px; color: var(--faint); }
+/* A definition row is a document, not a result: more air than a scorecard row
+   (whose density is the point), and a wider gutter between the ordinal rail
+   and the copy. */
+.task-definition-row { padding: var(--space-5); gap: var(--space-4); }
 .skill-grid { display: grid; gap: 8px; }
 /* The skill VIEW body renders rendered markdown, so it must not inherit the raw
    <pre>-oriented pre-wrap whitespace (which would inject the HTML source's
@@ -5227,16 +5247,40 @@ details.arg-dump .code-block { margin: 6px 0 0; }
 .task-verify > summary { cursor: pointer; color: var(--muted); font-size: 11px; }
 .task-verify > .skill-body { margin-top: 6px; }
 /* A collapsed reference block — the task prompt. Same summary geometry as
-   .task-verify so every disclosure in a task row reads as one family; the body
-   WRAPS (a brief is prose, not code the operator scrolls sideways) under a
-   shorter viewport cap, so opening it cannot bury the row's verdict. */
-.task-prompt > summary { display: flex; align-items: baseline; gap: 8px; min-width: 0; cursor: pointer; color: var(--muted); font-size: 11px; }
-.task-prompt-label { flex: none; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+   .task-verify so every disclosure in a task row reads as one family. The
+   caret is explicit: a `summary` laid out as a flex row loses the engine's own
+   marker, which left the line looking like static prose. */
+.task-prompt > summary { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; padding: var(--space-2) 0; cursor: pointer; color: var(--muted); font-size: var(--fs-subhead); }
+.task-prompt > summary:hover { color: var(--text); }
+.task-prompt > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.task-prompt-caret { flex: none; display: inline-flex; align-items: center; color: var(--faint); font-size: var(--fs-subhead); line-height: 1; transition: transform var(--dur-fast) var(--ease-std); }
+.task-prompt[open] .task-prompt-caret { transform: rotate(90deg); color: var(--accent-bright); }
+.task-prompt-label { flex: none; color: var(--muted); font-size: var(--fs-subhead); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 /* The preview is the head of the brief, so it ellipsizes at the tail: the
    thinking row's two-edge fade would cut the first word instead. */
 .task-prompt-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-style: italic; }
 .task-prompt-size { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
-.task-prompt > .skill-body { margin-top: 6px; max-height: 45vh; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The brief itself: rendered MARKDOWN in a scrollable panel, on the
+   transcript's own prose typography instead of a monospace wall of `**` and
+   `##`. The cap is shorter than a skill body's — opening a brief must not bury
+   the row's facts — and the panel never widens the card. */
+.task-prompt-body {
+  margin-top: var(--space-2);
+  max-height: 45vh;
+  overflow: auto;
+  padding: var(--space-5) var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--overlay-soft);
+  font-size: var(--fs-body);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+/* The subpage body column sits INSIDE #transcript, whose own gutter already
+   holds it off the pane's edges; subtracting .centered's `100% - 48px` a second
+   time indented every card 24px left of the header and strip above it. Scoped
+   to the subpage chrome, so the Lab and Analytics panels keep their inset. */
+.chat-workspace:has(> .provider-strip) > #transcript > .centered { width: min(var(--region-measure-max), 100%); }
 /* bench-ui the run card is compact — the same padding/gap
    discipline as the definition card, and the failure story clamps
    to ONE line with the full causes on hover: the scorecard opens with the
@@ -5994,7 +6038,22 @@ details.arg-dump .code-block { margin: 6px 0 0; }
    grid records). The track is the pane; the rows clip themselves. */
 .task-result-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 .task-result { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
-.task-result > span { font-size: 10px; font-weight: 800; }
+/* The ordinal is a badge, not a bare digit: a fixed box gives a 14-task suite
+   a left rail the eye can follow, and stops a two-digit ordinal from shifting
+   the text column between rows. */
+.task-result > span {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: var(--space-10);
+  min-height: var(--space-10);
+  border-radius: var(--radius-sm);
+  background: var(--overlay-soft-2);
+  color: var(--muted);
+  font-size: var(--fs-footnote);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
 .task-result.good > span { color: var(--good-ink); }
 .task-result.bad > span { color: var(--bad-ink); }
 .task-result.warn > span { color: var(--warn-ink); }
@@ -6002,6 +6061,10 @@ details.arg-dump .code-block { margin: 6px 0 0; }
 .task-result.review > span { color: var(--accent); }
 .task-result.review { border-color: color-mix(in srgb, var(--accent) 28%, transparent); background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .task-result p, .task-result small { color: var(--muted); font-size: 10px; }
+/* The definition row's summary sentence — what the harness asks for, in the
+   author's own words. It is reading text, so it sits on the ramp at callout
+   instead of inheriting the 10px footnote the scorecard's metrics use. */
+.task-definition-summary { margin: 0; color: var(--muted); font-size: var(--fs-callout); line-height: 1.5; }
 /* The row's why, in prose: a sentence the operator reads at a glance, not a
    log line. The verdict badge already states the outcome, so this line only
    exists when there is something to explain. */
@@ -6018,10 +6081,33 @@ details.arg-dump .code-block { margin: 6px 0 0; }
    lossless beside the row's prose (for an execution-graded task that is the
    verification command's own stderr). */
 .task-failure-detail { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; font-family: var(--mono, ui-monospace, monospace); word-break: break-word; }
-.task-result-copy { display: grid; gap: var(--space-3); min-width: 0; }
-.task-trail { display: flex; flex-wrap: wrap; gap: 6px; }
-.task-trail span { padding: 4px 7px; border-radius: 6px; color: var(--muted); background: var(--overlay-soft-2); font-size: 10px; }
-.task-trail strong { color: var(--text); font-weight: 600; }
+/* The copy block is the SAME explicit minmax(0, 1fr) track as the list above
+   it, for the same reason: an implicit `auto` track takes its minimum from the
+   widest child's min-content, so the prompt panel inflated the track past the
+   card and every line was hard-clipped at the dock's edge. */
+.task-result-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-width: 0; }
+/* The facts trail: what the task was graded by, what it could use, and where
+   it ran — the row's spec line. Each fact is a key/value chip, the key quiet
+   and the value in text ink, so four facts scan as four facts instead of one
+   grey sentence. A long value (a ten-tool allow-list) wraps INSIDE its chip;
+   laid out as one nowrap run it was wider than the card. */
+.task-trail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.task-trail span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--overlay-soft);
+  color: var(--muted);
+  font-size: var(--fs-subhead);
+  line-height: var(--lh-subhead);
+  overflow-wrap: anywhere;
+}
+.task-trail strong { color: var(--text); font-weight: 500; }
 
 /* Scorecard task row: head line (title + caret + metrics strip), and the
    expandable model-output panel. The whole copy block toggles expansion when

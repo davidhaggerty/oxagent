@@ -468,12 +468,14 @@ mod tests {
                     accumulated: "step 1".into(),
                     accumulated_truncated: false,
                     delta_only: false,
+                    elapsed_ms: None,
                 }),
                 event(AgentActivity::ReasoningDelta {
                     delta: " step 2".into(),
                     accumulated: "step 1 step 2".into(),
                     accumulated_truncated: false,
                     delta_only: false,
+                    elapsed_ms: Some(400),
                 }),
                 event(AgentActivity::ContentDelta {
                     delta: "done\n".into(),

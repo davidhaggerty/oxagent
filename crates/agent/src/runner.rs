@@ -211,8 +211,9 @@ fn inspection_thrash_detected(
 /// and the wave pair) rides the wire ONLY on an explicit enable: the swarm
 /// launch's stamp (`oxagent.swarm_tools`), the Subagents pill's On, or a
 /// scored harness run whose scoped config owns the surface
-/// (`domain_tools_on_demand = false` — the harness-abilities tasks list the
-/// swarm tools in their allowlist and must not depend on session state).
+/// (`domain_tools_on_demand = false` — a scored suite that allows the swarm
+/// tools names them in its task allowlist and must not depend on session
+/// state).
 /// Message keywords never admit the family; a launched swarm must not be
 /// de-armed mid-flight, so the stamp outranks an Off pill. `swarm_channel`
 /// passes on the launch stamp only (a non-launched run binds no board, so its
@@ -1039,11 +1040,96 @@ fn estimated_context_tokens(
         .sum()
 }
 
+/// Use ordinary assistant text so adapters that disallow reasoning replay
+/// still get the notes. Cap their combined size to about an eighth of the
+/// configured context window (the same rough four-bytes/token estimate).
+fn output_guard_notes(reasoning: &str, content: &str, window_tokens: usize) -> ChatMessage {
+    let allowance = window_tokens / 2;
+    let reasoning_allowance = allowance - content.len().min(allowance / 2);
+    let notes = bounded_output_notes(reasoning, reasoning_allowance);
+    let answer = bounded_output_notes(content, allowance - notes.len());
+    ChatMessage::text(
+        "assistant",
+        format!("[OxLoop retained notes from an incomplete response]\nPlanning notes:\n{notes}\nPartial answer:\n{answer}"),
+    )
+}
+
+fn bounded_output_notes(text: &str, limit: usize) -> std::borrow::Cow<'_, str> {
+    const GAP: &str = "\n[notes shortened to fit context]\n";
+    if text.len() <= limit {
+        return text.into();
+    }
+    if limit <= GAP.len() {
+        return text[..text.floor_char_boundary(limit)].into();
+    }
+    let available = limit - GAP.len();
+    let head = text.floor_char_boundary(available / 2);
+    let tail = text.ceil_char_boundary(text.len() - (available - head));
+    format!("{}{GAP}{}", &text[..head], &text[tail..]).into()
+}
+
 /// How many times a turn that ended with empty content is re-prompted
 /// before the run is persisted as an LLM error.
 pub(crate) const MAX_EMPTY_FINAL_RETRIES: u8 = 2;
 /// The n-th empty-final retry sleeps n × this many millis.
 const EMPTY_RESPONSE_BACKOFF_MS: u64 = 500;
+/// Floor for calling an answer-less turn a reasoning SPIRAL rather than an
+/// ordinary reasoning-model nap. A reasoning turn that bills a thousand tokens
+/// and says nothing is normal; one that bills this many and says nothing
+/// streamed for minutes with the whole completion budget spent thinking.
+const REASONING_RUNAWAY_MIN_TOKENS: u64 = 16_384;
+/// Share of the completion budget that must be reasoning, as a fraction:
+/// 9/10. Well under 10/10 because providers round their own detail counts,
+/// and above 1/2 so a turn that answered badly is never mistaken for a turn
+/// that only thought.
+const REASONING_RUNAWAY_SHARE: (u64, u64) = (9, 10);
+const REASONING_NOTES_PREFIX: &str = "[OxLoop retained reasoning from a closed turn]";
+/// The most backoffs a spiral retry waits. The n-th spiral sleeps
+/// `500ms × n` like the empty ladder, but a run that spirals thirty times
+/// must not sit four minutes between attempts.
+const REASONING_RUNAWAY_BACKOFF_MAX_STEPS: u8 = 4;
+
+/// The reasoning-token spend of a turn that thought its whole output budget
+/// away, or `None` for every other shape.
+///
+/// The signature: no answer text, no tool call, and provider-reported
+/// reasoning that is essentially all of the completion budget. That is not a
+/// provider hiccup and not an over-long answer — the model spiralled, and
+/// without naming it the turn reads as "the agent did nothing": no transcript
+/// row, no artifact, only a usage event nobody reads (live 2026-12-06: a
+/// `deepseek-flash` cell at `reasoning_effort = max` burned 65,536 reasoning
+/// tokens twice on a creative build task, wrote nothing, and scored 0).
+pub(crate) fn reasoning_runaway_tokens(turn: &turn_source::ModelTurn) -> Option<u64> {
+    if !turn.content.trim().is_empty() || !turn.tool_calls.is_empty() {
+        return None;
+    }
+    let reasoning = turn.usage.reasoning_tokens?;
+    if reasoning < REASONING_RUNAWAY_MIN_TOKENS {
+        return None;
+    }
+    let completion = u64::try_from(turn.usage.completion_tokens).unwrap_or(u64::MAX);
+    let (num, den) = REASONING_RUNAWAY_SHARE;
+    (reasoning.saturating_mul(den) >= completion.saturating_mul(num)).then_some(reasoning)
+}
+
+/// Length stops, guard-limited turns, and local providers can supply useful
+/// reasoning even without a terminal usage chunk.
+fn has_incomplete_reasoning(turn: &turn_source::ModelTurn, local: bool) -> bool {
+    turn.content.trim().is_empty()
+        && turn.tool_calls.is_empty()
+        && (local || turn.text_truncated || turn.finish_reason.as_deref() == Some("length"))
+        && turn
+            .reasoning_content
+            .as_deref()
+            .is_some_and(|notes| !notes.trim().is_empty())
+}
+
+/// The terminal message for an exhausted empty-response ladder. The spiral
+/// shape never reaches it: a reasoning-only turn is a model stall with its own
+/// retry path, and the run's own budgets end it, never a provider verdict.
+fn empty_final_failure_message(attempts: u8) -> String {
+    format!("Provider returned an empty response after {attempts} retries")
+}
 
 /// What the empty-response ladder decided for one turn: re-prompt, or the
 /// ladder is exhausted and the caller carries on with the run already
@@ -1067,10 +1153,13 @@ pub(crate) struct EmptyFinalInput<'a> {
 }
 
 impl Agent {
-    /// Handle a turn the provider ended with empty content: re-prompt within
-    /// the retry bound (the empty turn still billed tokens, so it stays on the
-    /// trajectory), and once the bound is spent, persist the run as an LLM
-    /// error rather than handing the user a blank answer.
+    /// Handle a turn that produced no tool call and no usable answer. A
+    /// reasoning-only turn re-prompts on its own path and is never terminal —
+    /// the run's iteration budget and turn deadline bound it, never a provider
+    /// verdict. A genuinely empty provider response re-prompts within
+    /// `MAX_EMPTY_FINAL_RETRIES`, and once that bound is spent the run is
+    /// persisted as an LLM error rather than handing the user a blank answer.
+    /// Every attempt keeps its billed turn on the trajectory.
     pub(crate) async fn handle_empty_final_response(
         &self,
         input: EmptyFinalInput<'_>,
@@ -1084,6 +1173,72 @@ impl Agent {
             llm_messages,
             emitter,
         } = input;
+        let reasoning = response.reasoning_content.as_deref().unwrap_or_default();
+        let local = self.llm.provider_type() == llm_providers::ProviderType::Local;
+        if reasoning_runaway_tokens(response).is_some() || has_incomplete_reasoning(response, local)
+        {
+            let attempt = holds.reasoning_runaway_turns.saturating_add(1);
+            let reasoning_tokens = response.usage.reasoning_tokens;
+            holds.reasoning_runaway_turns = attempt;
+            holds.reasoning_runaway_tokens = holds
+                .reasoning_runaway_tokens
+                .saturating_add(reasoning_tokens.unwrap_or_default());
+            trajectory
+                .steps
+                .push(empty_response_step(iteration, response));
+            self.persist_agent_run_audit(trajectory, AuditPersistMode::Checkpoint)
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(
+                EMPTY_RESPONSE_BACKOFF_MS
+                    * u64::from(attempt.min(REASONING_RUNAWAY_BACKOFF_MAX_STEPS)),
+            ))
+            .await;
+
+            // Keep a single bounded set of notes on the same model's prompt,
+            // not in the transcript or a recovery Consult request. If a later
+            // response supplies no new notes, keep the last available ones.
+            let has_notes = !reasoning.trim().is_empty();
+            llm_messages.retain(|message| match message.role.as_str() {
+                "system" => !message
+                    .content
+                    .text_content()
+                    .starts_with(crate::prompts::REASONING_CONTINUATION_PREFIX),
+                "assistant" if has_notes => !message
+                    .content
+                    .text_content()
+                    .starts_with(REASONING_NOTES_PREFIX),
+                _ => true,
+            });
+            if has_notes {
+                let allowance = self.config.agent.loop_config.context_window_tokens / 2;
+                let notes = bounded_output_notes(reasoning, allowance);
+                llm_messages.push(ChatMessage::text(
+                    "assistant",
+                    format!("{REASONING_NOTES_PREFIX}\n{notes}"),
+                ));
+            }
+            llm_messages.push(ChatMessage::text(
+                "system",
+                crate::prompts::reasoning_runaway_nudge(reasoning_tokens, attempt),
+            ));
+            self.push_oxloop_event(
+                request.session_id,
+                OxLoopEvent::new(
+                    "oxloop.reasoning_runaway.retry",
+                    Some(iteration),
+                    "Continuing after a reasoning-only turn",
+                )
+                .with_payload(serde_json::json!({
+                    "reasoning_tokens": reasoning_tokens,
+                    "completion_tokens": response.usage.completion_tokens,
+                    "attempt": attempt,
+                    "retained_new_notes": has_notes,
+                })),
+            )
+            .await;
+            return Ok(EmptyFinalOutcome::RetryTurn);
+        }
+
         if response.content.trim().is_empty() && holds.empty_final_retries < MAX_EMPTY_FINAL_RETRIES
         {
             holds.empty_final_retries += 1;
@@ -1140,10 +1295,7 @@ impl Agent {
         // empties; once exhausted, persist the run as an LLM error and
         // surface it.
         if response.content.trim().is_empty() {
-            let error = Error::Llm(format!(
-                "Provider returned an empty response after {} retries",
-                holds.empty_final_retries
-            ));
+            let error = Error::Llm(empty_final_failure_message(holds.empty_final_retries));
             // The empty turn still billed tokens — keep it on the
             // trajectory so the paid reasoning survives the audit even
             // if retries exhaust (the helper's final persist picks it
@@ -2133,7 +2285,7 @@ impl Agent {
         // route + escalating backoff) earns two attempts; a blind re-send of
         // an identical request gets one — enough for a transient transport
         // hiccup, not enough to multiply a degenerate failure.
-        const MAX_OUTPUT_GUARD_RETRIES: u8 = 1;
+        const MAX_OUTPUT_GUARD_RETRIES: u8 = 2;
         // The empty-final recovery also appends corrective nudge text and
         // backs off (EMPTY_RESPONSE_BACKOFF_MS × attempt), so it sits in the
         // alter-the-request tier.
@@ -2298,7 +2450,7 @@ impl Agent {
             // ModelTurn carries tool_calls as a Vec (not Option), so take it
             // directly; a non-empty vector means the model requested tool calls.
             let mut tool_calls = std::mem::take(&mut response.tool_calls);
-            if tool_calls.is_empty() {
+            if tool_calls.is_empty() && !response.text_truncated {
                 // Leaked-markup recovery: some hosts
                 // return the model's tool calls as inline tool-call markup in
                 // `content` instead of the structured field — OpenCode go
@@ -2389,65 +2541,101 @@ impl Agent {
                 }
             }
             if response.text_truncated {
+                let retained_cap = shared::output_guard::effective_text_cap(
+                    self.config.agent.loop_config.turn_text_char_cap,
+                );
+                let (guard, cap) = response
+                    .stream_cap_bytes
+                    .map_or(("retained turn text", retained_cap), |cap| {
+                        ("provider stream", cap)
+                    });
                 self.push_oxloop_event(
                     request.session_id,
                     OxLoopEvent::new(
                         "oxloop.output_guard.truncated",
                         Some(iteration),
-                        "Bounded an overlong provider response before it reached the run history",
-                    ),
-                )
-                .await;
-            }
-            if response.text_truncated
-                && tool_calls.is_empty()
-                && holds.output_guard_retries < MAX_OUTPUT_GUARD_RETRIES
-            {
-                holds.output_guard_retries += 1;
-                let partial = std::mem::take(&mut response.content);
-                if !partial.trim().is_empty() {
-                    llm_messages.push(ChatMessage::text("assistant", partial));
-                }
-                self.apply_recovery_route(
-                    &request,
-                    &mut llm_messages,
-                    shared::recovery::RecoveryEvent::OutputGuard,
-                    holds.output_guard_retries,
-                    &[],
-                    Some(
-                        "The provider response was truncated by the host output guard.".to_string(),
-                    ),
-                    Some(iteration),
-                )
-                .await?;
-                self.push_oxloop_event(
-                    request.session_id,
-                    OxLoopEvent::new(
-                        "oxloop.output_guard.retry",
-                        Some(iteration),
-                        "Retrying once after an overlong provider response",
-                    ),
-                )
-                .await;
-                continue;
-            }
-            if response.text_truncated && tool_calls.is_empty() {
-                let error = Error::Llm(
-                    "Provider response exceeded the output guard after a recovery retry"
-                        .to_string(),
-                );
-                return Err(self
-                    .fail_run_with_llm_error(
-                        request.session_id,
-                        &emitter,
-                        &mut trajectory,
-                        iteration,
-                        "oxloop.output_guard.failed",
-                        "Provider continued exceeding the output guard after one recovery retry",
-                        None,
-                        error,
+                        format!("Bounded provider output at the {cap}-byte {guard} limit"),
                     )
-                    .await);
+                    .with_payload(serde_json::json!({"cap_bytes": cap, "guard": guard})),
+                )
+                .await;
+                if tool_calls.is_empty() && !has_incomplete_reasoning(&response, false) {
+                    if holds.output_guard_retries >= MAX_OUTPUT_GUARD_RETRIES
+                        || budget.remaining() == Some(0)
+                    {
+                        let message = format!(
+                            "Provider output exceeded the {cap}-byte {guard} limit without a complete answer or tool call; stopping after {} of {MAX_OUTPUT_GUARD_RETRIES} salvage rounds ({}).",
+                            holds.output_guard_retries,
+                            if holds.output_guard_retries >= MAX_OUTPUT_GUARD_RETRIES {
+                                "salvage allowance exhausted"
+                            } else {
+                                "no model turns left"
+                            },
+                        );
+                        return Err(self
+                            .fail_run_with_llm_error(
+                                request.session_id,
+                                &emitter,
+                                &mut trajectory,
+                                iteration,
+                                "oxloop.output_guard.failed",
+                                &message,
+                                None,
+                                Error::Llm(message.clone()),
+                            )
+                            .await);
+                    }
+                    holds.output_guard_retries += 1;
+                    let reasoning = response.reasoning_content.as_deref().unwrap_or_default();
+                    let content = &response.content;
+                    // Keep the notes on the same model's request, not in the
+                    // transcript or in a Consult request. Reserve most of a
+                    // small window for the existing prompt and continuation.
+                    let window = self.config.agent.loop_config.context_window_tokens;
+                    llm_messages.push(output_guard_notes(reasoning, content, window));
+                    llm_messages.push(ChatMessage::text(
+                        "system",
+                        "The previous response reached the host output limit. Continue from the previous assistant notes without restarting or restating the plan. If the task needs a tool and it is available, emit the next tool call now; otherwise finish with a concise answer.",
+                    ));
+                    self.apply_recovery_route(
+                        &request,
+                        &mut llm_messages,
+                        shared::recovery::RecoveryEvent::OutputGuard,
+                        holds.output_guard_retries,
+                        &[],
+                        Some(format!(
+                            "The previous response reached the {cap}-byte {guard} limit."
+                        )),
+                        Some(iteration),
+                    )
+                    .await?;
+                    self.push_oxloop_event(
+                        request.session_id,
+                        OxLoopEvent::new(
+                            "oxloop.output_guard.salvaged",
+                            Some(iteration),
+                            "Continuing from bounded reasoning and answer after the output guard",
+                        )
+                        .with_payload(serde_json::json!({
+                            "cap_bytes": cap,
+                            "guard": guard,
+                            "reasoning_bytes": reasoning.len(),
+                            "answer_bytes": content.len(),
+                            "round": holds.output_guard_retries,
+                        })),
+                    )
+                    .await;
+                    self.push_oxloop_event(
+                        request.session_id,
+                        OxLoopEvent::new(
+                            "oxloop.output_guard.retry",
+                            Some(iteration),
+                            format!("Scheduling output-guard continuation {} of {MAX_OUTPUT_GUARD_RETRIES}", holds.output_guard_retries),
+                        ),
+                    )
+                    .await;
+                    continue;
+                }
             }
             if !tool_calls.is_empty() {
                 let mut branch_context = ToolBranchContext {

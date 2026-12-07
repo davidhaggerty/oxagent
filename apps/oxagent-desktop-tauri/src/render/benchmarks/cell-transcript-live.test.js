@@ -15,6 +15,12 @@ import { openBenchmarkTranscript, closeBenchmarkTranscript } from "../../state/b
 
 const CELL = "benchmark-task:run-1:0:0";
 
+/// The oxloop events channel's invoke. Opening a cell also reads the in-flight
+/// turn's text (`/oxloop/live`), so the newest call is not always the stream.
+function streamChannel() {
+  return invokeMock.mock.calls.filter(([cmd]) => cmd === "stream_oxloop_events").at(-1)[1].onEvent;
+}
+
 beforeEach(() => {
   state.centerTab = "benchmarks";
   state.viewMode = "benchmark-cell";
@@ -132,7 +138,7 @@ describe("bench cell transcript — a dropped feed reconnects", () => {
     expect(chat.querySelector(".cell-transcript-watching")).not.toBeNull();
 
     // The stream fails while the run goes on: the pane keeps its watch.
-    invokeMock.mock.calls.at(-1)[1].onEvent.onmessage({ type: "error" });
+    streamChannel().onmessage({ type: "error" });
     renderChat();
     expect(chat.querySelector(".cell-transcript-watching")).toBeNull();
     expect(chat.querySelector(".cell-transcript-reconnecting")?.textContent).toContain("reconnecting live feed");

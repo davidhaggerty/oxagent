@@ -474,6 +474,7 @@ impl benchmarks::BenchmarkAgentInvoker for PierInvoker {
         _network_policy: shared::command_policy::NetworkPolicy,
         _temperature_override: Option<f32>,
         _max_iterations: Option<i64>,
+        _turn_text_char_cap: Option<usize>,
         reasoning_effort_override: Option<&str>,
         _builtin_tool_names: &[&'static str],
         _attachments: &[shared::types::MessageAttachment],

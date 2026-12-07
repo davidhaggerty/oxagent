@@ -76,6 +76,7 @@ pub(crate) fn row_to_benchmark_task(row: &rusqlite::Row<'_>) -> rusqlite::Result
         verification_commands: parse_json_vec(&row.get::<_, String>(10)?)?,
         scoring_rules: parse_json_value(&row.get::<_, String>(11)?)?,
         max_iterations: row.get(12)?,
+        turn_text_char_cap: row.get::<_, Option<u32>>(24)?.map(|cap| cap as usize),
         timeout_seconds: row.get(13)?,
         protected_paths: parse_json_vec(&row.get::<_, String>(14)?)?,
         command_policy: parse_json(&row.get::<_, String>(15)?)?,
@@ -318,6 +319,10 @@ impl SqliteMemoryStore {
                         None => None,
                     },
                     json_string(&task.additional_write_roots)?,
+                    task.turn_text_char_cap
+                        .map(i64::try_from)
+                        .transpose()
+                        .map_err(|e| Error::Memory(e.to_string()))?,
                 ])
                 .map_err(sqlite_err)?;
             }

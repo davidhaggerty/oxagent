@@ -866,14 +866,9 @@ pub(crate) async fn command_benchmark(
             // stored rows, which are their only truth.
             let mut current_task_ids = runtime::benchmarks::builtin_task_ids();
             for definition in &bundle.benchmarks {
-                if [
-                    runtime::benchmarks::OXMARK_14_ID,
-                    runtime::benchmarks::SCHEMA_REFACTOR_5_ID,
-                    runtime::benchmarks::LONG_HORIZON_AGENTIC_ID,
-                    runtime::benchmarks::HARNESS_ABILITIES_ID,
-                    runtime::benchmarks::OXHARNESS_6_ID,
-                ]
-                .contains(&definition.benchmark_id.as_str())
+                // Built-in ids measure against the shipped builders; only
+                // operator-authored suites fall through to their stored rows.
+                if runtime::benchmarks::benchmark_from_template(&definition.benchmark_id).is_some()
                 {
                     continue;
                 }
@@ -2514,6 +2509,7 @@ pub(crate) fn import_pier_dataset(
         };
         tasks.push(runtime::memory::BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id,
             benchmark_id: benchmark_id.to_string(),

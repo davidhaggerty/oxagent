@@ -179,13 +179,10 @@ what the installed build supports.
 | Template | Tasks | What it tests |
 |---|---:|---|
 | `oxmark-14` | 14 | Short reasoning and Python coding tasks |
-| `schema-refactor-5` | 5 | Reading and improving a SQL schema |
 | `long-horizon-agentic` | 1 | A larger task in a sample repository; see the [task guide](long-horizon-agentic-benchmark.md) |
-| `harness-abilities` | 12 | Delegation, consultation, model selection, and applying worker changes |
-| `oxharness-6` | 6 | Finding, editing, and combining information with tools |
-| `visual-voxel` | 2 | Building pagodas checked by a grader |
 | `jade-pagoda-garden` | 1 | Building an interactive garden, judged by a person |
-| `free-tier-ladder` | 7 | Coding tasks that get harder and an exact counting task |
+| `clockwork-cascade` | 1 | Building an animated Three.js marble machine; see the [task guide](clockwork-cascade-benchmark.md) |
+| `abyssal-bloom` | 1 | Building a living, explorable Three.js reef; see the [task guide](abyssal-bloom-benchmark.md) |
 
 Each run keeps a copy of its suite definition and works in separate task
 folders. One sample per task and model is the default. Repeated samples give a

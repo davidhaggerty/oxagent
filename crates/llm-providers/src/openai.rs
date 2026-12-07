@@ -2026,12 +2026,26 @@ impl OpenAIProvider {
             .map_err(|e| Error::Llm(format!("Failed to serialize request: {}", e)))?;
         if let Value::Object(object) = &mut value {
             for (key, option) in &self.request_options {
-                object.insert(key.clone(), option.clone());
+                // A local chat completion can spend its request allowance on
+                // reasoning. Leave unconfigured limits to the server and do
+                // not alter the smaller caps on bounded auxiliary requests.
+                let option = match option.as_u64() {
+                    Some(tokens)
+                        if self.provider_type == super::ProviderType::Local
+                            && self.output_token_cap.is_none()
+                            && matches!(key.as_str(), "max_tokens" | "max_completion_tokens") =>
+                    {
+                        Value::from(tokens.saturating_mul(3))
+                    }
+                    _ => option.clone(),
+                };
+                object.insert(key.clone(), option);
             }
             // The per-call output cap lands after the raw escape hatch so it
             // outranks `request_options` — that precedence is the whole point:
             // a summary request must not inherit the profile's output budget.
             if let Some(cap) = self.output_token_cap {
+                object.remove("max_completion_tokens");
                 object.insert("max_tokens".to_string(), Value::from(cap));
             }
             // First-class thinking fields land after the raw escape hatch so
@@ -2803,7 +2817,11 @@ impl OpenAIProvider {
                         .as_deref()
                         .map(str::len)
                         .unwrap_or(0)
-                    + chunk.reasoning_content.as_deref().map(str::len).unwrap_or(0);
+                    + chunk
+                        .reasoning_content
+                        .as_deref()
+                        .map(str::len)
+                        .unwrap_or(0);
                 if let Some(calls) = &chunk.delta.tool_calls {
                     for call in calls {
                         grown += serde_json::to_string(&call.arguments)
@@ -2813,14 +2831,12 @@ impl OpenAIProvider {
                 }
                 emitted.set(emitted.get() + grown);
                 if emitted.get() > output_cap {
-                    return Err(Error::Llm(format!(
-                        "Stream aborted by the runaway-output guard: {} chars emitted exceeds the {}-char per-call budget without a finish reason — the model appears stuck in a degenerate generation loop",
-                        emitted.get(),
-                        output_cap
-                    )));
+                    return Err(Error::StreamOutputLimit {
+                        emitted_bytes: emitted.get(),
+                        cap_bytes: output_cap,
+                    });
                 }
-                chunk.usage.provider_attempts =
-                    Some(provider_attempts.load(Ordering::Relaxed));
+                chunk.usage.provider_attempts = Some(provider_attempts.load(Ordering::Relaxed));
                 Ok(chunk)
             })
         });

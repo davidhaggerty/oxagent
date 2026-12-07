@@ -648,6 +648,12 @@ function failureDetailHtml(task) {
 // prompt as a one-row disclosure in one view and as a raw wall in the other.
 // `label` names the block in context: "Task definition" beside a model
 // output, "Prompt" in the definition's own task list.
+//
+// The body renders MARKDOWN: a brief is a document (headings, bullet
+// constraints, fenced import snippets), so its source punctuation — `##`,
+// `**must**` — belongs to a renderer, not to a monospace wall of raw text. The
+// summary's caret is explicit because a `summary` laid out as a flex row has no
+// marker of its own, and a disclosure with no marker reads as static prose.
 export function taskPromptDisclosure(task, label = "Task definition") {
   const prompt = String(task.prompt || "").trim() || "(no prompt)";
   const lines = prompt.split("\n").length;
@@ -656,8 +662,8 @@ export function taskPromptDisclosure(task, label = "Task definition") {
   // structure, not words.
   const preview = esc(prompt.replace(/^#{1,6}\s+/gm, "").replace(/\s+/g, " ").trim().slice(0, 200));
   return `<details class="task-prompt">
-      <summary><span class="task-prompt-label">${esc(label)}</span><span class="task-prompt-preview" aria-hidden="true">${preview}</span><small class="task-prompt-size">${lines} line${lines === 1 ? "" : "s"}</small></summary>
-      <pre class="skill-body">${esc(prompt)}</pre>
+      <summary><span class="task-prompt-caret" aria-hidden="true">${icon("caret-right")}</span><span class="task-prompt-label">${esc(label)}</span><span class="task-prompt-preview" aria-hidden="true">${preview}</span><small class="task-prompt-size">${lines} line${lines === 1 ? "" : "s"}</small></summary>
+      <div class="task-prompt-body markdown-body">${renderMarkdown(prompt)}</div>
     </details>`;
 }
 

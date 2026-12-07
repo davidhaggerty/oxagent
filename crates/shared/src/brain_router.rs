@@ -172,8 +172,8 @@ pub struct RouterDecision {
     pub router_latency_ms: u64,
 }
 
-/// The benchmark-cell seam for the live router engine (the harness-abilities
-/// `router_probe_live_engine` task, harness feature `"router_probe"`).
+/// The benchmark-cell seam for the live router engine (a cell that opts into
+/// the `"router_probe"` harness feature).
 ///
 /// This trait is deliberately defined in `shared` (not `tools` like
 /// `SwarmOrchestrator`/`ConsultBroker`) because `crates/brain_router` — the

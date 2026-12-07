@@ -267,6 +267,12 @@ async function mountTerminal(hostEl, cwd) {
       const code = event.code == null ? "" : ` ${event.code}`;
       term.writeln(`\x1b[2m[process exited${code}]\x1b[0m`);
       session = { ...session, exited: true };
+      // The shell is gone: drop the registry entry so the session's pty fds
+      // close here instead of leaking a master + reader for the life of the
+      // window (a killed or self-exited shell leaves both behind).
+      if (event.id) invoke("kill_terminal", { id: event.id }).catch(() => {
+        /* already gone */
+      });
     } else if (event.type === "error") {
       term.writeln(`\x1b[31m${event.message}\x1b[0m`);
     }

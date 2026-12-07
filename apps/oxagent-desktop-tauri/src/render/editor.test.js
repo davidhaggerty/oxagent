@@ -347,6 +347,13 @@ describe("max_iterations editor field", () => {
     expect(Number(node.querySelector('[name="task-max-iterations"]').value)).toBe(5);
   });
 
+  it("keeps a zero task cap distinct from inheritance", () => {
+    const field = '[name="task-turn-text-cap"]';
+    expect(parse(benchmarkTaskField(0)).querySelector(field).value).toBe("");
+    const seed = taskToEditorSeed({ turn_text_char_cap: 0 });
+    expect(parse(benchmarkTaskField(0, seed)).querySelector(field).value).toBe("0");
+  });
+
   it("renders a task timeout input defaulting to 300", () => {
     const node = parse(benchmarkTaskField(0));
     const input = node.querySelector('[name="task-timeout"]');

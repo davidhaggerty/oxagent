@@ -1,6 +1,0 @@
-{
-  "id": "node-01",
-  "region": "eu-central",
-  "latency_ms": 360,
-  "load_pct": 67
-}

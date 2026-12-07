@@ -689,6 +689,10 @@ pub fn build_rest_router(state: TransportState) -> Router {
             get(session_api::oxloop_events_stream),
         )
         .route(
+            "/api/v1/sessions/:id/oxloop/live",
+            get(session_api::session_live_turn),
+        )
+        .route(
             "/api/v1/sessions/:id/approvals",
             get(session_approvals::list_approvals),
         )

@@ -7,10 +7,11 @@
 //! runner captures the cell's changed files here, under a durable root outside
 //! the temp workspace tree, and the gateway serves them to the app.
 //!
-//! Layout (one directory per cell, files mirroring their workspace paths):
+//! Layout (one directory per cell, files mirroring their workspace paths), under
+//! a root that is the config dir's **sibling** — never inside it:
 //!
 //! ```text
-//! <config_dir>/benchmark-artifacts/<run_id>/<task_run_id>/
+//! <config dir's parent>/oxagent-artifacts/<run_id>/<task_run_id>/
 //!     manifest.json
 //!     pagoda.vox.json
 //!     src/scene.js
@@ -29,9 +30,20 @@ use shared::error::{Error, Result};
 
 use crate::workspace_isolation::safe_component;
 
-/// Directory name under the config dir. Exported so the gateway and the
-/// desktop's doc references all name the store once.
-pub const ARTIFACTS_DIR: &str = "benchmark-artifacts";
+/// Directory name of the store, resolved as the config dir's **sibling**.
+/// Exported so the gateway, the runner, and the docs name the store once.
+///
+/// Deliberately not inside the config dir: that directory is masked operator
+/// state, and a non-secret tree kept there either widens the full-access read
+/// grant (a hole in the strongest read boundary the runtime has) or forces
+/// every client — the CLI, the film skill's scripts — to route around the mask
+/// to read a captured page.
+pub const ARTIFACTS_DIR: &str = "oxagent-artifacts";
+
+/// The store's name while it lived inside the config dir. Only
+/// [`migrate_legacy_root`] reads it.
+pub const LEGACY_ARTIFACTS_DIR: &str = "benchmark-artifacts";
+
 /// A single artifact's byte ceiling.
 pub const MAX_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024;
 /// The whole cell's byte budget.
@@ -83,9 +95,93 @@ pub struct CellManifest {
     pub workspace_present: bool,
 }
 
-/// The durable artifacts root for a config dir.
+/// The durable artifacts root for a config dir: its sibling directory.
 pub fn artifacts_root(config_dir: &Path) -> PathBuf {
-    config_dir.join(ARTIFACTS_DIR)
+    config_dir
+        .parent()
+        .unwrap_or(config_dir)
+        .join(ARTIFACTS_DIR)
+}
+
+/// Finish the move of a store written by a build that kept it inside the config
+/// dir.
+///
+/// Returns the legacy path when part of the store could not be moved, so the
+/// caller can report "older captures are still in the masked dir" instead of
+/// reading an empty store and calling it a run with no pictures.
+///
+/// The whole tree moves as one rename on the common path — same volume, so it is
+/// atomic. A new root that already exists means a build from before the move
+/// captured again after it, and the remaining runs are taken one run directory
+/// at a time: run ids are unique, so that is a move and never a merge, and a run
+/// directory in both roots is reported rather than resolved by picking a
+/// silent winner.
+pub fn migrate_legacy_root(config_dir: &Path) -> Option<PathBuf> {
+    let legacy = config_dir.join(LEGACY_ARTIFACTS_DIR);
+    // A symlink here is an alias, not a capture tree: a store that already points
+    // at the new root needs only the link removed, and one pointing anywhere else
+    // is reported rather than moved through.
+    if std::fs::symlink_metadata(&legacy).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        let root = artifacts_root(config_dir);
+        if let (Ok(link), Ok(target)) =
+            (std::fs::canonicalize(&legacy), std::fs::canonicalize(&root))
+        {
+            if link == target {
+                let _ = std::fs::remove_file(&legacy);
+                tracing::info!(
+                    alias = %legacy.display(),
+                    to = %root.display(),
+                    "removed an alias to the move-out artifact store"
+                );
+                return None;
+            }
+        }
+        return Some(legacy);
+    }
+    if !legacy.is_dir() {
+        return None;
+    }
+    let root = artifacts_root(config_dir);
+    if !root.exists() && std::fs::rename(&legacy, &root).is_ok() {
+        tracing::info!(
+            from = %legacy.display(),
+            to = %root.display(),
+            "moved the benchmark artifact store out of the config dir"
+        );
+        return None;
+    }
+    if std::fs::create_dir_all(&root).is_err() {
+        return Some(legacy);
+    }
+    let Ok(entries) = std::fs::read_dir(&legacy) else {
+        return Some(legacy);
+    };
+    let mut stranded = 0usize;
+    for entry in entries.flatten() {
+        let from = entry.path();
+        let Some(name) = from.file_name() else {
+            continue;
+        };
+        if !from.is_dir() {
+            continue;
+        }
+        let to = root.join(name);
+        if to.exists() || std::fs::rename(&from, &to).is_err() {
+            stranded += 1;
+        }
+    }
+    if stranded > 0 {
+        return Some(legacy);
+    }
+    // Emptied run by run: the directory itself is the last thing holding the
+    // mask open, and a later capture from an old build simply recreates it.
+    let _ = std::fs::remove_dir(&legacy);
+    tracing::info!(
+        from = %legacy.display(),
+        to = %root.display(),
+        "moved the remaining benchmark runs out of the config dir"
+    );
+    None
 }
 
 /// One cell's artifact directory.
@@ -465,16 +561,17 @@ pub fn read_cell_artifact(
 }
 
 /// Build a self-contained viewer page for a voxel artifact, reusing the viewer
-/// the fixture ships verbatim (`fixtures/visual-voxel/*/viewer.html`): one
-/// renderer, so an artifact opened as an app canvas tab and the same artifact
-/// opened from the fixture look identical — same camera, same shading, same
-/// rotate/swap controls.
+/// bundled with this crate (`assets/voxel-viewer.html`): one renderer, so an
+/// artifact opened as an app canvas tab and the same artifact opened from a
+/// fixture look identical — same camera, same shading, same rotate/swap
+/// controls. The asset lives in the crate rather than in a shipped fixture so
+/// an operator-authored voxel suite keeps the viewer without a public suite
+/// carrying it.
 ///
 /// `None` when the artifact is not voxel data (no `blocks` array): the caller
 /// then stores the file as-is rather than pretending it can render it.
 pub fn voxel_viewer_document(model_json: &str, title: &str) -> Option<String> {
-    const VIEWER: &str =
-        include_str!("../../../fixtures/visual-voxel/pagoda-five-tier/viewer.html");
+    const VIEWER: &str = include_str!("../assets/voxel-viewer.html");
     let model: serde_json::Value = serde_json::from_str(model_json).ok()?;
     if !model.get("blocks").is_some_and(serde_json::Value::is_array) {
         return None;
@@ -517,6 +614,154 @@ mod tests {
             std::fs::write(target, body).unwrap();
         }
         workspace
+    }
+
+    #[test]
+    fn artifacts_root_is_a_sibling_of_the_config_dir() {
+        let base = tempdir().unwrap();
+        let config_dir = base.path().join("oxagent");
+        let root = artifacts_root(&config_dir);
+        assert_eq!(root, base.path().join(ARTIFACTS_DIR));
+        assert!(
+            !root.starts_with(&config_dir),
+            "the store must never live inside masked operator state: {}",
+            root.display()
+        );
+    }
+
+    #[test]
+    fn legacy_in_config_dir_store_moves_out_once() {
+        let base = tempdir().unwrap();
+        let config_dir = base.path().join("oxagent");
+        let legacy_root = config_dir.join(LEGACY_ARTIFACTS_DIR);
+        let cell = cell_dir(&legacy_root, "run-1", "run-1:agent:pagoda");
+        std::fs::create_dir_all(&cell).unwrap();
+        std::fs::write(
+            cell.join(MANIFEST_FILE),
+            "{\"captured_at\":\"\",\"files\":[]}",
+        )
+        .unwrap();
+
+        assert_eq!(migrate_legacy_root(&config_dir), None);
+        assert!(
+            !config_dir.join(LEGACY_ARTIFACTS_DIR).exists(),
+            "the legacy tree must be gone after the move"
+        );
+        let manifest =
+            read_cell_manifest(&artifacts_root(&config_dir), "run-1", "run-1:agent:pagoda")
+                .unwrap()
+                .expect("a moved manifest stays readable at the new root");
+        assert!(manifest.files.is_empty());
+        // Idempotent: nothing left to move, and a second call is not an error.
+        assert_eq!(migrate_legacy_root(&config_dir), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_the_new_root_is_retired_not_moved_through() {
+        let base = tempdir().unwrap();
+        let config_dir = base.path().join("oxagent");
+        let root = artifacts_root(&config_dir);
+        std::fs::create_dir_all(cell_dir(&root, "run-1", "run-1:agent:pagoda")).unwrap();
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let legacy = config_dir.join(LEGACY_ARTIFACTS_DIR);
+        std::os::unix::fs::symlink(&root, &legacy).unwrap();
+
+        // An alias onto the new root holds no captures of its own: retiring it
+        // must not walk into the store it points at.
+        assert_eq!(migrate_legacy_root(&config_dir), None);
+        assert!(
+            std::fs::symlink_metadata(&legacy).is_err(),
+            "the alias must be removed"
+        );
+        assert!(
+            cell_dir(&root, "run-1", "run-1:agent:pagoda").is_dir(),
+            "the runs behind the alias must be untouched"
+        );
+
+        // An alias to somewhere else is reported, never moved through.
+        let elsewhere = base.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &legacy).unwrap();
+        assert_eq!(migrate_legacy_root(&config_dir), Some(legacy.clone()));
+        assert!(std::fs::symlink_metadata(&legacy).is_ok());
+    }
+
+    #[test]
+    fn an_existing_new_root_takes_the_runs_it_does_not_hold() {
+        let base = tempdir().unwrap();
+        let config_dir = base.path().join("oxagent");
+        let legacy_root = config_dir.join(LEGACY_ARTIFACTS_DIR);
+        let root = artifacts_root(&config_dir);
+        // A build from before the move captured run-a; the new root was created
+        // when run-b was captured after it.
+        let legacy_cell = cell_dir(&legacy_root, "run-a", "run-a:agent:pagoda");
+        std::fs::create_dir_all(&legacy_cell).unwrap();
+        std::fs::write(
+            legacy_cell.join(MANIFEST_FILE),
+            "{\"captured_at\":\"\",\"files\":[]}",
+        )
+        .unwrap();
+        let new_cell = cell_dir(&root, "run-b", "run-b:agent:pagoda");
+        std::fs::create_dir_all(&new_cell).unwrap();
+        std::fs::write(
+            new_cell.join(MANIFEST_FILE),
+            "{\"captured_at\":\"\",\"files\":[]}",
+        )
+        .unwrap();
+
+        assert_eq!(migrate_legacy_root(&config_dir), None);
+        assert!(
+            read_cell_manifest(&root, "run-a", "run-a:agent:pagoda")
+                .unwrap()
+                .is_some(),
+            "the older run is served from the new root after the move"
+        );
+        assert!(
+            read_cell_manifest(&root, "run-b", "run-b:agent:pagoda")
+                .unwrap()
+                .is_some(),
+            "the run already at the new root is untouched"
+        );
+        assert!(
+            !config_dir.join(LEGACY_ARTIFACTS_DIR).exists(),
+            "an emptied legacy tree is removed"
+        );
+    }
+
+    #[test]
+    fn a_run_directory_in_both_roots_is_reported_not_merged() {
+        let base = tempdir().unwrap();
+        let config_dir = base.path().join("oxagent");
+        let legacy_root = config_dir.join(LEGACY_ARTIFACTS_DIR);
+        let root = artifacts_root(&config_dir);
+        for (store, cell_id) in [(&legacy_root, "run-a:old"), (&root, "run-a:new")] {
+            let cell = cell_dir(store, "run-a", cell_id);
+            std::fs::create_dir_all(&cell).unwrap();
+            std::fs::write(
+                cell.join(MANIFEST_FILE),
+                "{\"captured_at\":\"\",\"files\":[]}",
+            )
+            .unwrap();
+        }
+
+        assert_eq!(
+            migrate_legacy_root(&config_dir),
+            Some(config_dir.join(LEGACY_ARTIFACTS_DIR)),
+            "a run held by both roots is reported, so the operator hears about it"
+        );
+        assert!(
+            read_cell_manifest(&root, "run-a", "run-a:new")
+                .unwrap()
+                .is_some(),
+            "the new root keeps its own copy"
+        );
+        assert!(
+            read_cell_manifest(&root, "run-a", "run-a:old")
+                .unwrap()
+                .is_none(),
+            "cells are never merged into a run directory the new root owns"
+        );
     }
 
     #[test]

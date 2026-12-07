@@ -21,6 +21,7 @@
 // whatever partial text accumulated.
 
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { fetchLiveTurn } from "../api.js";
 import { isLiveStreamStatus, selectedSession, state } from "./core.js";
 import { absoluteHistoryLength } from "./history-window.js";
 import { requestRender, requestTranscriptRender, requestChatRender, requestBenchTranscriptRender, requestSidebarRender, maybeRender } from "./render-scheduling.js";
@@ -285,7 +286,96 @@ export function attachRunStream(sessionId, runId) {
     .finally(() => {
       attachInFlight.delete(sessionId);
     });
+  // Seed the bubble with what already streamed before this client arrived.
+  void fetchLiveTurn(sessionId)
+    .then((snapshot) => seedLiveTurn(sessionId, snapshot))
+    .catch(() => {
+      // A snapshot read is an enhancement; the live tail still arrives.
+    });
   scheduleRender();
+}
+
+/// Paint the in-flight turn a client joined mid-flight (`GET /oxloop/live`).
+///
+/// Reasoning and content deltas are transient, so an attach has no history to
+/// replay: without this the bubble stays empty until the next token, and the
+/// first delta that arrives carries only the agent's bounded prefix — the text
+/// then appears to start mid-stream. The seed paints the turn's own rows, oldest
+/// first, each with the age its first delta carried, so a pane reopened after a
+/// long think shows the whole thought instead of only the phase that was open
+/// when it came back. When the gateway had to drop rows to stay inside its
+/// bound, the bubble says so rather than letting a trimmed thought read as one
+/// that began mid-sentence.
+///
+/// Never clobbers live text: a delta that beat this read already owns the row.
+export function seedLiveTurn(sessionId, snapshot) {
+  if (!snapshot) return;
+  const s = streamFor(sessionId);
+  if (!s || (s.events || []).length > 0) return;
+  const now = Date.now();
+  const phaseAge = Number.isFinite(snapshot.elapsed_ms)
+    ? Math.max(0, snapshot.elapsed_ms)
+    : 0;
+  const rows = Array.isArray(snapshot.rows) ? snapshot.rows : [];
+  if (rows.length) {
+    if (snapshot.dropped_rows > 0 || rows.some((row) => row.truncated)) {
+      foldEventRow(s, {
+        kind: "advisory",
+        text: "Earlier text from this turn was not retained — these rows are the newest the gateway still holds.",
+      });
+    }
+    for (const row of rows) {
+      const age = Number.isFinite(row.elapsed_ms) ? Math.max(0, row.elapsed_ms) : 0;
+      if (row.kind === "content") seedTextRow(s, row.text, now - age);
+      else seedReasoningRow(s, row.text, row.chars, now - age, now);
+    }
+  } else {
+    // A gateway that carries only the open phase: paint it alone.
+    if (snapshot.reasoning) {
+      seedReasoningRow(s, snapshot.reasoning, snapshot.reasoning_chars, now - phaseAge, now);
+    }
+    if (snapshot.content) seedTextRow(s, snapshot.content, now);
+  }
+  s.status = seededStatus(snapshot.phase);
+  s.lastEventAt = now;
+  s.rowsStructureDirty = true;
+  maybeReparseStreaming(s, true);
+  scheduleRender();
+}
+
+/// One seeded reasoning row. `startedAt` is the row's own first delta, which is
+/// where the think row's clock reads from.
+function seedReasoningRow(s, text, chars, startedAt, lastDeltaAt) {
+  const row = foldEventRow(s, { kind: "reasoning", text: "", parsed: "", stats: null });
+  row.traceKey = `reasoning:live:${s.sessionId}:${s.events.length - 1}`;
+  row.text = text;
+  row.textDirty = true;
+  row.stats = {
+    chars: Number.isFinite(chars) ? chars : text.length,
+    startedAt,
+    lastDeltaAt,
+  };
+  // The compat fields describe the newest reasoning row, which is what the
+  // legacy whole-run shape reads.
+  s.reasoning = text;
+  s.reasoningStats = row.stats;
+}
+
+/// One seeded answer row.
+function seedTextRow(s, text, startedAt) {
+  const row = foldEventRow(s, { kind: "text", text: "", parsedText: "", parsedAt: 0 });
+  row.text = text;
+  row.textDirty = true;
+  row.stats = { startedAt, lastDeltaAt: startedAt };
+  s.content = text;
+}
+
+/// The reducer's own status vocabulary for a seeded snapshot's phase name.
+function seededStatus(phase) {
+  if (phase === "reasoning") return "reasoning";
+  if (phase === "writing") return "streaming";
+  if (phase === "executing") return "executing";
+  return "thinking";
 }
 
 /// Fire an OS notification + in-app toast when a run finishes while the
@@ -1841,9 +1931,18 @@ function handleActivity(s, activity) {
       row.textDirty = true;
       {
         const now = Date.now();
+        // The phase's own clock. The emitter stamps `elapsed_ms` (time since
+        // this reasoning phase's first chunk), so a row built after attaching
+        // mid-phase — a reopened bench transcript, a reloaded window adopting a
+        // live run — dates the phase by when the model started thinking, not by
+        // when this client happened to subscribe. A frame without the stamp
+        // (older gateway) keeps the historical reading: clock starts here.
+        const phaseAge = Number.isFinite(activity.elapsed_ms)
+          ? Math.max(0, activity.elapsed_ms)
+          : 0;
         row.stats = {
           chars: (activity.delta || "").length + (row.stats?.chars || 0),
-          startedAt: row.stats?.startedAt ?? now,
+          startedAt: row.stats?.startedAt ?? now - phaseAge,
           lastDeltaAt: now,
         };
         // The run-level mirror powers the usage line + settled label for

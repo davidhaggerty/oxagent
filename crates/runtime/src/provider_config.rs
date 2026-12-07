@@ -243,6 +243,7 @@ async fn write_profile(
             agent.behavior.context_window_tokens.map(|v| v as i64),
             agent.provider.stream_output_char_cap.map(|v| v as i64),
             agent.provider.stream_stall_seconds.map(|v| v as i64),
+            agent.behavior.turn_text_char_cap.map(|v| v as i64),
         )
         .await
 }
@@ -349,6 +350,9 @@ fn row_to_profile(row: &ProviderProfileRow) -> Result<AgentConfig> {
             inline_images: row.inline_images != 0,
             system_prompt_ids: parse_json_array(&row.system_prompt_ids_json),
             resolved_system_prompt: None,
+            turn_text_char_cap: row
+                .turn_text_char_cap
+                .and_then(|cap| usize::try_from(cap).ok()),
             context_window_tokens: row
                 .context_window_tokens
                 .filter(|v| *v > 0)
@@ -773,6 +777,36 @@ mod tests {
         assert_eq!(
             config.multi_agent.agents["blank_profile"].name,
             "blank_profile"
+        );
+    }
+
+    #[tokio::test]
+    async fn turn_text_cap_round_trips_through_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_sqlite(dir.path().join("memory.db"))
+            .await
+            .unwrap();
+        let mut config = config_with_connection_and_profiles();
+        config
+            .multi_agent
+            .agents
+            .get_mut("deepseek_flash")
+            .unwrap()
+            .behavior
+            .turn_text_char_cap = Some(0);
+
+        hydrate_providers(&mut config, &store).await.unwrap();
+        assert_eq!(
+            config.multi_agent.agents["deepseek_flash"]
+                .behavior
+                .turn_text_char_cap,
+            Some(0)
+        );
+        assert_eq!(
+            config.multi_agent.agents["deepseek_pro"]
+                .behavior
+                .turn_text_char_cap,
+            None
         );
     }
 

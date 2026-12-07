@@ -275,6 +275,7 @@ export function taskToEditorSeed(task) {
     fixture_kind: task.fixture_kind || "inline",
     fixture_ref: task.fixture_ref || "",
     max_iterations: task.max_iterations ?? 2,
+    turn_text_char_cap: task.turn_text_char_cap ?? null,
     timeout_seconds: task.timeout_seconds ?? 300,
     description: task.description || "",
     extra_scoring_rules,
@@ -630,6 +631,7 @@ export function benchmarkTaskField(index, task = null) {
           <label>Max iterations <small>· OxLoop turns (1–200)</small><input name="task-max-iterations" type="number" min="1" max="200" value="${esc(String(maxIterations))}" title="How many OxLoop turns the agent gets for this task"></label>
           <label>Task timeout <small>· seconds (1–14400, up to 4 h)</small><input name="task-timeout" type="number" min="1" max="14400" value="${esc(String(taskTimeout))}" title="Wall-clock timeout for the whole task"></label>
         </div>
+        <label>Retained turn text (bytes)<input name="task-turn-text-cap" type="number" min="0" max="8000000" step="1" value="${esc(task?.turn_text_char_cap ?? "")}" placeholder="inherit model"><span class="hint">Per field in OxLoop. Blank inherits; 0 uses the host ceiling.</span></label>
       </div>
     </details>
     <!-- The capabilities (the tool and skill chips) are the LAST block before
@@ -833,6 +835,8 @@ export async function createBenchmark(form, data, runImmediately, submitValue = 
     // keep an edited task's tuning instead of silently resetting it).
     const maxIterations = Number(el.querySelector('[name="task-max-iterations"]')?.value);
     const taskTimeout = Number(el.querySelector('[name="task-timeout"]')?.value);
+    const turnTextCap = el.querySelector('[name="task-turn-text-cap"]')?.value.trim();
+    if (turnTextCap) task.turn_text_char_cap = Number(turnTextCap);
     if (Number.isFinite(maxIterations) && maxIterations >= 1) task.max_iterations = Math.min(200, maxIterations);
     if (Number.isFinite(taskTimeout) && taskTimeout >= 1) task.timeout_seconds = Math.min(14400, taskTimeout);
     return task;
@@ -888,6 +892,7 @@ export async function createBenchmark(form, data, runImmediately, submitValue = 
             verification_commands: task.verification_commands || [],
             scoring_rules: mergeScoringRules(task.scoring_rules, scoringPayload(task)),
             max_iterations: task.max_iterations ?? 2,
+            turn_text_char_cap: task.turn_text_char_cap ?? null,
             timeout_seconds: task.timeout_seconds ?? 300,
             protected_paths: task.protected_paths || [".git"],
             command_policy: task.command_policy || [],

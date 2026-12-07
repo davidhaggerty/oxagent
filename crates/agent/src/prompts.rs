@@ -224,33 +224,32 @@ mod advisory_repeat_detailed_tests {
     }
 
     #[test]
-    fn stall_nudge_names_the_class_the_blocker_route_and_the_report_line() {
-        // The failure-class stall nudge must give a delegated seat three moves:
-        // stop retrying the class, post the blocker where its planner reads it,
-        // and end with the report line the planner parses.
+    fn stall_nudge_names_the_class_and_keeps_the_run_working() {
+        // The guard cannot tell a wall from a normal test-and-fix stretch, so
+        // the nudge names the repeated failure and the way out of it without
+        // ever licensing the model to end the task early.
         let text = failure_signature_stall(
             "process_exec git",
             "fatal: not a git repository: (null)",
-            3,
+            6,
             true,
         );
         assert!(text.contains("`process_exec git`"), "{text}");
         assert!(text.contains("fatal: not a git repository"), "{text}");
-        assert!(text.contains("failed 3 times"), "{text}");
+        assert!(text.contains("failed 6 times"), "{text}");
         assert!(text.contains("swarm_channel {action:\"post\"}"), "{text}");
+        // Advisory only: a mandated `BLOCKED — finished: …` line turns one
+        // stubborn call class into an ended run with work still remaining.
+        assert!(!text.contains("BLOCKED"), "{text}");
         assert!(
-            text.contains(
-                "BLOCKED — finished: <what you completed> | remaining: <what is left> | next:"
-            ),
-            "{text}"
+            text.to_lowercase().contains("do not end the task early"),
+            "the directive keeps working: {text}"
         );
-        assert!(text.contains("iteration boundary"), "{text}");
 
         // A run with no wave channel is not told to call a tool it does not
-        // have; the report line still applies.
-        let solo = failure_signature_stall("read", "no such file", 4, false);
+        // have.
+        let solo = failure_signature_stall("read", "no such file", 6, false);
         assert!(!solo.contains("swarm_channel"), "{solo}");
-        assert!(solo.contains("BLOCKED —"), "{solo}");
     }
 }
 
@@ -261,9 +260,14 @@ mod advisory_repeat_detailed_tests {
 /// retrying one wall as `git show`, `git status`, `git log`, `git --git-dir …`
 /// escapes them entirely (observed live: seven retries plus eight policy
 /// denials, zero nudge events). This text rides the guard that groups by (tool
-/// class, first error line) and names the three moves that actually unblock a
-/// delegated seat: post the blocker where the planner reads it, stop retrying
-/// the class, and end with the report line the planner parses.
+/// class, failure line) and names the move that unblocks it: change the
+/// approach, the inputs, or the tool — never the flags.
+///
+/// Advisory, not a stop order. The guard cannot tell a wall from an ordinary
+/// test-and-fix stretch, so the nudge never authorizes quitting the task: a
+/// run with budget left and work remaining keeps working. Reporting a blocker
+/// stays an option the model reaches on its own, and a delegated seat is told
+/// where its planner reads it.
 pub(crate) fn failure_signature_stall(
     tool_class: &str,
     error_line: &str,
@@ -271,24 +275,74 @@ pub(crate) fn failure_signature_stall(
     has_wave_channel: bool,
 ) -> String {
     let mut text = format!(
-        "`{tool_class}` has now failed {repeats} times in a row the same way — first error: \
-         \"{error_line}\". Changing the flags is not changing the approach: this class of call \
-         keeps failing for the same reason, so stop retrying it."
+        "`{tool_class}` has now failed {repeats} times with the same result — its latest output \
+         still ends with \"{error_line}\". Changing the flags is not changing the approach: \
+         something about how this class of call is being made is wrong, so treat the repeated \
+         line as the thing to explain, not the call to retry."
     );
     if has_wave_channel {
         text.push_str(
-            " Post the blocker to your planner and siblings with `swarm_channel {action:\"post\"}` \
-             — one short note saying what failed, what you tried, and what you need. Replies \
-             reach you as notes at your next iteration boundary.",
+            " If you are stuck on it, post what failed, what you tried, and what you need with \
+             `swarm_channel {action:\"post\"}` so your planner can help; replies reach you as \
+             notes at your next iteration boundary.",
         );
     }
     text.push_str(
-        " Then finish with a blocked report on its own last line, exactly: \
-         `BLOCKED — finished: <what you completed> | remaining: <what is left> | next: <the one \
-         thing that would unblock you>`. Your planner reads that line to consult or re-delegate; \
-         a silent retry loop gives it nothing.",
+        " Then either fix the real cause (different input, different tool, or a read of the \
+         failing state first) or, if the work genuinely cannot proceed that way, say what is \
+         blocked and what you tried and continue with what you can still do. Do not end the \
+         task early over one stubborn call while other work remains.",
     );
     text
+}
+
+pub(crate) const REASONING_CONTINUATION_PREFIX: &str = "[OxLoop reasoning continuation]";
+
+/// Continue a closed turn without changing the provider's thinking settings.
+pub(crate) fn reasoning_runaway_nudge(reasoning_tokens: Option<u64>, attempt: u8) -> String {
+    let spend = reasoning_tokens
+        .map(|tokens| format!(" after {tokens} reasoning tokens"))
+        .unwrap_or_default();
+    format!(
+        "{REASONING_CONTINUATION_PREFIX} The previous turn ended{spend} with no answer and no \
+         tool call (attempt {attempt}). Continue from the retained assistant notes if present. \
+         Do not restart the plan or repeat analysis that is already settled. Keep reasoning if \
+         needed, then act or answer when ready."
+    )
+}
+
+/// The turn-watchdog nudge: the previous attempt was aborted at
+/// `[agent.loop] max_turn_seconds`, so this retry has to fit the same wall
+/// clock. A directive, not a failure — the run continues.
+pub(crate) fn turn_watchdog_nudge(attempt: u8) -> String {
+    format!(
+        "Your previous turn was aborted by the harness wall-clock limit \
+         (agent.loop.max_turn_seconds) before it returned anything usable (watchdog retry \
+         {attempt}). That limit bounds one attempt, not the task: the run continues and the \
+         work still matters. Take it in smaller turns — one tool call per turn, `write` the \
+         file you already decided on instead of re-deriving the plan, and keep the thinking \
+         short enough that the response lands well inside the limit. If the provider is slow \
+         or queued, prefer a narrow call (one `read`, one `grep`, one `process_exec`) over a \
+         single long multi-call turn."
+    )
+}
+
+/// The watchdog directive is pinned beside the spiral pair: both exist so a
+/// spent harness budget reaches the model as an instruction instead of a run
+/// verdict.
+#[cfg(test)]
+mod turn_watchdog_nudge_tests {
+    use super::turn_watchdog_nudge;
+
+    #[test]
+    fn the_watchdog_nudge_names_the_key_and_the_continuation() {
+        let text = turn_watchdog_nudge(1);
+        assert!(text.contains("agent.loop.max_turn_seconds"), "{text}");
+        assert!(text.contains("watchdog retry 1"), "{text}");
+        // The promise that makes it a nudge: the run is still going.
+        assert!(text.contains("the run continues"), "{text}");
+        assert!(text.contains("one tool call per turn"), "{text}");
+    }
 }
 
 /// The failed-mutation re-issue reminder: this exact mutating call errored

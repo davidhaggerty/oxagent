@@ -248,17 +248,17 @@ async fn creating_a_fixture_backed_suite_materializes_its_fixture() {
     let definition = broker
         .create_benchmark(BenchmarkCreateRequest {
             new_id: None,
-            template: Some(benchmarks::OXHARNESS_6_ID.to_string()),
+            template: Some(benchmarks::LONG_HORIZON_AGENTIC_ID.to_string()),
             definition: None,
             scaffold: None,
         })
         .await
         .unwrap();
-    assert_eq!(definition.benchmark_id, benchmarks::OXHARNESS_6_ID);
+    assert_eq!(definition.benchmark_id, benchmarks::LONG_HORIZON_AGENTIC_ID);
     assert!(
         workspace
             .path()
-            .join("fixtures/oxharness/exec/compute.py")
+            .join("fixtures/long-horizon-agentic/pyproject.toml")
             .is_file(),
         "the suite's fixture is materialized at create time"
     );
@@ -453,6 +453,7 @@ fn one_task(task_id: &str, prompt: &str) -> memory::BenchmarkTask {
     let now = chrono::Utc::now();
     memory::BenchmarkTask {
         additional_write_roots: Vec::new(),
+        turn_text_char_cap: None,
         render_check: None,
         task_id: task_id.to_string(),
         benchmark_id: "inc-bench".to_string(),
@@ -781,6 +782,7 @@ mod chat_e2e {
             _network_policy: NetworkPolicy,
             _temperature_override: Option<f32>,
             _max_iterations: Option<i64>,
+            _turn_text_char_cap: Option<usize>,
             _reasoning_effort_override: Option<&str>,
             _builtin_tool_names: &[&'static str],
             _attachments: &[MessageAttachment],

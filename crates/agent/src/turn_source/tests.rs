@@ -153,11 +153,18 @@ impl LLMProvider for TerminalUsageProvider {
     }
 }
 
-/// Clone a `shared::error::Error` by stringifying it, for replaying a
-/// scripted error across a stream.
+// Preserve variants exercised by stream tests; unrelated errors only need
+// their diagnostic text.
 fn clone_error(e: &Error) -> Error {
     match e {
         Error::Llm(msg) => Error::Llm(msg.clone()),
+        Error::StreamOutputLimit {
+            emitted_bytes,
+            cap_bytes,
+        } => Error::StreamOutputLimit {
+            emitted_bytes: *emitted_bytes,
+            cap_bytes: *cap_bytes,
+        },
         other => Error::Llm(other.to_string()),
     }
 }
@@ -224,6 +231,7 @@ fn content_then_terminal_usage() -> Vec<Result<ChatChunk>> {
 async fn streaming_turn_captures_terminal_usage_chunk() {
     let provider = Arc::new(TerminalUsageProvider::new(content_then_terminal_usage()));
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -277,6 +285,7 @@ async fn streaming_turn_keeps_reasoning_usage_when_total_is_zero() {
         },
     })];
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: Arc::new(TerminalUsageProvider::new(chunks)),
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -371,6 +380,7 @@ async fn streaming_turn_measures_reasoning_duration() {
     }
 
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: Arc::new(DelayedReasoningProvider),
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -464,6 +474,7 @@ async fn streaming_turn_drops_an_echoed_reasoning_placeholder() {
     }
 
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: Arc::new(EchoPlaceholderProvider),
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -597,6 +608,7 @@ async fn streaming_turn_measures_split_phase_stream_windows() {
     }
 
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: Arc::new(SplitPhaseProvider),
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -692,6 +704,7 @@ async fn whole_turn_reports_no_stream_windows() {
         }
     }
     let source = WholeTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: Arc::new(WholeProvider),
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -719,6 +732,7 @@ fn timing_default_fields(timing: &super::TurnStreamTiming) -> [Option<u64>; 5] {
 async fn streaming_turn_reasoning_ms_none_without_reasoning() {
     // Content-only stream: no reasoning phase, no duration to report.
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: Arc::new(TerminalUsageProvider::new(content_then_terminal_usage())),
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -741,6 +755,7 @@ async fn whole_turn_cancellation_interrupts_an_inflight_provider_call() {
     );
     let cancellation = Arc::new(AtomicBool::new(false));
     let source = WholeTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: cancellation.clone(),
         binding_cancellation: None,
@@ -774,6 +789,7 @@ async fn whole_turn_cancel_reports_how_long_it_waited() {
         TerminalUsageProvider::new(Vec::new()).with_chat_delay(std::time::Duration::from_secs(30)),
     );
     let source = WholeTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: cancellation.clone(),
         binding_cancellation: None,
@@ -808,6 +824,7 @@ async fn streaming_turn_cancel_reports_how_long_it_waited() {
             .with_stream_delay(std::time::Duration::from_secs(30)),
     );
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: cancellation.clone(),
         binding_cancellation: None,
@@ -844,6 +861,7 @@ async fn whole_turn_watchdog_fires_on_stalled_provider() {
         TerminalUsageProvider::new(Vec::new()).with_chat_delay(std::time::Duration::from_secs(30)),
     );
     let source = WholeTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -867,6 +885,7 @@ async fn streaming_turn_watchdog_fires_on_stalled_stream_open() {
             .with_stream_delay(std::time::Duration::from_secs(30)),
     );
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -889,6 +908,7 @@ async fn streaming_turn_watchdog_fires_mid_drain() {
     // the drain loop is bounded too.
     let provider = Arc::new(StalledStreamProvider);
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -902,6 +922,55 @@ async fn streaming_turn_watchdog_fires_mid_drain() {
         if message.contains("Turn watchdog fired")),
         "watchdog must fail the mid-drain stall"
     );
+}
+
+#[tokio::test]
+async fn local_reasoning_stream_can_outlive_tripled_turn_budget() {
+    use std::time::Duration;
+
+    let timeout = Duration::from_millis(100);
+    assert_eq!(
+        effective_turn_timeout(Some(timeout), ProviderType::Local),
+        Some(timeout * 3)
+    );
+    assert_eq!(
+        effective_turn_timeout(Some(timeout), ProviderType::Cloud),
+        Some(timeout)
+    );
+    let reasoning = ChatChunk {
+        delta: ChatDelta {
+            reasoning_content: Some("still thinking ".to_string()),
+            content: None,
+            tool_calls: None,
+            role: None,
+        },
+        finish_reason: None,
+        tool_calls: None,
+        reasoning_content: None,
+        usage: TokenUsage::default(),
+    };
+    let mut script = vec![reasoning; 9];
+    script.extend(
+        content_then_terminal_usage()
+            .into_iter()
+            .map(Result::unwrap),
+    );
+    let provider = PacedStreamProvider {
+        provider_type: ProviderType::Local,
+        ..PacedStreamProvider::new(script, Duration::from_millis(45))
+    };
+    let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
+        llm: Arc::new(provider),
+        cancellation: Arc::new(AtomicBool::new(false)),
+        binding_cancellation: None,
+        emitter: ActivityEmitter::none(),
+        turn_deadline: Some(timeout),
+        stream_waiting: StreamWaitingPolicy::for_tests(),
+    };
+    let turn = source.fetch_turn(&[], &[], ToolChoice::Auto).await.unwrap();
+    assert_eq!(turn.content, "Hello, world");
+    assert_eq!(turn.reasoning_content.unwrap(), "still thinking ".repeat(9));
 }
 
 #[tokio::test]
@@ -938,6 +1007,7 @@ async fn streaming_turn_usage_zero_when_provider_sends_none() {
     ];
     let provider = Arc::new(TerminalUsageProvider::new(chunks));
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -959,8 +1029,49 @@ async fn streaming_turn_usage_zero_when_provider_sends_none() {
 }
 
 #[tokio::test]
+async fn stream_cutoff_retains_text_but_discards_incomplete_tool_batch() {
+    let chunks = vec![
+        Ok(ChatChunk {
+            delta: ChatDelta {
+                content: Some("partial answer".into()),
+                reasoning_content: Some("planning notes".into()),
+                tool_calls: None,
+                role: None,
+            },
+            finish_reason: None,
+            tool_calls: Some(vec![shared::types::ToolCall {
+                id: "call_partial_batch".into(),
+                name: "read".into(),
+                arguments: serde_json::json!({"path": "README.md"}),
+            }]),
+            reasoning_content: None,
+            usage: TokenUsage::default(),
+        }),
+        Err(Error::StreamOutputLimit {
+            emitted_bytes: 2_001,
+            cap_bytes: 2_000,
+        }),
+    ];
+    let source = StreamingTurn {
+        text_cap_bytes: 4_000,
+        llm: Arc::new(TerminalUsageProvider::new(chunks)),
+        cancellation: Arc::new(AtomicBool::new(false)),
+        binding_cancellation: None,
+        emitter: ActivityEmitter::none(),
+        turn_deadline: None,
+        stream_waiting: StreamWaitingPolicy::for_tests(),
+    };
+    let turn = source.fetch_turn(&[], &[], ToolChoice::Auto).await.unwrap();
+    assert!(turn.text_truncated);
+    assert_eq!(turn.stream_cap_bytes, Some(2_000));
+    assert_eq!(turn.content, "partial answer");
+    assert_eq!(turn.reasoning_content.as_deref(), Some("planning notes"));
+    assert!(turn.tool_calls.is_empty());
+}
+
+#[tokio::test]
 async fn streaming_turn_bounds_pathological_provider_text() {
-    let oversized = "🙂".repeat(MAX_MODEL_TEXT_CHARS);
+    let oversized = "🙂".repeat(shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP);
     let chunks = vec![Ok(ChatChunk {
         delta: ChatDelta {
             content: Some(oversized),
@@ -975,6 +1086,7 @@ async fn streaming_turn_bounds_pathological_provider_text() {
     })];
     let provider = Arc::new(TerminalUsageProvider::new(chunks));
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -989,7 +1101,7 @@ async fn streaming_turn_bounds_pathological_provider_text() {
         .expect("stream should complete");
 
     assert!(turn.text_truncated);
-    assert!(turn.content.len() <= MAX_MODEL_TEXT_CHARS);
+    assert!(turn.content.len() <= shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP);
     assert!(turn.content.is_char_boundary(turn.content.len()));
 }
 
@@ -1066,6 +1178,7 @@ async fn streaming_turn_bounds_live_accumulated_snapshots() {
         Default::default(),
     );
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -1092,6 +1205,7 @@ async fn streaming_turn_respects_mid_stream_cancellation() {
     let provider = Arc::new(TerminalUsageProvider::new(content_then_terminal_usage()));
     let cancellation = Arc::new(AtomicBool::new(false));
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: cancellation.clone(),
         binding_cancellation: None,
@@ -1127,6 +1241,7 @@ async fn streaming_turn_respects_mid_stream_cancellation() {
 struct PacedStreamProvider {
     script: Arc<Vec<ChatChunk>>,
     pace: std::time::Duration,
+    provider_type: ProviderType,
 }
 
 impl PacedStreamProvider {
@@ -1134,6 +1249,7 @@ impl PacedStreamProvider {
         Self {
             script: Arc::new(script),
             pace,
+            provider_type: ProviderType::Cloud,
         }
     }
 }
@@ -1177,7 +1293,7 @@ impl LLMProvider for PacedStreamProvider {
         "test"
     }
     fn provider_type(&self) -> ProviderType {
-        ProviderType::Cloud
+        self.provider_type
     }
     async fn health_check(&self) -> bool {
         true
@@ -1281,6 +1397,7 @@ async fn streaming_turn_announces_output_silence_as_stream_waiting() {
     ));
     let (emitter, events) = capturing_emitter();
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -1335,6 +1452,7 @@ async fn streaming_turn_announces_a_wait_before_the_stream_opens() {
     ));
     let (emitter, events) = capturing_emitter();
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -1390,6 +1508,7 @@ async fn streaming_turn_silence_clock_resets_on_output() {
     ));
     let (emitter, events) = capturing_emitter();
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,
@@ -1444,6 +1563,7 @@ async fn streaming_turn_never_announces_during_steady_output() {
     ));
     let (emitter, events) = capturing_emitter();
     let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
         llm: provider,
         cancellation: Arc::new(AtomicBool::new(false)),
         binding_cancellation: None,

@@ -141,6 +141,11 @@ pub struct TransportState {
     /// Channel-level sequence + replay ring (`crate::event_bus::BusReplay`)
     /// backing the global `/api/v1/events` surface's cursor replay.
     pub bus_replay: Arc<crate::event_bus::BusReplay>,
+    /// The in-flight turn's accumulated text per session
+    /// (`crate::live_turn`), folded from the bus so a client that attaches
+    /// mid-turn can seed its live bubble instead of waiting for the next
+    /// token. Gateway memory only: a restart empties it.
+    pub live_turns: Arc<crate::live_turn::LiveTurnRegistry>,
     /// Per-tab canvas artifact tickets (`crate::canvas_tickets`): the
     /// credential an artifact document is loaded with, so a generated page
     /// gets its own origin (and its own CSP) instead of inheriting the app's.
@@ -153,13 +158,13 @@ pub struct TransportState {
     /// at most one loopback callback listener at a time, replaced on
     /// re-start, its outcome surfaced through the status route.
     pub chatgpt_auth: Arc<crate::http::chatgpt_auth::ChatGptAuthFlows>,
-    /// Where benchmark cells' captured artifacts live for this gateway:
-    /// `<config dir>/benchmark-artifacts`. Derived from `config_path`'s parent
-    /// (the same directory the runner resolves through
-    /// `config::platform_config_dir()` in every normal install and every
-    /// isolated dev instance), so the reader and the writer agree — and a test
-    /// state built on a temp config dir reads a temp artifact root instead of
-    /// the operator's.
+    /// Where benchmark cells' captured artifacts live for this gateway: the
+    /// config dir's sibling (`<config dir's parent>/oxagent-artifacts`), derived
+    /// from `config_path`'s parent so the reader and the runner agree — and a
+    /// test state built on a temp config dir reads a temp artifact root instead
+    /// of the operator's. The root is outside the config dir on purpose: the
+    /// store is captured model output, not credentials, and the config dir is
+    /// masked operator state.
     pub benchmark_artifacts_root: Arc<PathBuf>,
 }
 
@@ -220,11 +225,16 @@ impl TransportState {
             push_keys,
         ));
 
-        let artifacts_root = runtime::benchmarks::artifacts::artifacts_root(
-            config_path
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new(".")),
-        );
+        let config_dir = config_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        if let Some(legacy) = runtime::benchmarks::artifacts::migrate_legacy_root(config_dir) {
+            tracing::warn!(
+                legacy = %legacy.display(),
+                "benchmark artifacts from an earlier build are still inside the masked config dir"
+            );
+        }
+        let artifacts_root = runtime::benchmarks::artifacts::artifacts_root(config_dir);
 
         Self {
             config_path: Arc::new(config_path),
@@ -241,6 +251,7 @@ impl TransportState {
             bus_replay: Arc::new(crate::event_bus::BusReplay::new(
                 crate::event_bus::BUS_REPLAY_CAPACITY,
             )),
+            live_turns: Arc::new(crate::live_turn::LiveTurnRegistry::new()),
             canvas_tickets: Arc::new(crate::canvas_tickets::CanvasTickets::new()),
             push,
             chatgpt_auth: Arc::new(crate::http::chatgpt_auth::ChatGptAuthFlows::default()),
@@ -259,6 +270,13 @@ impl TransportState {
         let name = event.event().name.as_str();
         if crate::event_bus::is_channel_event(name) {
             self.bus_replay.record(seq, name, &event.data_json);
+        }
+        // The live-turn seed folds every per-run activity envelope: token
+        // deltas are excluded from the replay ring above (they are a firehose),
+        // but they are exactly what a client attaching mid-turn needs
+        // (`crate::live_turn`).
+        if name == crate::protocol::events::OXLOOP_EVENT {
+            self.live_turns.observe_frame(&event.data_json);
         }
         let _ = self.event_tx.send(event);
     }

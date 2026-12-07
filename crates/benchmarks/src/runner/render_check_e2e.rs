@@ -103,6 +103,7 @@ impl BenchmarkAgentInvoker for NudgeAgent {
         _network_policy: NetworkPolicy,
         _temperature_override: Option<f32>,
         _max_iterations: Option<i64>,
+        _turn_text_char_cap: Option<usize>,
         _reasoning_effort_override: Option<&str>,
         _builtin_tool_names: &[&'static str],
         _attachments: &[MessageAttachment],
@@ -183,6 +184,7 @@ async fn render_check_nudges_and_records_rounds() {
         attachments: vec![],
         allow_tools_on_image_turns: false,
         harness_features: Vec::new(),
+        turn_text_char_cap: None,
         render_check: Some(RenderCheckConfig {
             max_nudges: 2,
             files: vec!["pagoda.html".to_string()],
@@ -331,6 +333,7 @@ impl BenchmarkAgentInvoker for PageAgent {
         _network_policy: NetworkPolicy,
         _temperature_override: Option<f32>,
         _max_iterations: Option<i64>,
+        _turn_text_char_cap: Option<usize>,
         _reasoning_effort_override: Option<&str>,
         _builtin_tool_names: &[&'static str],
         _attachments: &[MessageAttachment],
@@ -408,6 +411,7 @@ async fn a_check_the_browser_could_not_finish_nudges_nobody() {
         attachments: vec![],
         allow_tools_on_image_turns: false,
         harness_features: Vec::new(),
+        turn_text_char_cap: None,
         render_check: Some(RenderCheckConfig {
             max_nudges: 2,
             files: vec!["pagoda.html".to_string()],

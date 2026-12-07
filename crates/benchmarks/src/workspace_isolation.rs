@@ -953,7 +953,7 @@ mod tests {
         // flipped 1/1 → 0/3 with no definition change). prepare_workspace
         // must fall through to the isolated copy strategy.
         let ws = TempDir::new().unwrap();
-        let fixture = ws.path().join("fixtures/harness-abilities/refactor");
+        let fixture = ws.path().join("fixtures/private-suite/refactor");
         fs::create_dir_all(fixture.join("src")).unwrap();
         fs::write(fixture.join("README.md"), "refactor fixture").unwrap();
         fs::write(fixture.join("src/config.py"), "RETRY_BUDGET = 3").unwrap();

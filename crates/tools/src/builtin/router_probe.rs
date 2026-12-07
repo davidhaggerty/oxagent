@@ -1,12 +1,12 @@
 //! `router_probe` — route messages through the live Brain Router engine.
 //!
-//! The harness-abilities probe tool: a benchmark cell (or any run wired with a
-//! router probe) calls it with a batch of messages and receives the production
-//! engine's decisions, one `S`/`B` line per message plus a `ROUTING:` line in
-//! the exact format the `router_probe_live_engine` task grades. The model
-//! transcribes the engine's decisions faithfully — the construct measured is
-//! live-engine agreement with the routing contract, not the model's own
-//! judgment (that is the sibling `router_route_correctness` task).
+//! The router-probe tool: a benchmark cell (or any run wired with a router
+//! probe) calls it with a batch of messages and receives the production
+//! engine's decisions, one `S`/`B` line per message plus a `ROUTING:` line. A
+//! suite that grades this construct opts in with the `"router_probe"` harness
+//! feature; the model transcribes the engine's decisions faithfully, so what is
+//! measured is live-engine agreement with the routing contract rather than the
+//! model's own judgment.
 //!
 //! The tool reads `ctx.router_probe` and returns a clear error when it is
 //! `None` (no live engine wired for this run — `[brain_router]` disabled or no

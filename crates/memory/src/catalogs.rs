@@ -121,6 +121,7 @@ impl Memory {
         context_window_tokens: Option<i64>,
         stream_output_char_cap: Option<i64>,
         stream_stall_seconds: Option<i64>,
+        turn_text_char_cap: Option<i64>,
     ) -> Result<()> {
         let Some(store) = self.sqlite_store() else {
             return if insert_only {
@@ -185,6 +186,7 @@ impl Memory {
                 context_window_tokens,
                 stream_output_char_cap,
                 stream_stall_seconds,
+                turn_text_char_cap,
             )
         })
         .await

@@ -591,7 +591,8 @@ const server = createServer((req, res) => {
       // children and the swarm Big Brain also run non-streaming — an instant
       // response made every "slow" swarm finish in <300ms, so the mid-run Stop
       // window never existed. 8s gives the Stop leg a stable in-flight run.
-      if (reasoning) setTimeout(respond, 2500);
+      if (userText.includes("benchmark-authoring slow")) setTimeout(respond, 5000);
+      else if (reasoning) setTimeout(respond, 2500);
       // Scope the non-stream slow delay to the delegated swarm task text
       // ("patch note slow: …"), NOT bare "slow": the router's classification
       // call embeds the user message, so a bare-"slow" match delayed the

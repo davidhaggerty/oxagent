@@ -92,23 +92,16 @@ const main = async () => {
       errState.retryAction === "discover-connection-models", `action=${errState.retryAction}`);
 
     // ── 4. The Retry itself must work: fix the URL, click the Retry button
-    // (not Detect), and the label flips to the truthful success line. Post-
-    // soak-F5, an endpoint that answers 200 with an unverified key reports
-    // "Endpoint reachable (API key not verified)." — only a key-verifying
-    // endpoint ever says "Connected". The old bare-/Connected\./ predicate
-    // could never pass against the fake provider and masked the very
-    // regression this drill guards.
+    // Retry must find models without claiming the fake endpoint verified a key.
     await page.locator('#modal input[name="base_url"]').fill(LIVE_URL);
     await page.locator('#connectionModelsLabel [data-action]').first().click();
-    await page.waitForFunction(
-      () => /^(connected|endpoint reachable)/i.test(document.querySelector("#connectionModelsLabel")?.innerText || ""),
-      null, { timeout: 15000 }
-    );
-    const okLabel = await page.evaluate(() => document.querySelector("#connectionModelsLabel")?.innerText?.slice(0, 100) || "");
-    check("Retry against the live endpoint reports success truthfully",
-      /^(Connected|Endpoint reachable)/i.test(okLabel), okLabel);
-    check("key claim is truthful (Connected ⇔ verified; unverified says reachable)",
-      /connected/i.test(okLabel) ? /API key verified/i.test(okLabel) : !/API key verified/i.test(okLabel), okLabel);
+    const discovered = await page.locator("#connectionModelsLabel")
+      .filter({ hasText: /\b[1-9]\d* models? detected\./i })
+      .waitFor({ state: "visible", timeout: 15000 }).then(() => true, () => false);
+    const okLabel = await page.locator("#connectionModelsLabel").innerText();
+    check("Retry against the live endpoint detects models", discovered, okLabel);
+    check("the fake catalog does not verify an API key",
+      /^Reachable — key not verified\./i.test(okLabel), okLabel);
 
     // ── 5. Save the connection: toast + return to the provider view.
     await page.locator('#modal input[name="display_name"]').fill(CONN_NAME);

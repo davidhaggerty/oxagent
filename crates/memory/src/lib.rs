@@ -620,6 +620,9 @@ pub struct BenchmarkTask {
     pub verification_commands: Vec<String>,
     pub scoring_rules: serde_json::Value,
     pub max_iterations: Option<i64>,
+    /// In-process OxLoop text retention override. The queue snapshot pins it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_text_char_cap: Option<usize>,
     pub timeout_seconds: Option<i64>,
     pub protected_paths: Vec<String>,
     #[serde(default)]
@@ -641,8 +644,8 @@ pub struct BenchmarkTask {
     /// Consult brokers are wired into the cell's RunBindings. Opting in
     /// (e.g. `["swarm"]`, `["consult"]`) wires the corresponding broker so a
     /// benchmark can measure ability *within* the harness: swarm delegation,
-    /// small-brain reach-up. The construct contract rides the
-    /// harness-abilities fixture definitions.
+    /// small-brain reach-up. The construct contract rides the suite's own task
+    /// prompts and fixtures.
     #[serde(default)]
     pub harness_features: Vec<String>,
     /// Optional render check for HTML-artifact tasks: after the agent's turn,

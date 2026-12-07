@@ -507,6 +507,9 @@ impl AgentPool {
         runtime.agent.loop_config.max_turns = agent_config.behavior.max_iterations;
         runtime.agent.max_history_window = agent_config.behavior.max_history_window;
         runtime.agent.max_tool_output_chars = agent_config.behavior.max_tool_output_chars;
+        if let Some(cap) = agent_config.behavior.turn_text_char_cap {
+            runtime.agent.loop_config.turn_text_char_cap = cap;
+        }
         runtime.agent.compact_mode = agent_config.behavior.compact_mode;
         runtime.agent.tool_use_policy = agent_config.behavior.tool_use_policy;
         runtime.agent.inline_images = agent_config.behavior.inline_images;
@@ -1044,6 +1047,7 @@ impl AgentPool {
         network_policy: shared::command_policy::NetworkPolicy,
         temperature_override: Option<f32>,
         max_iterations: Option<i64>,
+        turn_text_char_cap: Option<usize>,
         builtin_tool_names: &[&'static str],
         attachments: &[MessageAttachment],
         allow_tools_on_image_turns: bool,
@@ -1069,22 +1073,26 @@ impl AgentPool {
                 let catalog = managed
                     .tool_catalog
                     .filtered(|name| allowed_tools.iter().any(|allowed| allowed == name));
+                let mut scoped_config = scoped_benchmark_config(
+                    &managed.runtime_config,
+                    allowed_tools,
+                    allowed_skills,
+                    additional_write_roots,
+                    hermetic_instructions,
+                    command_policy,
+                    network_policy,
+                    max_iterations.or_else(|| {
+                        i64::try_from(managed.max_iterations.load(Ordering::Relaxed)).ok()
+                    }),
+                    builtin_tool_names,
+                    !attachments.is_empty(),
+                    allow_tools_on_image_turns,
+                );
+                if let Some(cap) = turn_text_char_cap {
+                    scoped_config.agent.loop_config.turn_text_char_cap = cap;
+                }
                 let mut scoped = Agent::new_with_catalog(
-                    Arc::new(scoped_benchmark_config(
-                        &managed.runtime_config,
-                        allowed_tools,
-                        allowed_skills,
-                        additional_write_roots,
-                        hermetic_instructions,
-                        command_policy,
-                        network_policy,
-                        max_iterations.or_else(|| {
-                            i64::try_from(managed.max_iterations.load(Ordering::Relaxed)).ok()
-                        }),
-                        builtin_tool_names,
-                        !attachments.is_empty(),
-                        allow_tools_on_image_turns,
-                    )),
+                    Arc::new(scoped_config),
                     provider,
                     Arc::clone(&managed.memory),
                     catalog,

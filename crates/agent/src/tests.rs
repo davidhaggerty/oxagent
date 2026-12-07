@@ -196,6 +196,82 @@ fn text_response(content: &str) -> ChatResponse {
     }
 }
 
+#[tokio::test]
+async fn output_guard_carries_reasoning_into_the_next_request() {
+    let dir = tempdir().unwrap();
+    let mut oversized = text_response("partial answer sentinel");
+    oversized.reasoning_content = Some(format!("planning sentinel {}", "think ".repeat(200_000)));
+    let llm = Arc::new(ScriptedProvider::new(vec![
+        oversized,
+        text_response("Finished."),
+    ]));
+    let agent = Agent::new(
+        Arc::new(test_config(dir.path())),
+        llm.clone(),
+        persistent_store(dir.path()).await,
+    )
+    .await
+    .unwrap();
+
+    agent
+        .process_message("guard-salvage".into(), "Explain this.", "cli", None, None)
+        .await
+        .unwrap();
+    let requests = llm.messages().await;
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[1].iter().any(|message| {
+            message.role == "assistant"
+                && matches!(&message.content, llm_providers::MessageContent::Text(text)
+                if text.contains("planning sentinel") && text.contains("partial answer sentinel"))
+        }),
+        "both bounded fields must reach the next provider request"
+    );
+}
+
+#[tokio::test]
+async fn closed_reasoning_turn_continues_in_the_next_provider_request() {
+    let dir = tempdir().unwrap();
+    let mut closed = text_response("");
+    closed.finish_reason = Some("length".to_string());
+    closed.reasoning_content = Some("Use the measured steel track radius".to_string());
+    let llm = Arc::new(ScriptedProvider::new(vec![
+        closed,
+        text_response("Finished."),
+    ]));
+    let agent = Agent::new(
+        Arc::new(test_config(dir.path())),
+        llm.clone(),
+        persistent_store(dir.path()).await,
+    )
+    .await
+    .unwrap();
+
+    let response = agent
+        .process_message(
+            "continue-reasoning".into(),
+            "Explain this.",
+            "cli",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.content, "Finished.");
+    let requests = llm.messages().await;
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].iter().any(|message| message.role == "assistant"
+        && message
+            .content
+            .text_content()
+            .contains("Use the measured steel track radius")));
+    assert!(requests[1].iter().any(|message| message.role == "system"
+        && message
+            .content
+            .text_content()
+            .contains("Keep reasoning if needed")));
+}
+
 /// The same plain text response, but reporting token counts — the suite uses
 /// this to prove an accounting path ran, so the numbers are the assertion.
 fn text_response_with_usage(

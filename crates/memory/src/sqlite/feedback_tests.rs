@@ -339,6 +339,7 @@ fn v45_migration_adds_context_window_tokens_to_provider_profiles() {
             Some(1_000_000),
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(

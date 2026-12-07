@@ -38,6 +38,7 @@ fn key_request(
         system_prompt_ids: None,
         connection: None,
         context_window_tokens: None,
+        turn_text_char_cap: None,
         stream_output_char_cap: None,
         stream_stall_seconds: None,
     }

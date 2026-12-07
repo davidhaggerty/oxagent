@@ -338,6 +338,50 @@ fn terminal_frame(run: &runtime::memory::AgentRunRecord) -> axum::response::sse:
         .data(payload.to_string())
 }
 
+/// `GET /api/v1/sessions/:id/oxloop/live` — the in-flight turn's text.
+///
+/// Reasoning and content deltas are transient: nothing persists them and the
+/// re-attach stream cannot replay them, so a client that joins a live run would
+/// paint an empty bubble until the next token arrives — and the first delta it
+/// does get carries only the agent's bounded snapshot prefix, so the text starts
+/// mid-stream. This read hands the client the turn's text ROWS, oldest first —
+/// one per emitting phase, each with its own age — so a client that attaches
+/// (or re-attaches after the operator looked away) paints the whole turn, not
+/// just the phase that happens to be open. `phase`/`reasoning`/`content` still
+/// describe that open phase; `dropped_rows` says when the turn outgrew its bound
+/// and the oldest rows are gone.
+///
+/// Best-effort by construction: gateway memory only (a restart empties it), and
+/// `{"active": false}` when nothing is live for the session.
+pub(super) async fn session_live_turn(
+    State(state): State<TransportState>,
+    Path(session_id): Path<String>,
+) -> axum::Json<serde_json::Value> {
+    match state.live_turns.snapshot(&session_id) {
+        Some(snapshot) => axum::Json(serde_json::json!({
+            "session_id": session_id,
+            "active": true,
+            "run_id": snapshot.run_id,
+            "phase": snapshot.phase,
+            "reasoning": snapshot.reasoning,
+            "reasoning_chars": snapshot.reasoning_chars,
+            "reasoning_truncated": snapshot.reasoning_truncated,
+            "content": snapshot.content,
+            "content_chars": snapshot.content_chars,
+            "content_truncated": snapshot.content_truncated,
+            "elapsed_ms": snapshot.elapsed_ms,
+            "age_ms": snapshot.age_ms,
+            "rows": snapshot.rows,
+            "dropped_rows": snapshot.dropped_rows,
+            "dropped_chars": snapshot.dropped_chars,
+        })),
+        None => axum::Json(serde_json::json!({
+            "session_id": session_id,
+            "active": false,
+        })),
+    }
+}
+
 #[allow(clippy::result_large_err)]
 pub(in crate::http) async fn session_metadata_for_route(
     state: &TransportState,

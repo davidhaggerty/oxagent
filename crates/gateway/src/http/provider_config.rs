@@ -69,6 +69,10 @@ pub struct UpsertProviderConfigRequest {
     /// number = set).
     #[serde(default, deserialize_with = "double_option")]
     pub context_window_tokens: Option<Option<usize>>,
+    /// Retained turn text per field in bytes; absent keeps the current pin,
+    /// and explicit null clears it back to the global default.
+    #[serde(default, deserialize_with = "double_option")]
+    pub turn_text_char_cap: Option<Option<usize>>,
     /// Per-profile streaming runaway-output budget (chars). Double-Option
     /// like `context_window_tokens`: absent = keep, `null` = clear (back to
     /// the built-in 1,000,000-char guard), a value = set. Validated to
@@ -857,6 +861,15 @@ async fn upsert_provider(
     if let Some(prompt_ids) = payload.system_prompt_ids {
         agent.behavior.system_prompt_ids = prompt_ids;
     }
+    if let Some(cap) = payload.turn_text_char_cap {
+        let max = shared::output_guard::MAX_TURN_TEXT_CHAR_CAP;
+        if cap.is_some_and(|cap| cap > max) {
+            return Err(shared::error::Error::Config(format!(
+                "turn_text_char_cap must be in 0..={max}"
+            )));
+        }
+        agent.behavior.turn_text_char_cap = cap;
+    }
     if let Some(window) = payload.context_window_tokens {
         if window.is_some_and(|tokens| tokens == 0) {
             return Err(shared::error::Error::Config(
@@ -1495,6 +1508,7 @@ fn provider_config_payload(state: &TransportState, config: &config::Config) -> s
                 "max_history_window": agent.behavior.max_history_window,
                 "max_tool_output_chars": agent.behavior.max_tool_output_chars,
                 "context_window_tokens": agent.behavior.context_window_tokens,
+                "turn_text_char_cap": agent.behavior.turn_text_char_cap,
                 "resolved_context_window_tokens": agent.behavior.context_window_tokens
                     .or_else(|| shared::model_catalog::context_window_tokens_for(&provider.model)),
                 "stream_output_char_cap": provider.stream_output_char_cap,

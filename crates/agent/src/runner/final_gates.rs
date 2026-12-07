@@ -1001,6 +1001,7 @@ fn sample_turn(content: &str) -> crate::turn_source::ModelTurn {
         reasoning_ms: None,
         stream_timing: crate::turn_source::TurnStreamTiming::default(),
         text_truncated: false,
+        stream_cap_bytes: None,
     }
 }
 

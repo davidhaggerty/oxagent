@@ -9,9 +9,18 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { state, invokeMock } from "../test/_harness.js";
 import { attachActiveRun, resetAttachLatchesForTest } from "./streaming.js";
 
+/// The frame channel's invoke. An attach also reads the in-flight turn's text
+/// (`GET /oxloop/live`, `api.js::fetchLiveTurn`), so "the last call" is no
+/// longer the stream's — select by command instead.
 function lastInvokeArgs() {
-  const call = invokeMock.mock.calls.at(-1);
+  const call = invokeMock.mock.calls.filter(([cmd]) => cmd === "stream_oxloop_events").at(-1);
   return call ? { name: call[0], args: call[1] } : null;
+}
+
+/// How many times the frame channel was opened — the count that says whether a
+/// latched run id re-subscribed.
+function streamCalls() {
+  return invokeMock.mock.calls.filter(([cmd]) => cmd === "stream_oxloop_events").length;
 }
 
 beforeEach(() => {
@@ -133,11 +142,11 @@ describe("attachActiveRun", () => {
     // The failed run id is latched: a re-attach attempt for the same run
     // must not re-subscribe.
     attachActiveRun("s1");
-    expect(invokeMock.mock.calls.length).toBe(1);
+    expect(streamCalls()).toBe(1);
     // A NEW run id on the same session retries.
     state.oxloop = { run_id: "run-2", status: "running" };
     attachActiveRun("s1");
-    expect(invokeMock.mock.calls.length).toBe(2);
+    expect(streamCalls()).toBe(2);
   });
 
   it("an invoke rejection latches too, so a route-less gateway is not hammered", async () => {
@@ -147,6 +156,6 @@ describe("attachActiveRun", () => {
     await Promise.resolve();
     expect(state.streaming).toBeNull();
     attachActiveRun("s1");
-    expect(invokeMock.mock.calls.length).toBe(1);
+    expect(streamCalls()).toBe(1);
   });
 });

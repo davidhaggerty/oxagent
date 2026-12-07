@@ -1,6 +1,6 @@
 use super::*;
 
-pub const SQLITE_SCHEMA_VERSION: i64 = 102;
+pub const SQLITE_SCHEMA_VERSION: i64 = 103;
 
 const SCHEMA_SQL: &str = include_str!("../../migrations/schema.sql");
 pub(crate) const PROMPT_ASSETS_CURRENT_SCHEMA: &str =
@@ -718,6 +718,10 @@ pub(crate) const SCHEMA_MERGES: &[(i64, &str)] = &[
     (
         101,
         include_str!("../sql/merges/101_to_102_swarm_run_origin.sql"),
+    ),
+    (
+        102,
+        include_str!("../sql/merges/102_to_103_turn_text_caps.sql"),
     ),
 ];
 

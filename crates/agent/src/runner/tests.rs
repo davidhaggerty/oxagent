@@ -6515,13 +6515,14 @@ async fn empty_response_ladder_nudges_only_after_the_model_acted() {
     fn empty_provider_turn() -> crate::turn_source::ModelTurn {
         crate::turn_source::ModelTurn {
             content: String::new(),
-            reasoning_content: Some("the stream ended with nothing".to_string()),
+            reasoning_content: None,
             tool_calls: Vec::new(),
             finish_reason: Some("stop".to_string()),
             usage: llm_providers::TokenUsage::default(),
             reasoning_ms: None,
             stream_timing: crate::turn_source::TurnStreamTiming::default(),
             text_truncated: false,
+            stream_cap_bytes: None,
         }
     }
 
@@ -6648,6 +6649,214 @@ async fn empty_response_ladder_nudges_only_after_the_model_acted() {
         1,
         "an empty turn after a tool result keeps its nudge — the model did \
          something and can do something else"
+    );
+}
+
+/// A turn that spent its whole completion budget thinking is not a provider
+/// fault: the model can act differently, so it earns the spiral nudge (which
+/// names the spend and forbids the restart) and the ladder records what the
+/// spiral cost. Live shape (2026-12-06): a scored cell at reasoning_effort =
+/// max streamed 65,536 reasoning tokens twice, wrote nothing, and the operator
+/// saw a blank transcript and "did nothing".
+#[tokio::test]
+async fn a_reasoning_spiral_is_named_and_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path());
+    let memory = dummy_memory(&dir).await;
+    let session_id: SessionId = "reasoning-spiral-session".to_string();
+    memory
+        .create_session(session_id.clone(), memory::SessionMetadata::new())
+        .await
+        .unwrap();
+    let agent = Agent::new(Arc::new(config), Arc::new(CachedUsageStub), memory)
+        .await
+        .unwrap();
+    let mut trajectory = TrajectoryRecord::new(
+        session_id.clone(),
+        "chat",
+        None,
+        "build it",
+        agent.llm.model(),
+        None,
+    );
+    agent
+        .start_oxloop_run(&trajectory, &ContextUsageReport::default())
+        .await;
+    let request = PromptRunRequest {
+        session_id: &session_id,
+        user_message: "build it",
+        channel: "chat",
+        user_id: None,
+        route_context: None,
+        bindings: None,
+    };
+    let emitter = crate::activity::ActivityEmitter::none();
+    let mut llm_messages = Vec::new();
+    let mut holds = HoldState::default();
+    let mut response = answerless_turn("", Some(65_536), 65_536);
+    response.reasoning_content = Some("Retain the measured steel track radius".to_string());
+
+    let outcome = agent
+        .handle_empty_final_response(EmptyFinalInput {
+            response: &mut response,
+            iteration: 7,
+            request: &request,
+            holds: &mut holds,
+            trajectory: &mut trajectory,
+            llm_messages: &mut llm_messages,
+            emitter: &emitter,
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, EmptyFinalOutcome::RetryTurn),
+        "a spiral re-prompts instead of ending the run"
+    );
+    assert_eq!(
+        holds.empty_final_retries, 0,
+        "a spiral keeps its own path — it never spends the empty-response ladder"
+    );
+    assert_eq!(holds.reasoning_runaway_turns, 1, "one turn, one count");
+    assert_eq!(holds.reasoning_runaway_tokens, 65_536);
+    assert!(llm_messages.iter().any(|message| message
+        .content
+        .text_content()
+        .contains("Retain the measured steel track radius")));
+    assert!(
+        !llm_messages.iter().any(|message| message
+            .content
+            .text_content()
+            .contains("thinking phase is closed")),
+        "the first spiral gets the plain nudge; the directive is for a repeat"
+    );
+    let nudge = llm_messages
+        .iter()
+        .find(|message| message.content.text_content().contains("reasoning tokens"))
+        .unwrap_or_else(|| {
+            panic!(
+                "the spiral must be named to the model; messages were {:?}",
+                llm_messages
+                    .iter()
+                    .map(|m| m.content.text_content())
+                    .collect::<Vec<_>>()
+            )
+        });
+    let nudge_text = nudge.content.text_content();
+    assert!(
+        nudge_text.contains("Do not restart the plan"),
+        "{nudge_text}"
+    );
+    let spiral = agent
+        .memory
+        .latest_session_event_by_name(&session_id, "oxloop.reasoning_runaway.retry", "")
+        .await
+        .unwrap()
+        .expect("the reasoning continuation records its own event");
+    assert!(spiral.message.contains("Continuing"));
+    // The paid reasoning survives on the trajectory even though no answer did.
+    assert!(
+        trajectory
+            .steps
+            .iter()
+            .any(|step| step.llm_reasoning.is_some()),
+        "the spiral's partial reasoning is persisted for the audit"
+    );
+}
+
+/// The contract: a model that spends every attempt thinking and never answers
+/// never ends the run. Each attempt re-prompts, none of them spends the
+/// empty-response ladder. The prompt keeps one set of notes and does not
+/// force thinking off on repeated continuations.
+#[tokio::test]
+async fn a_spiral_never_ends_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path());
+    let memory = dummy_memory(&dir).await;
+    let session_id: SessionId = "reasoning-spiral-never-terminal".to_string();
+    memory
+        .create_session(session_id.clone(), memory::SessionMetadata::new())
+        .await
+        .unwrap();
+    let agent = Agent::new(Arc::new(config), Arc::new(CachedUsageStub), memory)
+        .await
+        .unwrap();
+    let mut trajectory = TrajectoryRecord::new(
+        session_id.clone(),
+        "chat",
+        None,
+        "build it",
+        agent.llm.model(),
+        None,
+    );
+    agent
+        .start_oxloop_run(&trajectory, &ContextUsageReport::default())
+        .await;
+    let request = PromptRunRequest {
+        session_id: &session_id,
+        user_message: "build it",
+        channel: "chat",
+        user_id: None,
+        route_context: None,
+        bindings: None,
+    };
+    let emitter = crate::activity::ActivityEmitter::none();
+    let mut llm_messages = Vec::new();
+    let mut holds = HoldState::default();
+    let mut outcomes = Vec::new();
+    for attempt in 0..4 {
+        let mut response = if attempt == 3 {
+            answerless_turn("", None, 0)
+        } else {
+            answerless_turn("", Some(32_000), 32_000)
+        };
+        response.reasoning_content = Some(format!("notes from attempt {attempt}"));
+        // The local backend may report a normal stop and omit usage.
+        response.finish_reason = Some("stop".to_string());
+        outcomes.push(
+            agent
+                .handle_empty_final_response(EmptyFinalInput {
+                    response: &mut response,
+                    iteration: 7,
+                    request: &request,
+                    holds: &mut holds,
+                    trajectory: &mut trajectory,
+                    llm_messages: &mut llm_messages,
+                    emitter: &emitter,
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, EmptyFinalOutcome::RetryTurn)),
+        "four spirals in a row still never end the run"
+    );
+    assert_eq!(holds.reasoning_runaway_turns, 4, "every attempt is counted");
+    assert_eq!(
+        holds.empty_final_retries, 0,
+        "spirals never spend the empty-response ladder"
+    );
+    assert_eq!(
+        holds.reasoning_runaway_tokens,
+        3 * 32_000,
+        "the audit holds the whole thinking spend"
+    );
+    let texts: Vec<_> = llm_messages
+        .iter()
+        .map(|message| message.content.text_content())
+        .collect();
+    assert_eq!(
+        texts.len(),
+        2,
+        "only the latest notes and nudge stay on wire"
+    );
+    assert!(texts[0].contains("notes from attempt 3"));
+    assert!(texts[1].contains("Keep reasoning if needed"));
+    assert!(
+        !texts[1].contains("reasoning tokens"),
+        "usage was unreported"
     );
 }
 
@@ -7660,6 +7869,7 @@ fn empty_response_step_preserves_billed_reasoning_and_usage() {
             content_decode_ms: Some(5_400),
         },
         text_truncated: false,
+        stream_cap_bytes: None,
     };
     let step = empty_response_step(38, &turn);
     assert_eq!(step.iteration, 38);
@@ -9458,4 +9668,90 @@ fn three_probes_arm_one_bounded_steer_and_progress_resets_the_streak() {
     guard.note_progress();
     assert!(!guard.should_nudge(), "a mutation ends the streak");
     assert!(guard.sampled.is_empty());
+}
+
+/// One answer-less `ModelTurn` in the shape the ladder sees it.
+fn answerless_turn(
+    content: &str,
+    reasoning_tokens: Option<u64>,
+    completion_tokens: usize,
+) -> crate::turn_source::ModelTurn {
+    crate::turn_source::ModelTurn {
+        content: content.to_string(),
+        reasoning_content: Some("…thinking…".to_string()),
+        tool_calls: Vec::new(),
+        finish_reason: Some("length".to_string()),
+        usage: llm_providers::TokenUsage {
+            completion_tokens,
+            reasoning_tokens,
+            ..Default::default()
+        },
+        reasoning_ms: Some(297_836),
+        stream_timing: crate::turn_source::TurnStreamTiming::default(),
+        text_truncated: false,
+        stream_cap_bytes: None,
+    }
+}
+
+#[test]
+fn a_turn_that_only_thought_is_a_reasoning_spiral() {
+    // The live shape (2026-12-06): a scored cell at reasoning_effort = max
+    // streamed 65,536 reasoning tokens twice, wrote nothing, and the operator
+    // got a blank transcript and "did nothing".
+    let spiral = answerless_turn("", Some(65_536), 65_536);
+    assert_eq!(reasoning_runaway_tokens(&spiral), Some(65_536));
+
+    // Provider detail counts round: a hair under 9/10 of the budget still
+    // reads as a spiral, while a third going to the answer never does.
+    assert_eq!(
+        reasoning_runaway_tokens(&answerless_turn("", Some(59_000), 65_536)),
+        Some(59_000)
+    );
+    assert_eq!(
+        reasoning_runaway_tokens(&answerless_turn("", Some(58_000), 65_536)),
+        None
+    );
+}
+
+#[test]
+fn every_other_answer_less_turn_keeps_the_plain_empty_response_ladder() {
+    // An answer, however short, means the turn did its job.
+    assert_eq!(
+        reasoning_runaway_tokens(&answerless_turn("done", Some(65_536), 65_536)),
+        None
+    );
+    // A dispatched tool call is work, not a spiral.
+    let mut acted = answerless_turn("", Some(65_536), 65_536);
+    acted.tool_calls.push(shared::types::ToolCall {
+        id: "call".to_string(),
+        name: "read".to_string(),
+        arguments: serde_json::json!({"path": "README.md"}),
+    });
+    assert_eq!(reasoning_runaway_tokens(&acted), None);
+    // A reasoning model's ordinary nap bills little and stays unremarkable.
+    assert_eq!(
+        reasoning_runaway_tokens(&answerless_turn("", Some(1_024), 1_200)),
+        None
+    );
+    // A provider that reports no reasoning count can never be called a spiral.
+    assert_eq!(
+        reasoning_runaway_tokens(&answerless_turn("", None, 65_536)),
+        None
+    );
+    // Most of the budget going to the answer is not a spiral either.
+    assert_eq!(
+        reasoning_runaway_tokens(&answerless_turn("", Some(20_000), 65_536)),
+        None
+    );
+}
+
+/// The two answer-less shapes end differently: a plain empty response still
+/// exhausts its ladder, while a reasoning spiral never becomes a run verdict
+/// (see `a_spiral_never_ends_the_run`).
+#[test]
+fn the_plain_empty_ladder_names_its_attempts() {
+    assert_eq!(
+        empty_final_failure_message(2),
+        "Provider returned an empty response after 2 retries"
+    );
 }

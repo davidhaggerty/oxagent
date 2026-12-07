@@ -27,12 +27,15 @@ use crate::turn_source::{ModelTurn, TurnSource};
 /// fraction of the budget, escalate to stop-now at the critical one.
 /// Caps the tool-branch thrash tripwires enforce.
 const MAX_REPEATED_TOOL_FAILURE_NUDGES: u8 = 2;
-/// How many failures of one CALL CLASS (same tool, same first error line) the
-/// stall guard tolerates before it nudges. Three is the same cadence the
-/// trusted-tier advisory ladder uses for a repeated call: enough to see the
-/// model try, soon enough that a wall it cannot pass costs three failures, not
-/// seven.
-const FAILURE_SIGNATURE_STALL_REPEATS: u8 = 3;
+/// How many failures of one CALL CLASS (same tool, same failure line) the
+/// stall guard tolerates before it nudges. Six, not three: three is the
+/// repeated-IDENTICAL-call cadence (ZCode's reminder threshold, dsh's first
+/// rung on identical arguments), and a class signature is far weaker evidence
+/// than an identical call — one binary can fail six times on six unrelated
+/// jobs in an ordinary test-and-fix stretch. A wall that survives six
+/// same-line failures with the iteration budget still open is worth one
+/// advisory, and the budget stays the backstop.
+const FAILURE_SIGNATURE_STALL_REPEATS: u8 = 6;
 const RECENT_FAILED_RING: usize = 3;
 const MAX_REPEATED_TOOL_SUCCESS_NUDGES: u8 = 2;
 const PRESSURE_WARN_FRACTION: f32 = 0.80;
@@ -1995,14 +1998,21 @@ impl Agent {
         // retrying one wall as `git show`, `git status`, `git log`,
         // `git --git-dir …` looks like fresh work to every one of them and
         // earns nothing (observed live: seven such retries plus eight policy
-        // denials, zero nudge events). Group by (tool class, first error line)
+        // denials, zero nudge events). Group by (tool class, failure line)
         // instead and nudge the class. This one does NOT ride the posture
-        // ladder — a class failing the same way three times is never evidence
-        // of progress — but an operator pin still outranks it.
+        // ladder — a class failing the same way is never evidence of progress
+        // — but an operator pin still outranks it, and the nudge stays
+        // advisory: it names the repeated line, never authorizes quitting.
         if config::Posture::pin_over_posture(
             self.config.agent.loop_config.repeated_thrash_failure,
             true,
         ) {
+            // A class count only ever climbs, so it cannot tell a wall from a
+            // fix-and-rerun loop. A successful progress-making call this
+            // iteration is proof the loop is moving: start the tally over.
+            if made_progress {
+                ctx.holds.reset_failure_signatures();
+            }
             let has_wave_channel = ctx
                 .request
                 .bindings
@@ -2938,6 +2948,35 @@ impl Agent {
                     .await;
                     return Ok(ProviderCallOutcome::RetryTurn);
                 }
+                // The turn watchdog bounds one attempt, not the run. A turn
+                // that outlived `max_turn_seconds` is aborted so nothing hangs
+                // forever, and the run re-prompts with a directive to work in
+                // smaller turns. The iteration budget and the run deadline are
+                // the stop: a slow or queued provider must not end a cell as a
+                // provider verdict with no artifact and no chance to answer
+                // (live 2026-12-07: a `mimo` cell died here at 1800s).
+                if err.is_turn_watchdog() {
+                    ctx.holds.turn_watchdog_retries =
+                        ctx.holds.turn_watchdog_retries.saturating_add(1);
+                    ctx.llm_messages.push(ChatMessage::text(
+                        "system",
+                        crate::prompts::turn_watchdog_nudge(ctx.holds.turn_watchdog_retries),
+                    ));
+                    self.push_oxloop_event(
+                        ctx.request.session_id,
+                        OxLoopEvent::new(
+                            "oxloop.turn_watchdog.nudge",
+                            Some(ctx.iteration),
+                            "Retrying after the wall-clock turn watchdog aborted the attempt",
+                        )
+                        .with_payload(serde_json::json!({
+                            "attempt": ctx.holds.turn_watchdog_retries,
+                            "max_turn_seconds": self.config.agent.loop_config.max_turn_seconds,
+                        })),
+                    )
+                    .await;
+                    return Ok(ProviderCallOutcome::RetryTurn);
+                }
                 // A ladder death carries its attempt count via the
                 // provider-attempts marker (see
                 // `llm_providers::take_error_provider_attempts`), so the run
@@ -3014,10 +3053,12 @@ pub(crate) struct TurnAccountingContext<'a> {
 pub(crate) struct IterationFingerprints {
     pub(crate) failing_fingerprints: Vec<(String, u64)>,
     pub(crate) failing_calls: Vec<(ToolCall, Option<u64>)>,
-    /// Position-matched to `failing_calls`: the failure CLASS of each failed
-    /// call — normalized tool plus the failure's first error line. The stall
-    /// guard reads these because the fingerprints above key on the call itself
-    /// and cannot see one wall retried with different flags.
+    /// Position-matched to `failing_calls` where a class exists: the failure
+    /// CLASS of each failed call — normalized tool plus the last line the
+    /// failure itself carried (never the synthetic exit verdict, and absent
+    /// for a failure that carries no line at all). The stall guard reads these
+    /// because the fingerprints above key on the call itself and cannot see
+    /// one wall retried with different flags.
     pub(crate) failure_signatures: Vec<(String, String)>,
     pub(crate) successful_fingerprints: Vec<(String, u64)>,
     /// Position-matched to `successful_fingerprints`: the advisory's
@@ -3032,7 +3073,7 @@ pub(crate) struct IterationFingerprints {
 /// This iteration's failure evidence, three views of the same results: the
 /// fingerprint chain (verbatim and near-identical repeats), the calls
 /// themselves (position-matched previews), and each failure's CLASS
-/// (normalized tool + first error line, which is what sees one wall retried
+/// (normalized tool + failure line, which is what sees one wall retried
 /// with different flags).
 pub(crate) struct FailureEvidence<'a> {
     pub(crate) fingerprints: &'a [(String, u64)],
@@ -3075,7 +3116,9 @@ impl Agent {
             if tool_result.error.is_some() {
                 failing_calls.push((tool_call.clone(), process_failure_digest(tool_result)));
                 failing_fingerprints.push(tool_failure_fingerprint(tool_call, tool_result));
-                failure_signatures.push(failure_signature(tool_call, tool_result));
+                if let Some(signature) = failure_signature(tool_call, tool_result) {
+                    failure_signatures.push(signature);
+                }
                 if self.tools.is_mutation(&tool_call.name) {
                     let fingerprint = tool_call_fingerprint(tool_call);
                     if ctx.holds.note_failed_mutation(fingerprint.clone()) {

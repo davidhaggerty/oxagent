@@ -441,18 +441,16 @@ const main = async () => {
     await page.locator('#modal input[name="name"]').fill("Journey Auto Bench");
     await page.waitForTimeout(600);
     await page.locator('#modal input[name="task-name"]').first().fill("ok-task");
-    await page.locator('#modal textarea[name="task-prompt"]').first().fill("Reply with exactly: OK");
+    await page.locator('#modal textarea[name="task-prompt"]').first().fill("benchmark-authoring slow: reply with a greeting");
     await page.locator('#modal select[name="task-scoring"]').first().selectOption("expected_contains");
     await page.waitForTimeout(300);
-    await page.locator('#modal input[name="task-expected"]').first().fill("OK");
+    await page.locator('#modal input[name="task-expected"]').first().fill("Hello");
     await page.locator("#modal button").filter({ hasText: /save & run/i }).first().click();
-    await page.waitForTimeout(2500);
-    const launched = await page.evaluate((id) => ({
-      modalOpen: document.querySelector("#modal")?.hasAttribute("open"),
-      panel: document.querySelector("#transcript")?.innerText?.slice(0, 400) || "",
-    }), AUTO_ID);
-    check("Save & Run closes the modal", launched.modalOpen === false);
-    check("the queued run shows in the panel", /queued|running/i.test(launched.panel), launched.panel.slice(0, 120).replace(/\n/g, " | "));
+    const modalClosed = await page.locator("#modal[open]").waitFor({ state: "hidden", timeout: 10000 }).then(() => true, () => false);
+    check("Save & Run closes the modal", modalClosed);
+    const queueTitle = page.locator("#transcript .queue-card .run-title strong").filter({ hasText: /^(Journey Auto Bench|journey-auto-bench)$/i });
+    const queueVisible = await queueTitle.waitFor({ state: "visible", timeout: 8000 }).then(() => true, () => false);
+    check("the queued run shows in the panel", queueVisible);
     let runRow = null;
     for (let i = 0; i < 45; i++) {
       const runs = await (await api("/api/v1/benchmark-runs")).json();

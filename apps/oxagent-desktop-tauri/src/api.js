@@ -1132,6 +1132,21 @@ export async function getActiveRun(sessionId) {
   return oxloop?.active_run ?? oxloop?.activeRun ?? null;
 }
 
+/// The in-flight turn's own text (GET /oxloop/live): the accumulated reasoning
+/// and answer of the active model call, plus how old the reported phase is.
+///
+/// Token deltas are transient — nothing persists them and the re-attach stream
+/// cannot replay them — so this is the only way a client that joins a run
+/// mid-turn can paint what already streamed instead of waiting for the next
+/// token, and the first delta it does get carries only a bounded prefix (the
+/// text then appears to start mid-stream). Gateway memory only: `null` when the
+/// session has no live turn.
+export async function fetchLiveTurn(sessionId) {
+  if (!sessionId) return null;
+  const live = await gateway(`/api/v1/sessions/${encodeURIComponent(sessionId)}/oxloop/live`);
+  return live?.active ? live : null;
+}
+
 /// Create a schedule (POST /api/v1/sessions/:id/schedules). `body` = the
 /// `SessionScheduleRequest` shape: `{ title, prompt, schedule, delivery }` —
 /// `schedule` is a 5-field cron expression, `delivery` is "task" (adds a

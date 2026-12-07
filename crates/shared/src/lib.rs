@@ -17,6 +17,7 @@ pub mod features;
 pub mod goal;
 pub mod local_provider;
 pub mod model_catalog;
+pub mod output_guard;
 pub mod private_fs;
 pub mod recovery;
 pub mod render_check;

@@ -954,8 +954,12 @@ describe("the scorecard's prose stays collapsed and its side-by-side is one clic
     // Markdown's hashes are structure, not words: the preview drops them.
     expect(summary.textContent).not.toContain("##");
     expect(summary.textContent).toContain("4 lines");
-    // Nothing is lost: the whole brief is inside, for whoever opens it.
-    expect(disclosure.querySelector("pre.skill-body").textContent).toContain("- a pond");
+    // Nothing is lost: the whole brief is inside, RENDERED as markdown (the
+    // bullet is a list item, not a literal "- " in a pre), for whoever opens it.
+    const body = disclosure.querySelector(".task-prompt-body");
+    expect(body).not.toBeNull();
+    expect(body.textContent).toContain("a pond");
+    expect(body.querySelector("li")).not.toBeNull();
   });
 
   it("names each tool once in the verifier trail instead of every call", () => {

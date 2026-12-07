@@ -41,7 +41,7 @@ export function renderBenchmarkDefinition() {
     ? `<button type="button" class="danger" data-action="delete-benchmark-runs" data-benchmark="${esc(definition.benchmark_id)}">Delete runs…</button>`
     : "";
   const lockNote = locked
-    ? `<p class="lock-note">${svgIcon("lock")} This suite has runs and can't be edited in place. "Delete runs" permanently removes its run history (task results, scorecards, and each run's hidden sessions) and unlocks editing; "Edit a copy" saves your changes as a new suite instead, keeping this one's history intact.</p>`
+    ? `<p class="lock-note">${svgIcon("lock")}<span>This suite has runs and can't be edited in place. "Delete runs" permanently removes its run history (task results, scorecards, and each run's hidden sessions) and unlocks editing; "Edit a copy" saves your changes as a new suite instead, keeping this one's history intact.</span></p>`
     : "";
   benchmarkSubpage({
     title: esc(definition.name || definition.benchmark_id),
@@ -59,14 +59,20 @@ export function renderBenchmarkDefinition() {
 // article structure so it shares the same card styling. Exported for the
 // drill-in measurement harness and the co-located tests, the same way
 // definitionCardActions is.
+//
+// Reading order is the author's own: the task's name, the one-line description
+// of what it asks for, then the full brief, then the facts it was evaluated
+// under. The brief hangs off that description rather than between the name and
+// it — a brief wedged above the summary sentence makes the sentence read as a
+// caption for the wrong paragraph.
 export function definitionTaskRow(task, index) {
   const verify = (task.verification_commands || []).join("\n");
-  return `<article class="task-result">
+  return `<article class="task-result task-definition-row">
     <span>${index + 1}</span>
     <div class="task-result-copy">
       <div class="task-result-head"><strong title="${esc(task.name || task.task_id)}">${esc(task.name || task.task_id)}</strong></div>
+      ${task.description ? `<p class="task-definition-summary">${esc(task.description)}</p>` : ""}
       ${taskPromptDisclosure(task, "Prompt")}
-      ${task.description ? `<p>${esc(task.description)}</p>` : ""}
       <div class="task-trail">${taskFactsTrail(task)}</div>
       ${verify ? `<details class="task-verify"><summary>Verification commands</summary><pre class="skill-body">${esc(verify)}</pre></details>` : ""}
     </div>

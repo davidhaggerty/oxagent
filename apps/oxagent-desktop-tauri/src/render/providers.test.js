@@ -46,6 +46,18 @@ describe("per-profile stream output cap", () => {
     system_prompt_ids: [],
   };
 
+  it("saves zero as a cap and blank as inheritance", async () => {
+    const { providerForm, saveProvider } = await import("./providers.js");
+    const form = parse(providerForm({ agent_id: "worker", model: "qwen-4b", turn_text_char_cap: 0 })).querySelector("form");
+    expect(form.querySelector('[name="turn_text_char_cap"]').value).toBe("0");
+    for (const [input, expected] of [["0", 0], ["2000000", 2000000], ["", null]]) {
+      invokeMock.mockClear();
+      await saveProvider(form, { ...baseSave, turn_text_char_cap: input });
+      const request = invokeMock.mock.calls.find(([, options]) => options?.path?.includes("/provider-config/providers/worker"));
+      expect(JSON.parse(request[1].body).turn_text_char_cap).toBe(expected);
+    }
+  });
+
   it("renders the cap input — blank by default, prefilled when the profile sets one", async () => {
     const { providerForm } = await import("./providers.js");
     const blank = parse(providerForm());
@@ -1399,7 +1411,7 @@ describe("provider form guard rails (base URL + number bounds)", () => {
     expect(counted.map((entry) => entry.field)).toEqual([
       "temperature", "timeout_seconds", "max_retries", "max_iterations",
       "max_history_window", "max_tool_output_chars", "context_window_tokens", "stream_output_char_cap",
-      "stream_stall_seconds",
+      "turn_text_char_cap", "stream_stall_seconds",
     ]);
 
     // A default that can never fire is worse than none: the next reader takes
@@ -1416,7 +1428,7 @@ describe("provider form guard rails (base URL + number bounds)", () => {
     // min is 0 and the ceiling's min is 0 (the "no turn limit" opt-out), and the
     // optional caps resolve blank to null by their own rule.
     expect(counted.filter((entry) => entry.defaulting).map((entry) => entry.field))
-      .toEqual(["temperature", "max_retries", "max_iterations", "context_window_tokens", "stream_output_char_cap", "stream_stall_seconds"]);
+      .toEqual(["temperature", "max_retries", "max_iterations", "context_window_tokens", "stream_output_char_cap", "turn_text_char_cap", "stream_stall_seconds"]);
   });
 
   it("rejects a malformed connection base URL too", async () => {

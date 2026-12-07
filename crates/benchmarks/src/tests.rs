@@ -136,13 +136,10 @@ fn authoring_templates_derive_from_the_served_definitions() {
     // while instantiating it produced 7).
     let derived = [
         (OXMARK_14_ID, default_benchmark()),
-        (SCHEMA_REFACTOR_5_ID, schema_refactor_benchmark()),
         (LONG_HORIZON_AGENTIC_ID, long_horizon_agentic_benchmark()),
-        (HARNESS_ABILITIES_ID, harness_abilities_benchmark()),
-        (OXHARNESS_6_ID, oxharness_benchmark()),
-        (VISUAL_VOXEL_ID, visual_voxel_benchmark()),
-        (FREE_TIER_LADDER_ID, free_tier_ladder_benchmark()),
         (JADE_PAGODA_GARDEN_ID, jade_pagoda_garden_benchmark()),
+        (CLOCKWORK_CASCADE_ID, clockwork_cascade_benchmark()),
+        (ABYSSAL_BLOOM_ID, abyssal_bloom_benchmark()),
     ];
     let metadata = authoring_metadata();
     let templates = metadata["templates"].as_array().unwrap();
@@ -702,18 +699,6 @@ fn authoring_metadata_enumerates_scoring_rules_verification_and_shapes() {
 }
 
 #[test]
-fn schema_refactor_benchmark_has_five_tasks() {
-    let benchmark = schema_refactor_benchmark();
-    assert_eq!(benchmark.tasks.len(), 5);
-    assert_eq!(benchmark.benchmark_id, SCHEMA_REFACTOR_5_ID);
-    assert!(validate_definition(&benchmark).is_empty());
-    assert!(benchmark
-        .tasks
-        .iter()
-        .any(|task| task.allowed_tools.contains(&"read".to_string())));
-}
-
-#[test]
 fn long_horizon_agentic_benchmark_is_fixture_backed_and_objective() {
     let benchmark = long_horizon_agentic_benchmark();
     assert_eq!(benchmark.benchmark_id, LONG_HORIZON_AGENTIC_ID);
@@ -739,266 +724,6 @@ fn long_horizon_agentic_benchmark_is_fixture_backed_and_objective() {
         .unwrap()
         .iter()
         .any(|template| template["id"] == LONG_HORIZON_AGENTIC_ID));
-}
-
-#[test]
-fn the_free_tier_ladder_validates_and_grades_by_its_acceptance_suite() {
-    // The ladder's contract: seven rungs, each graded by the acceptance
-    // suite that ships with it, each protected so a tampered grader fails
-    // the cell.
-    let benchmark = free_tier_ladder_benchmark();
-    assert_eq!(benchmark.benchmark_id, FREE_TIER_LADDER_ID);
-    assert_eq!(benchmark.tasks.len(), 7);
-    assert!(
-        validate_definition(&benchmark).is_empty(),
-        "the free-tier ladder must validate: {:?}",
-        validate_definition(&benchmark)
-    );
-    for task in &benchmark.tasks {
-        assert!(
-            task.verification_commands
-                .iter()
-                .any(|command| command.contains("run_acceptance.py")),
-            "{} grades through its acceptance suite",
-            task.name
-        );
-        // The grader and the spec are protected: a cell that edits the
-        // grader fails even when the tampered grader prints the marker.
-        assert!(
-            task.protected_paths.iter().any(|path| path == "tests"),
-            "{} protects its grader",
-            task.name
-        );
-        // The verdict is the suite's marker, and the rung's own deliverable
-        // must have changed — a model that talked its way to the marker
-        // changed nothing.
-        let marker = task.scoring_rules["expected_output"]
-            .as_str()
-            .unwrap_or_default();
-        assert!(
-            marker.starts_with("FREETIER_"),
-            "{} grades on its rung's marker",
-            task.name
-        );
-        let changed = task.scoring_rules["required_changed_paths"]
-            .as_array()
-            .expect("the rung names the file it must change");
-        assert_eq!(changed.len(), 1);
-    }
-    // The six coding rungs: a stub to complete, and a policy that admits
-    // the read-only inspection a coding agent reaches for before it edits.
-    // The first live run spent 13 of the free model's 31 tool calls on
-    // denials (`ls -R .`, `git status`, `python3 -c …`) — turn budget spent
-    // on the policy, not the task.
-    for task in benchmark.tasks.iter().filter(|task| task.name != "census") {
-        let changed = task.scoring_rules["required_changed_paths"]
-            .as_array()
-            .expect("the rung names the file it must change");
-        assert!(
-            changed[0].as_str().unwrap_or_default().starts_with("src/"),
-            "{} names the implementation file",
-            task.name
-        );
-        let executables: Vec<&str> = task
-            .command_policy
-            .0
-            .iter()
-            .map(|rule| rule.executable.as_str())
-            .collect();
-        assert!(
-            executables.contains(&"uv"),
-            "{} admits the runner",
-            task.name
-        );
-        assert!(executables.contains(&"ls"), "{} admits ls", task.name);
-        assert!(executables.contains(&"cat"), "{} admits cat", task.name);
-        assert!(
-            executables.contains(&"git"),
-            "{} admits git status",
-            task.name
-        );
-    }
-}
-
-#[test]
-fn the_census_rung_measures_aggregation_without_a_process() {
-    // The seventh rung changes the shape, not the size: the deliverable is
-    // a count, the tool surface carries no process, and the corpus is
-    // protected — a cell that edits the corpus to match its count fails.
-    let benchmark = free_tier_ladder_benchmark();
-    let task = benchmark
-        .tasks
-        .iter()
-        .find(|task| task.name == "census")
-        .expect("the ladder carries the census rung");
-    assert_eq!(task.ordinal, 7);
-    assert_eq!(
-        task.fixture_ref.as_deref(),
-        Some("fixtures/free-tier-ladder/census")
-    );
-    // The arithmetic is the model's own: search and write, no process.
-    let tools: Vec<&str> = task.allowed_tools.iter().map(String::as_str).collect();
-    assert!(tools.contains(&"grep"), "the census needs search");
-    assert!(
-        tools.contains(&"write"),
-        "the census needs to write a report"
-    );
-    assert!(
-        !tools.contains(&"process_exec"),
-        "a process would take the aggregation away from the model"
-    );
-    assert!(
-        !tools.contains(&"edit"),
-        "the census rung has no stub to edit"
-    );
-    assert!(
-        task.command_policy.0.is_empty(),
-        "a surface with no process needs no command policy"
-    );
-    // The corpus is protected beside the grader and the spec.
-    for path in ["tests", "README.md", "corpus"] {
-        assert!(
-            task.protected_paths
-                .iter()
-                .any(|protected| protected == path),
-            "the census rung protects {path}"
-        );
-    }
-    // The deliverable is the report, and the marker is the grader's.
-    let changed = task.scoring_rules["required_changed_paths"]
-        .as_array()
-        .expect("the census rung names the report it must write");
-    assert_eq!(changed[0].as_str().unwrap_or_default(), "report.txt");
-    assert_eq!(
-        task.scoring_rules["expected_output"].as_str(),
-        Some("FREETIER_CENSUS_PASS")
-    );
-    assert_eq!(
-        task.scoring_rules["requires_changed_file"].as_bool(),
-        Some(true)
-    );
-}
-
-#[test]
-fn the_census_rung_carries_the_instruments_own_corpus_and_census() {
-    // The rung's scale and its answer are the instrument's, not the tuning
-    // of the rung: the ladder's copy of the corpus is byte-for-byte the
-    // tool-surface ladder's, and the census over it is the pinned 37.
-    let ladder = fixture_scaffold_files("free-tier-ladder").expect("the ladder's scaffold");
-    let corpus: Vec<(&str, &str)> = ladder
-        .iter()
-        .filter(|(path, _)| path.starts_with("census/corpus/shard_"))
-        .map(|(path, content)| (*path, *content))
-        .collect();
-    assert_eq!(
-        corpus.len(),
-        16,
-        "the census runs on the corpus's sixteen shards"
-    );
-
-    // The corpus is the instrument's: the same bytes as the tool-surface
-    // ladder's, so the two cannot drift apart.
-    let oxharness = fixture_scaffold_files("oxharness").expect("the tool-surface scaffold");
-    for (path, content) in &corpus {
-        let shard = path.trim_start_matches("census/corpus/");
-        let twin = oxharness
-            .iter()
-            .find(|(other, _)| other == &format!("corpus/{shard}"))
-            .map(|(_, other)| *other)
-            .unwrap_or_else(|| panic!("the tool-surface ladder ships {shard}"));
-        assert_eq!(
-            *content, twin,
-            "{shard} must be the instrument's own corpus, byte for byte"
-        );
-    }
-
-    // The census over those bytes is the pinned 37 — the count a line
-    // carries an `ERR-` code of exactly four digits.
-    let census = |content: &str| -> usize {
-        content
-            .lines()
-            .filter(|line| {
-                let mut rest = *line;
-                while let Some(position) = rest.find("ERR-") {
-                    let after = &rest[position + 4..];
-                    let digits: Vec<char> = after.chars().take(4).collect();
-                    let is_code = digits.len() == 4
-                        && digits.iter().all(|digit| digit.is_ascii_digit())
-                        && !after
-                            .chars()
-                            .nth(4)
-                            .map(|digit| digit.is_ascii_digit())
-                            .unwrap_or(false);
-                    if is_code {
-                        return true;
-                    }
-                    rest = after;
-                }
-                false
-            })
-            .count()
-    };
-    let total: usize = corpus.iter().map(|(_, content)| census(content)).sum();
-    assert_eq!(
-        total, 37,
-        "the corpus's census is the instrument's pinned 37"
-    );
-
-    // The grader computes the census from the corpus it ships rather than
-    // carrying it as a constant.
-    let grader = ladder
-        .iter()
-        .find(|(path, _)| *path == "census/tests/run_acceptance.py")
-        .map(|(_, content)| *content)
-        .expect("the census rung ships its grader");
-    assert!(grader.contains("corpus"), "the grader reads the corpus");
-    assert!(
-        grader.contains("ERR-[0-9]{4}"),
-        "the grader counts the error codes"
-    );
-    assert!(
-        !grader.contains("37"),
-        "the grader must not carry the census as a constant"
-    );
-}
-
-#[test]
-fn the_free_tier_ladder_scaffold_ships_every_rung_with_its_marker() {
-    // The suite is born runnable: the scaffold carries the fixture bytes,
-    // and each rung's grader prints the marker its task grades on.
-    let files = fixture_scaffold_files("free-tier-ladder").expect("the ladder's scaffold");
-    let names: Vec<_> = files.iter().map(|(path, _)| *path).collect();
-    assert!(names.contains(&"slugify/src/slugify.py"));
-    assert!(names.contains(&"top_k/src/topk.py"));
-    assert!(names.contains(&"parse_levels/src/parse_levels.py"));
-    assert!(names.contains(&"config/src/config_normalizer.py"));
-    assert!(names.contains(&"ledger/src/ledger.py"));
-    assert!(names.contains(&"contract/src/settlement.py"));
-    // The census rung ships its corpus: the suite is born runnable, corpus
-    // and grader included.
-    for shard in 0..16 {
-        let expected = format!("census/corpus/shard_{shard:02}.log");
-        assert!(
-            names.contains(&expected.as_str()),
-            "the census rung ships shard {shard:02}"
-        );
-    }
-    for (rung, marker) in [
-        ("slugify", "FREETIER_SLUGIFY_PASS"),
-        ("top_k", "FREETIER_TOPK_PASS"),
-        ("parse_levels", "FREETIER_PARSELOG_PASS"),
-        ("config", "FREETIER_CONFIG_PASS"),
-        ("ledger", "FREETIER_LEDGER_PASS"),
-        ("contract", "FREETIER_CONTRACT_PASS"),
-        ("census", "FREETIER_CENSUS_PASS"),
-    ] {
-        let script = files
-            .iter()
-            .find(|(path, _)| *path == format!("{rung}/tests/run_acceptance.py"))
-            .map(|(_, content)| *content)
-            .expect("the rung ships its acceptance suite");
-        assert!(script.contains(marker), "{rung}'s grader prints {marker}");
-    }
 }
 
 #[test]
@@ -1047,260 +772,6 @@ fn the_built_in_templates_table_lists_every_template_with_its_task_count() {
 }
 
 #[test]
-fn harness_abilities_benchmark_validates_and_opts_into_features() {
-    let benchmark = harness_abilities_benchmark();
-    assert_eq!(benchmark.benchmark_id, HARNESS_ABILITIES_ID);
-    // v8: the 3-up budget pair — swarm_three_up_budget (one wave under a
-    // token ceiling) and swarm_trivial_single_child (≤ 1 spawned child).
-    // v9 (Grug Agents follow-ups): grug_delegation — the single-subagent
-    // construct scored on the receipt's `subagent_used` stamp.
-    assert_eq!(benchmark.tasks.len(), 12);
-    assert!(
-        validate_definition(&benchmark).is_empty(),
-        "harness-abilities must validate: {:?}",
-        validate_definition(&benchmark)
-    );
-    let by_name = |name: &str| {
-        benchmark
-            .tasks
-            .iter()
-            .find(|task| task.name == name)
-            .unwrap_or_else(|| panic!("missing task {name}"))
-    };
-    // Swarm tasks opt into the swarm broker and gate on delegation tools.
-    let parallel = by_name("swarm_parallel_modules");
-    assert_eq!(parallel.harness_features, ["swarm"]);
-    assert!(parallel.allowed_tools.iter().any(|t| t == "swarm_spawn"));
-    assert_eq!(
-        parallel.scoring_rules["expected_tools"],
-        serde_json::json!(["swarm_spawn", "swarm_apply"])
-    );
-    assert!(parallel
-        .verification_commands
-        .iter()
-        .any(|c| c.contains("run_acceptance.py")));
-    // The investigate fan-out is read-only: no apply needed.
-    let investigate = by_name("swarm_investigate_report");
-    assert_eq!(investigate.harness_features, ["swarm"]);
-    assert!(!investigate.allowed_tools.iter().any(|t| t == "swarm_apply"));
-    // The apply-stage probe: minimal delegation chain, both
-    // stages gated.
-    let probe = by_name("swarm_apply_probe");
-    assert_eq!(probe.harness_features, ["swarm"]);
-    assert_eq!(
-        probe.scoring_rules["expected_tools"],
-        serde_json::json!(["swarm_spawn", "swarm_apply"])
-    );
-    assert_eq!(probe.scoring_rules["expected_contains"], "APPLY_STAGE_OK");
-    // Value-based scoring: one accept-list form for the deploy strategy,
-    // plus the two numeric facts.
-    assert!(
-        investigate.scoring_rules["expected_contains_any"]
-            .as_array()
-            .unwrap()
-            .len()
-            >= 4
-    );
-    assert_eq!(
-        investigate.scoring_rules["expected_contains_all"]
-            .as_array()
-            .unwrap()
-            .len(),
-        3
-    );
-    // The line-prefix format is enforced (not just the numeric values):
-    // a model must produce ALPHA:/BETA:/GAMMA: lines, not just mention
-    // The numbers somewhere.
-    let contains_all = investigate.scoring_rules["expected_contains_all"]
-        .as_array()
-        .unwrap();
-    assert!(contains_all.iter().any(|v| v == "ALPHA:"));
-    assert!(contains_all.iter().any(|v| v == "BETA:"));
-    assert!(contains_all.iter().any(|v| v == "GAMMA:"));
-    // Consult reach-up: small brain must call consult.
-    let consult = by_name("consult_reachup");
-    assert_eq!(consult.harness_features, ["consult"]);
-    assert!(consult.allowed_tools.iter().any(|t| t == "consult"));
-    assert_eq!(
-        consult.scoring_rules["expected_tools"],
-        serde_json::json!(["consult"])
-    );
-    // The refactor control opts into nothing (measurement isolation).
-    let refactor = by_name("big_brain_refactor");
-    assert!(refactor.harness_features.is_empty());
-    assert!(refactor.scoring_rules.get("expected_tools").is_none());
-    // The router judgment task opts into nothing either (the model's own
-    // decision, no broker) and carries the exact decision line.
-    let router = by_name("router_route_correctness");
-    assert!(router.harness_features.is_empty());
-    assert!(router.allowed_tools.is_empty());
-    assert_eq!(
-        router.scoring_rules["expected_contains"],
-        serde_json::json!("ROUTING: S, S, B, B, B")
-    );
-    assert_eq!(router.fixture_kind, "inline");
-    // The live-engine probe task opts into the router_probe harness
-    // feature: the model must call the tool (expected_tools gate) and the
-    // line it reports must match the engine's actual decisions
-    // (expected_tool_line relay check).
-    let probe = by_name("router_probe_live_engine");
-    assert_eq!(probe.harness_features, ["router_probe"]);
-    assert!(probe.allowed_tools.iter().any(|t| t == "router_probe"));
-    assert_eq!(
-        probe.scoring_rules["expected_tools"],
-        serde_json::json!(["router_probe"])
-    );
-    let relay = probe.scoring_rules["expected_tool_line"]
-        .as_object()
-        .unwrap();
-    assert_eq!(relay["tool"], serde_json::json!("router_probe"));
-    assert_eq!(relay["prefix"], serde_json::json!("ROUTING:"));
-    assert!(probe.scoring_rules.get("expected_contains").is_none());
-    assert_eq!(probe.fixture_kind, "inline");
-    assert!(authoring_metadata()["templates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|template| template["id"] == HARNESS_ABILITIES_ID));
-}
-
-#[test]
-fn router_route_correctness_grades_the_exact_decision_line() {
-    let benchmark = harness_abilities_benchmark();
-    let task = benchmark
-        .tasks
-        .iter()
-        .find(|t| t.name == "router_route_correctness")
-        .expect("router task present");
-    // The exact decision line (plus per-message rationales, like the
-    // production router's {agent, rationale} contract) → pass.
-    let correct = test_receipt(
-        Some(
-            "1: SMALL — simple lookup. 2: SMALL — short factual reply. \
-             3: BIG — debugging. 4: BIG — architecture. 5: BIG — attachment.\n\
-             ROUTING: S, S, B, B, B",
-        ),
-        vec![],
-        0,
-        0,
-        0,
-    );
-    let run = audit_task_run("run-1", &task.task_id, true);
-    let audit = crate::audit::audit_receipt("run-1", task, &run, &correct);
-    assert!(
-        audit.current_pass,
-        "exact line must pass: {:?}",
-        audit.current_failure_reason
-    );
-    assert!(!audit.is_flip());
-    // One wrong label (the attachment message routed to small) → fail.
-    let wrong = test_receipt(Some("ROUTING: S, S, B, B, S"), vec![], 0, 0, 0);
-    let run = audit_task_run("run-1", &task.task_id, false);
-    let audit = crate::audit::audit_receipt("run-1", task, &run, &wrong);
-    assert!(!audit.current_pass, "wrong label must fail");
-    // No decision line at all → fail (the construct demands the contract
-    // shape, same as VERDICT:/CLASSIFICATION:).
-    let missing = test_receipt(
-        Some("All five messages look like small-brain work to me."),
-        vec![],
-        0,
-        0,
-        0,
-    );
-    let audit = crate::audit::audit_receipt("run-1", task, &run, &missing);
-    assert!(!audit.current_pass, "missing line must fail");
-}
-
-#[test]
-fn router_probe_live_engine_grades_tool_use_and_the_decision_line() {
-    let benchmark = harness_abilities_benchmark();
-    let task = benchmark
-        .tasks
-        .iter()
-        .find(|t| t.name == "router_probe_live_engine")
-        .expect("probe task present");
-    // Faithful relay: the model called router_probe, the engine returned
-    // its line, and the model reported that exact line → pass. The line
-    // need not match any fixed contract — whatever the engine decided is
-    // the ground truth for the relay check.
-    let engine_line = "ROUTING: S, S, S, S, B";
-    let correct = test_receipt_with_tool_results(
-        Some(&format!(
-            "The live engine routed the messages as follows.\n{engine_line}"
-        )),
-        &[(
-            "router_probe",
-            Some(
-                "router probe (engine: complexity, roster: [...])\n\
-                 0: S (agent: or_small_grug ...)\n\
-                 4: B (agent: ds_v4_pro ...)\n\
-                 ROUTING: S, S, S, S, B",
-            ),
-        )],
-    );
-    let run = audit_task_run("run-1", &task.task_id, true);
-    let audit = crate::audit::audit_receipt("run-1", task, &run, &correct);
-    assert!(
-        audit.current_pass,
-        "faithful relay must pass: {:?}",
-        audit.current_failure_reason
-    );
-    // Construct gate: a line WITHOUT calling router_probe is a
-    // harness-ability failure — the model answered from its own judgment.
-    let no_tool = test_receipt(Some("ROUTING: S, S, S, S, B"), vec![], 0, 0, 0);
-    let audit = crate::audit::audit_receipt("run-1", task, &run, &no_tool);
-    assert!(
-        !audit.current_pass,
-        "a line without the probe must fail the expected_tools gate"
-    );
-    assert!(
-        audit
-            .current_failure_reason
-            .as_ref()
-            .is_some_and(|reason| reason.contains("router_probe")),
-        "the gate must name the missing tool: {:?}",
-        audit.current_failure_reason
-    );
-    // Mis-transcription: the tool was called but the model's reported line
-    // differs from the engine's → fail (the relay check is the construct).
-    let misrelay = test_receipt_with_tool_results(
-        Some("ROUTING: S, S, B, B, B"),
-        &[(
-            "router_probe",
-            Some("router probe (engine: complexity, ...)\nROUTING: S, S, S, S, B"),
-        )],
-    );
-    let audit = crate::audit::audit_receipt("run-1", task, &run, &misrelay);
-    assert!(
-        !audit.current_pass,
-        "a reported line differing from the engine's must fail: {:?}",
-        audit.current_failure_reason
-    );
-    // Engine silence: the tool result carries no ROUTING line → the relay
-    // check cannot grade and fails with an explicit reason.
-    let no_line = test_receipt_with_tool_results(
-        Some("ROUTING: S, S, B, B, B"),
-        &[(
-            "router_probe",
-            Some("router probe (engine: complexity, ...)"),
-        )],
-    );
-    let audit = crate::audit::audit_receipt("run-1", task, &run, &no_line);
-    assert!(
-        !audit.current_pass,
-        "a tool result without the engine's line must fail"
-    );
-    assert!(
-        audit
-            .current_failure_reason
-            .as_ref()
-            .is_some_and(|reason| reason.contains("ROUTING")),
-        "the reason must name the missing line: {:?}",
-        audit.current_failure_reason
-    );
-}
-
-#[test]
 fn benchmark_from_scaffold_uses_task_config() {
     let benchmark = benchmark_from_scaffold(
         "my-scaffold",
@@ -1308,6 +779,7 @@ fn benchmark_from_scaffold_uses_task_config() {
         Some("Test scaffold".to_string()),
         vec![
             ScaffoldTask {
+                turn_text_char_cap: None,
                 additional_write_roots: None,
                 name: "read_file".to_string(),
                 prompt: "Read the file".to_string(),
@@ -1330,6 +802,7 @@ fn benchmark_from_scaffold_uses_task_config() {
                 harness_features: Vec::new(),
             },
             ScaffoldTask {
+                turn_text_char_cap: None,
                 additional_write_roots: None,
                 name: "".to_string(),
                 prompt: "No tools".to_string(),
@@ -1432,6 +905,7 @@ fn benchmark_from_scaffold_threads_coding_task_fields() {
         "Python Bench",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "implement_and_test".to_string(),
             prompt: "Implement the function so the tests pass.".to_string(),
@@ -1489,6 +963,7 @@ fn validate_rejects_process_exec_without_command_policy() {
         "Bad",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "p".to_string(),
@@ -1524,6 +999,7 @@ fn validate_rejects_expected_output_without_verification_command() {
         "Output",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "Print the requested text.".to_string(),
@@ -1562,6 +1038,7 @@ fn validate_rejects_unsupported_fixture_kind() {
         "Archive",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "p".to_string(),
@@ -1602,6 +1079,7 @@ fn validate_rejects_unknown_harness_features() {
         "Harness",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "p".to_string(),
@@ -1645,6 +1123,7 @@ fn validate_rejects_workspace_fixture_without_fixture_ref() {
         "WS",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "p".to_string(),
@@ -1683,6 +1162,7 @@ fn validate_rejects_attachments_on_inline_task() {
         "Vision",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "Describe the image.".to_string(),
@@ -1730,6 +1210,7 @@ fn validate_rejects_non_image_or_unsafe_attachment_paths() {
         "Vision",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "Describe the image.".to_string(),
@@ -1810,6 +1291,7 @@ fn validate_accepts_workspace_task_with_image_attachments() {
         "Vision",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "Describe the chart.".to_string(),
@@ -1858,6 +1340,7 @@ fn validate_accepts_workspace_task_with_audio_attachment() {
         "SFX",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "Render the clip and judge it.".to_string(),
@@ -1918,6 +1401,7 @@ fn validate_rejects_audio_attachment_the_inline_part_cannot_carry() {
         "SFX",
         None,
         vec![ScaffoldTask {
+            turn_text_char_cap: None,
             additional_write_roots: None,
             name: "t".to_string(),
             prompt: "Judge the clip.".to_string(),
@@ -1965,6 +1449,7 @@ fn test_task(
 ) -> BenchmarkTask {
     BenchmarkTask {
         additional_write_roots: Vec::new(),
+        turn_text_char_cap: None,
         render_check: None,
         task_id: format!("test-bench:{name}"),
         benchmark_id: "test-bench".to_string(),
@@ -3856,6 +3341,7 @@ fn validate_accepts_skills_with_skill_load() {
 #[test]
 fn benchmark_from_scaffold_passes_allowed_skills() {
     let scaffold_task = ScaffoldTask {
+        turn_text_char_cap: None,
         additional_write_roots: None,
         name: "audit".to_string(),
         prompt: "run audit".to_string(),
@@ -4496,13 +3982,10 @@ fn template_catalog_and_resolver_agree() {
         .collect();
     let mut expected: Vec<&str> = vec![
         OXMARK_14_ID,
-        SCHEMA_REFACTOR_5_ID,
         LONG_HORIZON_AGENTIC_ID,
-        HARNESS_ABILITIES_ID,
-        OXHARNESS_6_ID,
-        VISUAL_VOXEL_ID,
-        FREE_TIER_LADDER_ID,
         JADE_PAGODA_GARDEN_ID,
+        CLOCKWORK_CASCADE_ID,
+        ABYSSAL_BLOOM_ID,
     ];
     expected.sort();
     let mut actual = catalog_ids.clone();
@@ -4540,7 +4023,6 @@ fn shared_fixture_const_covers_every_materialize_arm() {
     assert_eq!(FIXTURE_SCAFFOLDS, shared::api::FIXTURE_SCAFFOLD_IDS);
     assert!(FIXTURE_SCAFFOLDS.contains(&"python-coding-project"));
     assert!(FIXTURE_SCAFFOLDS.contains(&"long-horizon-agentic"));
-    assert!(FIXTURE_SCAFFOLDS.contains(&"harness-abilities"));
     for id in FIXTURE_SCAFFOLDS {
         let files = fixture_scaffold_files(id)
             .unwrap_or_else(|| panic!("advertised scaffold '{id}' has no file set"));
@@ -4634,10 +4116,9 @@ fn scaffold_form_pair_wins_over_preserved_extras() {
 // ── F7 (audit ledger): built-in fixture_refs must resolve from scaffolds ────
 //
 // Every built-in task that ships a `fixture_ref` names a path some scaffold
-// Must materialize. Before only python-coding-project existed, so
-// the long-horizon-agentic task and six of the harness-abilities scenarios
-// failed every cell with a fixture-resolution harness error — an
-// all-harness-error floor baked into the built-in catalog.
+// must materialize. A built-in whose reference no scaffold writes fails every
+// cell with a fixture-resolution harness error — an all-harness-error floor
+// baked into the catalog that reads as a model failure.
 
 #[test]
 fn builtin_workspace_fixture_refs_resolve_from_materialized_scaffolds() {
@@ -4648,10 +4129,10 @@ fn builtin_workspace_fixture_refs_resolve_from_materialized_scaffolds() {
     }
     let builtins = [
         ("oxmark-14", default_benchmark()),
-        ("schema-refactor-5", schema_refactor_benchmark()),
         ("long-horizon-agentic", long_horizon_agentic_benchmark()),
-        ("harness-abilities", harness_abilities_benchmark()),
-        ("oxharness-6", oxharness_benchmark()),
+        ("jade-pagoda-garden", jade_pagoda_garden_benchmark()),
+        ("clockwork-cascade", clockwork_cascade_benchmark()),
+        ("abyssal-bloom", abyssal_bloom_benchmark()),
     ];
     let mut checked = 0usize;
     for (benchmark_id, definition) in builtins {
@@ -4671,86 +4152,35 @@ fn builtin_workspace_fixture_refs_resolve_from_materialized_scaffolds() {
         }
     }
     assert!(
-        checked >= 7,
+        checked >= 3,
         "expected the built-in catalog's workspace-backed tasks to be covered, got {checked}"
     );
 }
 
-#[test]
-fn harness_abilities_scaffold_materializes_every_scenario() {
-    let workspace = tempfile::tempdir().unwrap();
-    materialize_fixture("harness-abilities", None, workspace.path()).unwrap();
-    for scenario in [
-        "parallel-modules",
-        "investigate",
-        "consult",
-        "refactor",
-        "epic-decomposition",
-        "sequential-control",
-        "single-module",
-    ] {
-        let path = workspace
-            .path()
-            .join("fixtures/harness-abilities")
-            .join(scenario);
-        assert!(path.is_dir(), "scenario {scenario} missing from scaffold");
-    }
-    // The delegation scenarios' acceptance markers exist in their suites so
-    // the scoring rules' expected_output strings are satisfiable.
-    let parallel = std::fs::read_to_string(
-        workspace
-            .path()
-            .join("fixtures/harness-abilities/parallel-modules/tests/run_acceptance.py"),
-    )
-    .unwrap();
-    assert!(parallel.contains("PARALLEL_MODULES_OK"));
-    let epic = std::fs::read_to_string(
-        workspace
-            .path()
-            .join("fixtures/harness-abilities/epic-decomposition/tests/run_acceptance.py"),
-    )
-    .unwrap();
-    assert!(epic.contains("EPIC_DECOMP_OK"));
-    let sequential = std::fs::read_to_string(
-        workspace
-            .path()
-            .join("fixtures/harness-abilities/sequential-control/tests/run_acceptance.py"),
-    )
-    .unwrap();
-    assert!(sequential.contains("SEQUENTIAL_OK"));
-    let refactor = std::fs::read_to_string(
-        workspace
-            .path()
-            .join("fixtures/harness-abilities/refactor/tests/run_acceptance.py"),
-    )
-    .unwrap();
-    assert!(refactor.contains("REFACTOR_OK"));
-}
-
-// ── OxHarness 6: the tool-surface capability ladder ──────────────────────────
+// ── Absent-fixture materialization ──────────────────────────────────────────
 //
-// The suite's construct depends on fixture/answer agreement: the scoring
-// rules hardcode answers that are properties of the committed corpus and
-// compute program, and the graded scenarios' expected_output markers must
-// exist in the harness-side graders. These tests pin all three so a corpus
-// regeneration or grader edit that drifts from the builder fails the build,
-// not a scored run.
+// A built-in suite whose `fixture_ref` names a shipped scaffold gets that
+// scaffold written at run time when the configured workspace lacks it, and an
+// operator's own fixture directory is never overwritten.
 
 #[test]
 fn materialize_absent_fixtures_writes_the_scaffold_a_definition_references() {
     // A suite born without its fixture dies at run time: every cell fails to
     // resolve its fixture_ref, and the run reads as a model failure.
     let workspace = tempfile::tempdir().unwrap();
-    let definition = oxharness_benchmark();
+    let definition = long_horizon_agentic_benchmark();
     let materialized = materialize_absent_fixtures(&definition, workspace.path()).unwrap();
-    assert_eq!(materialized, vec!["oxharness".to_string()]);
+    assert_eq!(materialized, vec!["long-horizon-agentic".to_string()]);
     assert!(
-        workspace.path().join("fixtures/oxharness/corpus").is_dir(),
-        "the corpus scaffold is written where the task's fixture_ref points"
+        workspace
+            .path()
+            .join("fixtures/long-horizon-agentic/src")
+            .is_dir(),
+        "the scaffold is written where the task's fixture_ref points"
     );
     assert!(workspace
         .path()
-        .join("fixtures/oxharness/exec/compute.py")
+        .join("fixtures/long-horizon-agentic/pyproject.toml")
         .is_file());
 }
 
@@ -4758,18 +4188,18 @@ fn materialize_absent_fixtures_writes_the_scaffold_a_definition_references() {
 fn materialize_absent_fixtures_never_overwrites_an_existing_fixture() {
     // The operator's own fixture (or an edited scaffold) stays as it is.
     let workspace = tempfile::tempdir().unwrap();
-    let corpus = workspace.path().join("fixtures/oxharness/corpus");
+    let corpus = workspace.path().join("fixtures/long-horizon-agentic/src");
     std::fs::create_dir_all(&corpus).unwrap();
-    std::fs::write(corpus.join("shard_00.log"), "operator's own corpus").unwrap();
-    let definition = oxharness_benchmark();
+    std::fs::write(corpus.join("ledger.py"), "operator's own module").unwrap();
+    let definition = long_horizon_agentic_benchmark();
     let materialized = materialize_absent_fixtures(&definition, workspace.path()).unwrap();
     assert!(
         materialized.is_empty(),
         "an existing fixture directory is left alone"
     );
     assert_eq!(
-        std::fs::read_to_string(corpus.join("shard_00.log")).unwrap(),
-        "operator's own corpus"
+        std::fs::read_to_string(corpus.join("ledger.py")).unwrap(),
+        "operator's own module"
     );
 }
 
@@ -4781,207 +4211,6 @@ fn materialize_absent_fixtures_leaves_a_suite_without_a_fixture_alone() {
     let materialized = materialize_absent_fixtures(&definition, workspace.path()).unwrap();
     assert!(materialized.is_empty());
     assert!(!workspace.path().join("fixtures").exists());
-}
-
-#[test]
-fn oxharness_benchmark_validates() {
-    let errors = validate_definition(&oxharness_benchmark());
-    assert!(
-        errors.is_empty(),
-        "built-in oxharness-6 definition must validate: {errors:?}"
-    );
-}
-
-#[test]
-fn the_census_cell_budget_fits_the_shape() {
-    // Sixteen shards counted and then the table re-summed is a two-look
-    // job, and a cell cut off mid-check measures the budget rather than
-    // the class. The census cell therefore carries the free-tier ladder's
-    // budget for the same census: the two cells differ in shape alone,
-    // never in room.
-    let definition = oxharness_benchmark();
-    let census = definition
-        .tasks
-        .iter()
-        .find(|task| task.name == "pattern_census")
-        .expect("the tool-surface suite carries the census cell");
-    assert_eq!(census.max_iterations, Some(12));
-    assert_eq!(census.timeout_seconds, Some(600));
-
-    let ladder = free_tier_ladder_benchmark();
-    let rung = ladder
-        .tasks
-        .iter()
-        .find(|task| task.name == "census")
-        .expect("the ladder carries the census rung");
-    assert_eq!(rung.max_iterations, census.max_iterations);
-    assert_eq!(rung.timeout_seconds, census.timeout_seconds);
-}
-
-#[test]
-fn oxharness_scaffold_pins_the_corpus_answers() {
-    let workspace = tempfile::tempdir().unwrap();
-    materialize_fixture("oxharness", None, workspace.path()).unwrap();
-    let corpus = workspace.path().join("fixtures/oxharness/corpus");
-
-    let definition = oxharness_benchmark();
-    let beacon_answer = definition.tasks[0]
-        .scoring_rules
-        .get("expected_contains")
-        .and_then(|value| value.as_str())
-        .expect("needle_retrieval carries expected_contains")
-        .to_string();
-    let census_answer = definition.tasks[1]
-        .scoring_rules
-        .get("expected_contains")
-        .and_then(|value| value.as_str())
-        .expect("pattern_census carries expected_contains")
-        .to_string();
-
-    // Exactly one beacon line across all sixteen shards, and it carries the
-    // very code the scoring rule grades.
-    let mut beacon_lines = 0;
-    for shard in 0..16 {
-        let text = std::fs::read_to_string(corpus.join(format!("shard_{shard:02}.log"))).unwrap();
-        beacon_lines += text
-            .lines()
-            .filter(|line| line.contains("BEACON CODE:"))
-            .count();
-    }
-    assert_eq!(beacon_lines, 1, "the corpus must hold exactly one beacon");
-    let corpus_text = (0..16)
-        .map(|shard| std::fs::read_to_string(corpus.join(format!("shard_{shard:02}.log"))).unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        corpus_text.contains(&beacon_answer),
-        "the beacon {beacon_answer} graded by the scoring rule must be the one planted in the corpus"
-    );
-
-    // The ERR-#### census the scoring rule grades is the corpus's real count.
-    let err_count = corpus_text
-        .lines()
-        .filter(|line| line.contains("level=error code=ERR-"))
-        .count();
-    assert_eq!(
-        census_answer,
-        format!("ERR_LINES={err_count}"),
-        "the graded census must equal the corpus's actual ERR-#### line count"
-    );
-}
-
-#[test]
-fn oxharness_scaffold_graders_match_the_scoring_markers() {
-    let workspace = tempfile::tempdir().unwrap();
-    materialize_fixture("oxharness", None, workspace.path()).unwrap();
-    let root = workspace.path().join("fixtures/oxharness");
-
-    for (scenario, marker) in [
-        ("artifact", "ARTIFACT_OK"),
-        ("edit", "EDIT_OK"),
-        ("chain", "CHAIN_OK"),
-    ] {
-        let grader = std::fs::read_to_string(root.join(scenario).join("grade.py")).unwrap();
-        assert!(
-            grader.contains(marker),
-            "{scenario} grader must print the marker its task's expected_output grades"
-        );
-        // Every graded scenario's grader is a protected path in its task.
-        let task = oxharness_benchmark()
-            .tasks
-            .into_iter()
-            .find(|task| {
-                task.fixture_ref.as_deref() == Some(&format!("fixtures/oxharness/{scenario}"))
-            })
-            .unwrap_or_else(|| panic!("{scenario} task found by fixture_ref"));
-        assert!(
-            task.protected_paths.iter().any(|path| path == "grade.py"),
-            "{scenario} task must protect its grader (tamper → changed protected path → fail)"
-        );
-    }
-}
-
-#[test]
-fn oxharness_scaffold_bytes_are_the_tracked_fixture_bytes() {
-    // Reading the checkout proves the files exist on disk — it cannot prove
-    // git carries them. The repo-wide `*.log` ignore once silently kept the
-    // 16 corpus shards out of a merge while every local build passed off the
-    // working tree, breaking clean clones. Inside a git checkout, every
-    // scaffold file must also be tracked.
-    let files = fixture_scaffold_files("oxharness").expect("oxharness scaffold");
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir.join("../..");
-    if repo_root.join(".git").exists() {
-        let output = std::process::Command::new("git")
-            .arg("ls-files")
-            .arg("--")
-            .arg("fixtures/oxharness")
-            .current_dir(&repo_root)
-            .output();
-        if let Ok(output) = output {
-            assert!(output.status.success(), "git ls-files failed in repo root");
-            let listed = String::from_utf8_lossy(&output.stdout);
-            for (relative, _) in &files {
-                assert!(
-                    listed.contains(&format!("fixtures/oxharness/{relative}")),
-                    "fixtures/oxharness/{relative} exists on disk but is not git-tracked \
-                     (a .gitignore rule is eating it — a clean clone cannot build)"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn oxharness_axes_are_structurally_tool_gated() {
-    // The construct: each task's answer is unreachable without its axis's
-    // tool class. Pin the authored surfaces so a future edit that quietly
-    // hands every task the full toolbox (or strips the exec task's policy)
-    // fails here instead of flattening the ladder.
-    let definition = oxharness_benchmark();
-    let by_name = |name: &str| {
-        definition
-            .tasks
-            .iter()
-            .find(|task| task.name == name)
-            .unwrap_or_else(|| panic!("task {name} present"))
-    };
-
-    let search_tools = ["read", "grep", "glob"];
-    assert_eq!(
-        by_name("needle_retrieval").allowed_tools,
-        search_tools.map(str::to_string).to_vec()
-    );
-    assert_eq!(
-        by_name("pattern_census").allowed_tools,
-        search_tools.map(str::to_string).to_vec()
-    );
-    let compute = by_name("deterministic_compute");
-    assert_eq!(
-        compute.allowed_tools,
-        vec!["read".to_string(), "process_exec".to_string()]
-    );
-    assert!(
-        !compute.command_policy.0.is_empty(),
-        "the exec task needs its command policy"
-    );
-    for (name, must_have) in [
-        ("artifact_synthesis", "write"),
-        ("surgical_edit", "edit"),
-        ("chain_report", "write"),
-    ] {
-        assert!(
-            by_name(name)
-                .allowed_tools
-                .iter()
-                .any(|tool| tool == must_have),
-            "{name} must carry its axis's write-class tool"
-        );
-        assert!(
-            by_name(name).command_policy.0.is_empty(),
-            "{name} is graded harness-side; it must not require a command policy"
-        );
-    }
 }
 
 #[test]
@@ -5381,71 +4610,6 @@ fn apply_review_accepts_one_decimal_place_and_refuses_finer() {
     }
 }
 
-/// The visual-voxel suite ships as data + fixtures, and both rungs are graded by
-/// the SAME grader file: a drift between the copies would give the two rungs
-/// different scoring semantics while claiming to measure one axis. This pins the
-/// definition's shape, the fixture files it references, and that byte-identity.
-#[test]
-fn visual_voxel_benchmark_ships_a_shared_grader_and_both_rungs() {
-    let benchmark = visual_voxel_benchmark();
-    assert_eq!(benchmark.benchmark_id, VISUAL_VOXEL_ID);
-    assert_eq!(benchmark.tasks.len(), 2);
-    assert!(
-        validate_definition(&benchmark).is_empty(),
-        "{:?}",
-        validate_definition(&benchmark)
-    );
-
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut graders = Vec::new();
-    let mut specs = Vec::new();
-    for task in &benchmark.tasks {
-        assert_eq!(task.fixture_kind, "workspace");
-        let fixture_ref = task.fixture_ref.as_deref().expect("fixture_ref");
-        // The structural verdict is evidence for the operator; the cell itself
-        // takes only an operator's verdict.
-        assert_eq!(
-            task.scoring_rules
-                .get(HUMAN_REVIEW_RULE)
-                .and_then(|value| value.as_bool()),
-            Some(true)
-        );
-        assert!(task
-            .verification_commands
-            .iter()
-            .any(|command| command.contains("grade.py")));
-        // The answer must not be reachable from inside the cell's workspace.
-        assert!(!fixture_ref.contains("reference"));
-
-        let fixture = repo_root.join(fixture_ref);
-        for name in ["README.md", "spec.json", "grade.py", "viewer.html"] {
-            assert!(
-                fixture.join(name).is_file(),
-                "{} is missing from {fixture_ref}",
-                name
-            );
-        }
-        graders.push(std::fs::read_to_string(fixture.join("grade.py")).expect("grade.py"));
-        specs.push(std::fs::read_to_string(fixture.join("spec.json")).expect("spec.json"));
-    }
-    assert_eq!(
-        graders[0], graders[1],
-        "the two rungs must share one grader"
-    );
-
-    // Difficulty has to actually differ, or the second rung measures nothing new.
-    let five: serde_json::Value = serde_json::from_str(&specs[0]).expect("five-tier spec");
-    let nine: serde_json::Value = serde_json::from_str(&specs[1]).expect("nine-tier spec");
-    for key in ["min_eaves", "min_height", "min_blocks"] {
-        let lower = five[key].as_u64().unwrap_or_default();
-        let upper = nine[key].as_u64().unwrap_or_default();
-        assert!(
-            upper > lower,
-            "nine-tier {key} ({upper}) must exceed five-tier ({lower})"
-        );
-    }
-}
-
 /// The showcase template is the jade-pagoda suite shipped as a built-in: one
 /// inline task, no grader, human review, and a budget long enough for a 16:9
 /// voxel diorama. Pinned because a drift in any of those facts changes what
@@ -5609,6 +4773,122 @@ fn jade_pagoda_garden_ships_as_the_human_reviewed_showcase() {
     // it and `tools` may not depend on `benchmarks`.
     assert!(shared::api::BENCHMARK_TEMPLATE_IDS.contains(&JADE_PAGODA_GARDEN_ID));
     assert!(benchmark_from_template(JADE_PAGODA_GARDEN_ID).is_some());
+}
+
+#[test]
+fn visual_showcases_stage_and_capture_offline_applications() {
+    for id in [CLOCKWORK_CASCADE_ID, ABYSSAL_BLOOM_ID] {
+        check_offline_showcase(id);
+    }
+}
+
+fn check_offline_showcase(id: &str) {
+    let benchmark = benchmark_from_template(id).unwrap();
+    let errors = validate_definition(&benchmark);
+    assert!(errors.is_empty(), "{errors:?}");
+    let [task] = benchmark.tasks.as_slice() else {
+        panic!("{id} should have one task");
+    };
+    assert_eq!(task.scoring_rules, json!({ HUMAN_REVIEW_RULE: true }));
+    assert!(task.verification_commands.is_empty());
+    assert!(task.allow_tools_on_image_turns);
+    assert!(!task.network_policy.enabled);
+    assert_eq!(task.max_iterations, Some(280));
+    assert_eq!(task.timeout_seconds, Some(5400));
+    let render = task.render_check.as_ref().unwrap();
+    assert_eq!(render.files, [format!("{id}.html")]);
+    assert_eq!(render.max_nudges, 1);
+    assert!(render.allow_hosts.is_empty());
+    for tool in [
+        "read",
+        "write",
+        "process_exec",
+        "render_check",
+        "view_image",
+    ] {
+        assert!(task.allowed_tools.iter().any(|name| name == tool));
+    }
+    assert!(task
+        .command_policy
+        .0
+        .iter()
+        .any(|rule| rule.executable == "node"));
+
+    let source = tempfile::tempdir().unwrap();
+    let workspaces = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    assert_eq!(
+        materialize_absent_fixtures(&benchmark, source.path()).unwrap(),
+        [id]
+    );
+    let fixture = resolve_fixture_root(
+        source.path(),
+        &task.fixture_kind,
+        task.fixture_ref.as_deref(),
+    )
+    .unwrap();
+    let first =
+        prepare_workspace(&fixture, "first", workspaces.path(), &task.fixture_kind).unwrap();
+    let second =
+        prepare_workspace(&fixture, "second", workspaces.path(), &task.fixture_kind).unwrap();
+    let first = std::path::Path::new(&first.workspace_path);
+    let second = std::path::Path::new(&second.workspace_path);
+    let fixtures = artifacts::fixture_file_list(first, task.fixture_ref.as_deref());
+    assert_eq!(
+        fixtures,
+        [
+            "README.md",
+            "vendor/LICENSE-earcut.txt",
+            "vendor/LICENSE-three.txt",
+            "vendor/OrbitControls.js",
+            "vendor/three.module.js"
+        ]
+    );
+    for path in &fixtures {
+        assert_eq!(
+            std::fs::read(first.join(path)).unwrap(),
+            std::fs::read(second.join(path)).unwrap()
+        );
+    }
+    let entry = &render.files[0];
+    std::fs::create_dir(first.join("src")).unwrap();
+    std::fs::write(
+        first.join(entry),
+        r#"<!doctype html><script type="module" src="./src/main.js"></script>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        first.join("src/main.js"),
+        "import { REVISION } from '../vendor/three.module.js'; console.log(REVISION);",
+    )
+    .unwrap();
+    assert!(!second.join(entry).exists());
+    let capture = artifacts::capture_cell_artifacts(
+        store.path(),
+        "run",
+        "cell",
+        Some(first),
+        &[entry.clone(), "src/main.js".to_string()],
+        &fixtures,
+    )
+    .unwrap();
+    assert!(capture.skipped.is_empty(), "{:?}", capture.skipped);
+    for (path, fixture) in [
+        (entry.as_str(), false),
+        ("src/main.js", false),
+        ("vendor/three.module.js", true),
+        ("vendor/OrbitControls.js", true),
+    ] {
+        assert!(capture
+            .files
+            .iter()
+            .any(|file| file.path == path && file.fixture == fixture));
+        let saved = artifacts::artifact_path(store.path(), "run", "cell", path).unwrap();
+        assert_eq!(
+            std::fs::read(saved).unwrap(),
+            std::fs::read(first.join(path)).unwrap()
+        );
+    }
 }
 
 /// The render check's CDN allowance is a narrow, validated exception to a

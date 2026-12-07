@@ -222,6 +222,18 @@ fn workspace_relative(workspace: &std::path::Path, resolved: &std::path::Path) -
         .unwrap_or_default()
 }
 
+/// The name a file response uses: the workspace-relative spelling inside the
+/// workspace — the one the tree, the `@` index, and the diff scopes all speak —
+/// and the absolute path outside it, where no tree entry exists to name.
+fn display_path(workspace: &std::path::Path, resolved: &std::path::Path) -> String {
+    let relative = workspace_relative(workspace, resolved);
+    if relative.is_empty() {
+        resolved.to_string_lossy().to_string()
+    } else {
+        relative
+    }
+}
+
 /// Build a map of dirty-file statuses from `git status --porcelain`. With
 /// `untracked_files_all`, untracked directories are expanded per-file
 /// (`--untracked-files=all`) — the flat file index wants a badge on each
@@ -657,9 +669,17 @@ async fn build_fs_file_index(
     files
 }
 
-/// and the file content as a string. Binary files return `binary: true` with
+/// `GET /api/v1/sessions/:id/project/file` — a workspace file's text content
+/// (and the file content as a string). Binary files return `binary: true` with
 /// no content. Text files larger than 512 KiB are truncated with
 /// `truncated: true`.
+///
+/// Resolution follows the file tools' READ policy, not the tree's write jail:
+/// reads are free anywhere on disk, workspace-relative or absolute, with masked
+/// operator state the one closed boundary ([`read_path_free`]). A file an agent
+/// wrote outside the session workspace — a scratch tree, a benchmark artifact —
+/// is exactly the file an operator clicks in the transcript, so the viewer must
+/// open it.
 pub(super) async fn get_project_file(
     State(state): State<TransportState>,
     Path(session_id): Path<String>,
@@ -673,18 +693,15 @@ pub(super) async fn get_project_file(
         Ok(w) => w,
         Err(response) => return response,
     };
-    let abs_path = match safe_path(&workspace, requested_path) {
+    let abs_path = match read_path_free(&workspace, requested_path) {
         Ok(p) => p,
         Err(response) => return response,
     };
     // The response names the file the way the tree and the viewer title do, so
     // an absolute path from a tool chip answers with the workspace-relative one
     // and the panel's own selection state keeps matching its tree entry.
-    let file_path_owned = workspace_relative(&workspace, &abs_path);
+    let file_path_owned = display_path(&workspace, &abs_path);
     let file_path = file_path_owned.as_str();
-    if !abs_path.is_file() {
-        return json_not_found("File", file_path);
-    }
 
     // Detect binary by checking for null bytes in the first 8 KiB.
     let mut first_chunk = vec![0u8; 8192];

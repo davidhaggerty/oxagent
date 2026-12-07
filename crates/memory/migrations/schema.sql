@@ -1,5 +1,5 @@
 -- OxAgent SQLite Schema — Single authoritative definition
--- Version: 102 (keep in sync with SQLITE_SCHEMA_VERSION and the final
+-- Version: 103 (keep in sync with SQLITE_SCHEMA_VERSION and the final
 -- schema_migrations stamp below)
 -- Keep this as the authoritative fresh schema. When a schema change lands that
 -- an existing database can survive (non-destructive: add/rename column, rewrite
@@ -700,6 +700,7 @@ CREATE TABLE IF NOT EXISTS benchmark_tasks (
     harness_features_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(harness_features_json)),
     render_check_json TEXT CHECK (render_check_json IS NULL OR json_valid(render_check_json)),
     additional_write_roots_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(additional_write_roots_json)),
+    turn_text_char_cap INTEGER CHECK (turn_text_char_cap BETWEEN 0 AND 8000000),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -1104,6 +1105,7 @@ CREATE TABLE IF NOT EXISTS provider_profiles (
     -- stream is reaped. NULL = the built-in 600 s watch. Same no-CHECK
     -- rule as the cap: validity (>= 30) is enforced app-side.
     stream_stall_seconds INTEGER,
+    turn_text_char_cap INTEGER CHECK (turn_text_char_cap BETWEEN 0 AND 8000000),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -1413,4 +1415,4 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_device
     ON push_subscriptions(device_id);
 
-INSERT OR REPLACE INTO schema_migrations (version) VALUES (102);
+INSERT OR REPLACE INTO schema_migrations (version) VALUES (103);

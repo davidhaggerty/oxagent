@@ -28,7 +28,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use llm_providers::{ChatMessage, ChatResponse, LLMProvider, TokenUsage, ToolChoice, ToolSchema};
+use llm_providers::{
+    ChatMessage, ChatResponse, LLMProvider, ProviderType, TokenUsage, ToolChoice, ToolSchema,
+};
 use shared::error::{Error, Result};
 use shared::types::ToolCall;
 use tokio_util::sync::CancellationToken;
@@ -59,6 +61,8 @@ pub(super) struct ModelTurn {
     /// UI or persisted trajectory. Tool calls are still collected after the
     /// text cap so a verbose preamble cannot hide a requested action.
     pub text_truncated: bool,
+    /// Transport guard ceiling, when the provider stopped before a terminal frame.
+    pub stream_cap_bytes: Option<usize>,
 }
 
 /// Wall-clock stream phases for one model turn, measured on the streaming
@@ -86,10 +90,6 @@ pub(super) struct TurnStreamTiming {
     pub content_decode_ms: Option<u64>,
 }
 
-/// A single provider response must not monopolize the UI, memory, or the next
-/// prompt. 64 KiB is far above a normal final answer while bounding
-/// pathological repetition.
-const MAX_MODEL_TEXT_CHARS: usize = 64 * 1024;
 /// Keep the recovery snapshot on each transient delta small. The desktop
 /// app appends `delta` after this prefix is capped; sending the full 64 KiB
 /// accumulated answer on every provider token turns one pathological answer
@@ -164,11 +164,23 @@ pub(super) trait TurnSource: Send + Sync {
 }
 
 /// A total-turn wall-clock deadline (`[agent.loop] max_turn_seconds`).
-/// Armed once per fetch and never reset: per-attempt transport deadlines
-/// bound one request, this bounds the whole turn including the provider's
-/// internal retry ladder. `None` (deadline unset) never fires.
+/// Covers request open and drain, including the provider's retry ladder.
+/// Local streams re-arm the timer only on model output, not heartbeats.
+/// `None` (deadline unset) never fires.
 struct TurnDeadline {
     sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+const LOCAL_TURN_TIMEOUT_MULTIPLIER: u32 = 3;
+
+fn effective_turn_timeout(
+    configured: Option<std::time::Duration>,
+    provider_type: ProviderType,
+) -> Option<std::time::Duration> {
+    configured.map(|timeout| match provider_type {
+        ProviderType::Local => timeout.saturating_mul(LOCAL_TURN_TIMEOUT_MULTIPLIER),
+        _ => timeout,
+    })
 }
 
 impl TurnDeadline {
@@ -176,6 +188,23 @@ impl TurnDeadline {
         Self {
             sleep: deadline.map(tokio::time::sleep).map(Box::pin),
         }
+    }
+
+    fn extend_past_output(
+        &mut self,
+        last_output_at: tokio::time::Instant,
+        timeout: std::time::Duration,
+    ) -> bool {
+        let Some(next) = last_output_at.checked_add(timeout) else {
+            return false;
+        };
+        if next <= tokio::time::Instant::now() {
+            return false;
+        }
+        if let Some(sleep) = self.sleep.as_mut() {
+            sleep.as_mut().reset(next);
+        }
+        true
     }
 
     /// Resolves to `true` when the deadline elapses; pending forever when
@@ -188,11 +217,15 @@ impl TurnDeadline {
     }
 }
 
+/// The per-attempt wall-clock abort. The runner reads it through
+/// [`Error::is_turn_watchdog`] and re-prompts: the watchdog ends the attempt,
+/// never the run.
 fn turn_watchdog_error(seconds: u64) -> Error {
     Error::Llm(format!(
-        "Turn watchdog fired: model turn exceeded {seconds}s \
+        "{}: model turn exceeded {seconds}s \
          (agent.loop.max_turn_seconds) — the provider's retry ladder never \
-         returned; failing the turn loudly instead of hanging"
+         returned; ending this attempt and re-prompting instead of hanging",
+        Error::TURN_WATCHDOG_MARKER
     ))
 }
 
@@ -217,6 +250,7 @@ fn cancelled_waiting_error(waited: std::time::Duration) -> Error {
 /// same profile's chat session — consuming the stream — succeeds.
 pub(super) struct WholeTurn {
     pub llm: Arc<dyn LLMProvider>,
+    pub text_cap_bytes: usize,
     pub cancellation: Arc<AtomicBool>,
     pub binding_cancellation: Option<CancellationToken>,
     /// Wall-clock ceiling for the whole fetch (open + response + the
@@ -240,14 +274,16 @@ impl TurnSource for WholeTurn {
                 "Run cancelled while waiting for the model".to_string(),
             ));
         }
-        let mut turn_deadline = TurnDeadline::new(self.turn_deadline);
+        let provider_type = self.llm.provider_type();
+        let timeout = effective_turn_timeout(self.turn_deadline, provider_type);
+        let mut turn_deadline = TurnDeadline::new(timeout);
         let wait_started = std::time::Instant::now();
         let response = tokio::select! {
             _ = wait_for_cancellation(&self.cancellation, self.binding_cancellation.as_ref()) => {
                 return Err(cancelled_waiting_error(wait_started.elapsed()));
             }
             _ = turn_deadline.expired() => {
-                let Some(seconds) = self.turn_deadline.map(|d| d.as_secs()) else {
+                let Some(seconds) = timeout.map(|d| d.as_secs()) else {
                     unreachable!("unset deadline never fires");
                 };
                 return Err(turn_watchdog_error(seconds));
@@ -261,12 +297,12 @@ impl TurnSource for WholeTurn {
             finish_reason,
             usage,
         } = response;
-        let (content, content_truncated) = truncate_text(content, MAX_MODEL_TEXT_CHARS);
+        let (content, content_truncated) = truncate_text(content, self.text_cap_bytes);
         // Same echo guard as the streaming path: a whole-turn response whose
         // reasoning is the reasoning-back placeholder carries no reasoning.
         let (reasoning_content, reasoning_truncated) = reasoning_content
             .filter(|text| !shared::text::is_reasoning_placeholder(text))
-            .map(|text| truncate_text(text, MAX_MODEL_TEXT_CHARS))
+            .map(|text| truncate_text(text, self.text_cap_bytes))
             .map_or((None, false), |(text, truncated)| (Some(text), truncated));
         Ok(ModelTurn {
             content,
@@ -277,6 +313,7 @@ impl TurnSource for WholeTurn {
             reasoning_ms: None,
             stream_timing: TurnStreamTiming::default(),
             text_truncated: content_truncated || reasoning_truncated,
+            stream_cap_bytes: None,
         })
     }
 }
@@ -330,12 +367,12 @@ impl StreamWaitingPolicy {
 /// non-streaming default.
 pub(super) struct StreamingTurn {
     pub llm: Arc<dyn LLMProvider>,
+    pub text_cap_bytes: usize,
     pub cancellation: Arc<AtomicBool>,
     pub binding_cancellation: Option<CancellationToken>,
     pub emitter: ActivityEmitter,
-    /// Wall-clock ceiling for the whole fetch, covering the stream open, the
-    /// accumulate loop, and the provider's internal retry ladder — same
-    /// contract as [`WholeTurn::turn_deadline`].
+    /// Base watchdog interval. Local streams get a longer interval and
+    /// extend it on model output; other streams bound the whole fetch.
     pub turn_deadline: Option<std::time::Duration>,
     /// Cadence for `StreamWaiting` announcements during output silence.
     pub stream_waiting: StreamWaitingPolicy,
@@ -359,9 +396,12 @@ impl TurnSource for StreamingTurn {
                 reasoning_ms: None,
                 stream_timing: TurnStreamTiming::default(),
                 text_truncated: false,
+                stream_cap_bytes: None,
             });
         }
-        let mut turn_deadline = TurnDeadline::new(self.turn_deadline);
+        let provider_type = self.llm.provider_type();
+        let timeout = effective_turn_timeout(self.turn_deadline, provider_type);
+        let mut turn_deadline = TurnDeadline::new(timeout);
         let wait_started = std::time::Instant::now();
         // The open window is its own silence: the request is sent and the
         // provider's retry ladder runs before a single byte comes back, and on
@@ -388,7 +428,7 @@ impl TurnSource for StreamingTurn {
                     return Err(cancelled_waiting_error(wait_started.elapsed()));
                 }
                 _ = turn_deadline.expired() => {
-                    let Some(seconds) = self.turn_deadline.map(|d| d.as_secs()) else {
+                    let Some(seconds) = timeout.map(|d| d.as_secs()) else {
                         unreachable!("unset deadline never fires");
                     };
                     return Err(turn_watchdog_error(seconds));
@@ -428,6 +468,7 @@ impl TurnSource for StreamingTurn {
         let mut usage = TokenUsage::default();
         let mut provider_attempts = None;
         let mut text_truncated = false;
+        let mut stream_cap_bytes = None;
         let mut truncation_status_emitted = false;
         // First→last reasoning-delta wall clock, for the persisted "thought
         // for Ns" line. Zero reasoning chunks leaves this None.
@@ -439,6 +480,7 @@ impl TurnSource for StreamingTurn {
         // deltas, synthesized keep-alive stand-ins) drive the announcements.
         let mut last_output_at = std::time::Instant::now();
         let mut waiting_emitted_at: Option<std::time::Instant> = None;
+        let mut last_local_output_at = None;
 
         if cancellation_requested(&self.cancellation, self.binding_cancellation.as_ref()) {
             return Ok(ModelTurn {
@@ -450,6 +492,7 @@ impl TurnSource for StreamingTurn {
                 reasoning_ms: None,
                 stream_timing: TurnStreamTiming::default(),
                 text_truncated: false,
+                stream_cap_bytes: None,
             });
         }
 
@@ -463,14 +506,19 @@ impl TurnSource for StreamingTurn {
             &self.cancellation,
             self.binding_cancellation.as_ref()
         ));
-        while let Some(chunk_result) = tokio::select! {
+        'drain: while let Some(chunk_result) = tokio::select! {
             _ = &mut wait_cancelled => {
                 None
             }
             _ = turn_deadline.expired() => {
-                let Some(seconds) = self.turn_deadline.map(|d| d.as_secs()) else {
+                let Some(seconds) = timeout.map(|d| d.as_secs()) else {
                     unreachable!("unset deadline never fires");
                 };
+                if let (Some(last_output_at), Some(timeout)) = (last_local_output_at, timeout) {
+                    if turn_deadline.extend_past_output(last_output_at, timeout) {
+                        continue 'drain;
+                    }
+                }
                 return Err(turn_watchdog_error(seconds));
             }
             next = stream.next() => next,
@@ -485,6 +533,11 @@ impl TurnSource for StreamingTurn {
                     // say "waiting on the model" instead of reading the pause
                     // as a hang. `emit` is a no-op without a sink.
                     if chunk.carries_output() {
+                        // A local decoder making progress is not stuck. The
+                        // watchdog still bounds silence and Stop stays armed.
+                        if provider_type == ProviderType::Local {
+                            last_local_output_at = Some(tokio::time::Instant::now());
+                        }
                         let now = std::time::Instant::now();
                         first_output_at.get_or_insert(now);
                         last_output_at = now;
@@ -521,14 +574,14 @@ impl TurnSource for StreamingTurn {
                             let (accepted, truncated) = append_bounded(
                                 &mut accumulated_content,
                                 delta,
-                                MAX_MODEL_TEXT_CHARS,
+                                self.text_cap_bytes,
                             );
                             content_snapshot.push(accepted);
                             text_truncated |= truncated;
                             if truncated && !truncation_status_emitted {
                                 self.emitter.emit(AgentActivity::Status {
                                     phase: "thinking".to_string(),
-                                    message: "Provider response exceeded the output guard; limiting live text and requesting a concise recovery turn.".to_string(),
+                                    message: "Provider response exceeded the output guard; limiting retained text while waiting for the end of the stream.".to_string(),
                                 });
                                 truncation_status_emitted = true;
                             }
@@ -560,18 +613,25 @@ impl TurnSource for StreamingTurn {
                             let (accepted, truncated) = append_bounded(
                                 &mut accumulated_reasoning,
                                 reasoning,
-                                MAX_MODEL_TEXT_CHARS,
+                                self.text_cap_bytes,
                             );
                             reasoning_snapshot.push(accepted);
                             text_truncated |= truncated;
                             if truncated && !truncation_status_emitted {
                                 self.emitter.emit(AgentActivity::Status {
                                     phase: "thinking".to_string(),
-                                    message: "Provider reasoning exceeded the output guard; limiting live text and requesting a concise recovery turn.".to_string(),
+                                    message: "Provider reasoning exceeded the output guard; limiting retained text while waiting for the end of the stream.".to_string(),
                                 });
                                 truncation_status_emitted = true;
                             }
                             if self.emitter.has_sink() && !accepted.is_empty() {
+                                // Phase age rides every frame: a client that
+                                // attaches mid-phase (or re-renders the row
+                                // after a reload) can date the phase by when it
+                                // actually started, not by when it subscribed.
+                                let phase_age_ms = reasoning_started_at
+                                    .map(|first| now.duration_since(first).as_millis() as u64)
+                                    .unwrap_or(0);
                                 let (accumulated, accumulated_truncated) =
                                     reasoning_snapshot.snapshot_owned();
                                 self.emitter.emit(AgentActivity::ReasoningDelta {
@@ -579,6 +639,7 @@ impl TurnSource for StreamingTurn {
                                     accumulated,
                                     accumulated_truncated,
                                     delta_only: false,
+                                    elapsed_ms: Some(phase_age_ms),
                                 });
                             }
                         }
@@ -602,6 +663,14 @@ impl TurnSource for StreamingTurn {
                     if let Some(reason) = chunk.finish_reason.take() {
                         finish_reason = Some(reason);
                     }
+                }
+                Err(Error::StreamOutputLimit { cap_bytes, .. }) => {
+                    // This stream ended before the provider completed the turn.
+                    // Retain its text, but never dispatch a partial batch of tools.
+                    stream_cap_bytes = Some(cap_bytes);
+                    aggregated_tool_calls.clear();
+                    text_truncated = true;
+                    break;
                 }
                 Err(err) => return Err(err),
             }
@@ -647,6 +716,7 @@ impl TurnSource for StreamingTurn {
             reasoning_ms: reasoning_decode_ms,
             stream_timing,
             text_truncated,
+            stream_cap_bytes,
         })
     }
 }

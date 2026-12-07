@@ -14,6 +14,7 @@ fn inline_write_task() -> BenchmarkTask {
     let now = Utc::now();
     BenchmarkTask {
         additional_write_roots: Vec::new(),
+        turn_text_char_cap: None,
         render_check: None,
         task_id: "artifact-e2e:inline_page".to_string(),
         benchmark_id: "artifact-e2e".to_string(),
@@ -125,6 +126,7 @@ impl BenchmarkAgentInvoker for WritingAgent {
         _network_policy: NetworkPolicy,
         _temperature_override: Option<f32>,
         _max_iterations: Option<i64>,
+        _turn_text_char_cap: Option<usize>,
         _reasoning_effort_override: Option<&str>,
         _builtin_tool_names: &[&'static str],
         _attachments: &[MessageAttachment],

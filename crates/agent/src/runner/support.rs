@@ -599,17 +599,28 @@ pub(crate) fn tool_failure_fingerprint(call: &ToolCall, result: &ToolResult) -> 
 pub(crate) const FAILURE_SIGNATURE_LINE_CHARS: usize = 120;
 
 /// The failure CLASS a failed call belongs to: the normalized tool (for
-/// `process_exec`, the binary the command runs, never its flags) plus the
-/// failure's first error line with volatile tokens stripped.
+/// `process_exec`, the binary the command runs, never its flags) plus the last
+/// line of the failure's own text with volatile tokens stripped. `None` when
+/// the failure carries no line that tells one wall from another — an
+/// ungrouped failure is never nudged.
 ///
 /// The fingerprint tripwires above key on the call itself, so a model that
 /// retries one wall with a new argv every turn — `git show`, `git status`,
 /// `git log`, `git --git-dir …` — looks like fresh work to them and earns no
 /// nudge (observed live: seven retries plus eight policy denials, zero nudge
-/// events). A signature groups those retries: same call class, same first
-/// error line, whatever the flags. A genuinely different failure (a new error
-/// line) is a new signature, so a compile-fix loop still reads as progress.
-pub(crate) fn failure_signature(call: &ToolCall, result: &ToolResult) -> (String, String) {
+/// events). A signature groups those retries: same call class, same failure
+/// text, whatever the flags. A genuinely different failure (a new line) is a
+/// new signature, so a compile-fix loop still reads as progress.
+///
+/// The line is read from the tool's OWN text, never from `process_exec`'s
+/// synthetic verdict: `error` there is `Command '<binary>' exited with code <n>`,
+/// byte-identical for every failure of that binary, and grouping on it reads
+/// three unrelated failing `python3` helpers (or three `cargo test` runs on
+/// different broken fixtures) as ONE wall — which stops a run that is making
+/// progress. The command's output ends with the failure it actually hit: the
+/// traceback's exception line, the compiler's summary, whose counts change as
+/// errors are fixed.
+pub(crate) fn failure_signature(call: &ToolCall, result: &ToolResult) -> Option<(String, String)> {
     let tool_class = if call.name == "process_exec" {
         let binary = call
             .arguments
@@ -621,17 +632,36 @@ pub(crate) fn failure_signature(call: &ToolCall, result: &ToolResult) -> (String
     } else {
         call.name.clone()
     };
-    // `error` carries the tool's own verdict when it set one; otherwise the
-    // output is where the failure text lives.
-    let text = result.error.as_deref().unwrap_or(result.output.as_str());
-    let first_line = text
+    // Every other tool sets `error` to its real reason; a failed process sets
+    // it to the exit verdict, and its own text lives in `output`.
+    let text = if call.name == "process_exec" {
+        result.output.as_str()
+    } else {
+        result.error.as_deref().unwrap_or(result.output.as_str())
+    };
+    // The failure is the LAST line the command wrote — an error banner above it
+    // frames the run, it does not name the wall. Harness annotations
+    // (`[git working_dir: …]`, `[plan mode] …`) and the synthetic verdict are
+    // framing: every failure of the run carries them, so they cannot group.
+    let line = text
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(normalize_volatile_tokens)
-        .map(|line| shared::text::compact(&line, FAILURE_SIGNATURE_LINE_CHARS))
-        .unwrap_or_default();
-    (tool_class, first_line)
+        .rfind(|line| !line.is_empty() && !is_failure_framing(line))?
+        .to_string();
+    let signature_line = shared::text::compact(
+        &normalize_volatile_tokens(&line),
+        FAILURE_SIGNATURE_LINE_CHARS,
+    );
+    (!signature_line.is_empty()).then_some((tool_class, signature_line))
+}
+
+/// Lines that frame a failure instead of naming it: harness annotations and
+/// `process_exec`'s own exit verdict, both identical across unrelated failures
+/// within one run.
+fn is_failure_framing(line: &str) -> bool {
+    line.starts_with("[git working_dir:")
+        || line.starts_with("[plan mode]")
+        || (line.starts_with("Command '") && line.contains("' exited with code "))
 }
 
 /// A stable digest of a process failure's output, `None` for every other
@@ -1442,12 +1472,11 @@ mod wave_note_injection_tests {
         }
     }
 
-    #[test]
-    fn failure_signature_groups_one_wall_retried_with_different_flags() {
-        use super::{failure_signature, ToolCall, ToolResult};
-
-        // Same wall, different argv: each of these is the same failure class, so
-        // the stall guard counts one stall instead of seven fresh attempts.
+    fn signature_fixtures() -> (
+        impl Fn(serde_json::Value) -> super::ToolCall,
+        impl Fn(&str) -> super::ToolResult,
+    ) {
+        use super::{ToolCall, ToolResult};
         let call = |args: serde_json::Value| ToolCall {
             id: "call".to_string(),
             name: "process_exec".to_string(),
@@ -1456,9 +1485,20 @@ mod wave_note_injection_tests {
         let failed = |output: &str| ToolResult {
             tool_name: "process_exec".to_string(),
             output: output.to_string(),
-            error: Some(output.to_string()),
+            // What the process tool actually stamps on a failed command.
+            error: Some("Command 'x' exited with code 1".to_string()),
             data: None,
         };
+        (call, failed)
+    }
+
+    #[test]
+    fn failure_signature_groups_one_wall_retried_with_different_flags() {
+        use super::failure_signature;
+        let (call, failed) = signature_fixtures();
+
+        // Same wall, different argv: each of these is the same failure class, so
+        // the stall guard counts one stall instead of seven fresh attempts.
         let show = failure_signature(
             &call(serde_json::json!({"command": "git", "args": ["show"]})),
             &failed("fatal: not a git repository: (null)"),
@@ -1467,16 +1507,55 @@ mod wave_note_injection_tests {
             &call(serde_json::json!({"command": "git", "args": ["status", "--short"]})),
             &failed("fatal: not a git repository: (null)"),
         );
+        let (show, status) = (show.expect("a wall"), status.expect("a wall"));
         assert_eq!(show, status, "flags must not launder the failure class");
         assert_eq!(show.0, "process_exec git");
 
-        // A different first error line is a different class: a fix loop whose
-        // error keeps changing is making progress and earns no stall nudge.
+        // A different error line is a different class: a fix loop whose error
+        // keeps changing is making progress and earns no stall nudge.
         let other = failure_signature(
             &call(serde_json::json!({"command": "git", "args": ["show"]})),
             &failed("error: pathspec 'nope' did not match any file(s) known to git"),
-        );
+        )
+        .expect("a wall");
         assert_ne!(show, other);
+    }
+
+    #[test]
+    fn failure_signature_never_groups_on_the_synthetic_exit_verdict() {
+        use super::failure_signature;
+        let (call, failed) = signature_fixtures();
+        let python = call(serde_json::json!({"command": "python3", "args": ["-c", "…"]}));
+
+        // Three unrelated helper failures share one verdict line ("Command
+        // 'python3' exited with code 1"); the traceback tail is what names each
+        // wall. Grouping on the verdict makes them one stall and tells a
+        // working run to stop and report BLOCKED mid-task.
+        let width = failure_signature(
+            &python,
+            &failed("Traceback (most recent call last):\nValueError: bad width 0"),
+        )
+        .expect("a wall");
+        let scale = failure_signature(
+            &python,
+            &failed("Traceback (most recent call last):\nKeyError: 'pad'"),
+        )
+        .expect("a wall");
+        assert_eq!(width.0, "process_exec python3", "same class");
+        assert_ne!(width.1, scale.1, "different exceptions are different walls");
+
+        // A command that failed silently has no line to group on: no signature,
+        // so no nudge can cite a wall the model never saw.
+        let silent = call(serde_json::json!({"command": "true"}));
+        assert_eq!(failure_signature(&silent, &failed("")), None);
+        // Harness annotations frame a failure but never name it.
+        assert_eq!(
+            failure_signature(
+                &call(serde_json::json!({"command": "git", "args": ["status"]})),
+                &failed("[git working_dir: \"/w\"; set working_dir to the intended repository]"),
+            ),
+            None
+        );
     }
 
     #[test]

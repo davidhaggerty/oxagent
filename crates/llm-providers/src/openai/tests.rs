@@ -818,6 +818,57 @@ fn test_local_request_uses_native_tools_by_default() {
     );
 }
 
+#[test]
+fn local_chat_completion_budget_triples_without_overriding_server_defaults() {
+    let messages = [ChatMessage::text("user", "build it")];
+    for (provider_type, key, configured, expected) in [
+        (
+            super::ProviderType::Local,
+            "max_tokens",
+            Some(32_768),
+            Some(98_304),
+        ),
+        (
+            super::ProviderType::Local,
+            "max_completion_tokens",
+            Some(32_768),
+            Some(98_304),
+        ),
+        (
+            super::ProviderType::Cloud,
+            "max_tokens",
+            Some(32_768),
+            Some(32_768),
+        ),
+        (super::ProviderType::Local, "max_tokens", None, None),
+    ] {
+        let mut config = test_provider_config(
+            "http://localhost:1234/v1",
+            "model",
+            provider_type,
+            super::ApiMode::ChatCompletions,
+        );
+        if let Some(cap) = configured {
+            config
+                .request_options
+                .insert(key.into(), serde_json::json!(cap));
+        }
+        let provider = OpenAIProvider::with_provider_config("model", provider_type, &config, None);
+        let body = provider.request_body(&messages, &[], true).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()[key].as_u64(),
+            expected
+        );
+        let bounded = provider
+            .with_output_cap_owned(4096)
+            .request_body(&messages, &[], true)
+            .unwrap();
+        let body = serde_json::from_str::<Value>(&bounded).unwrap();
+        assert_eq!(body["max_tokens"], 4096);
+        assert!(body.get("max_completion_tokens").is_none());
+    }
+}
+
 /// the compaction summarizer's capped call must not inherit the
 /// profile's output budget — the ceiling outranks `request_options` on the
 /// Chat Completions wire, and a profile budget still applies uncapped.
@@ -843,7 +894,7 @@ fn output_cap_outranks_request_options_on_chat_completions() {
         .unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&uncapped).unwrap()["max_tokens"],
-        64_000
+        192_000
     );
     let capped = provider
         .with_output_cap_owned(4_096)

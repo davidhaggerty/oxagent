@@ -631,6 +631,7 @@ pub struct ProviderProfileRow {
     /// Per-profile stream-stall budget (seconds); NULL = the built-in 600 s
     /// watch.
     pub stream_stall_seconds: Option<i64>,
+    pub turn_text_char_cap: Option<i64>,
 }
 
 /// Raw row from `swarm_presets` (schema v59): one saved Crew. The payload

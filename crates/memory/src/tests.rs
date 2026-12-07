@@ -1365,6 +1365,7 @@ async fn test_benchmark_definition_roundtrip() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "crud-test:task-1".to_string(),
             benchmark_id: "crud-test".to_string(),

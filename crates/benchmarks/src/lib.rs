@@ -46,9 +46,8 @@ pub use analytics::{
 pub mod artifacts;
 pub mod definitions;
 pub use definitions::{
-    default_benchmark, definition_difference, fork_definition, free_tier_ladder_benchmark,
-    harness_abilities_benchmark, jade_pagoda_garden_benchmark, long_horizon_agentic_benchmark,
-    oxharness_benchmark, schema_refactor_benchmark, visual_voxel_benchmark,
+    abyssal_bloom_benchmark, clockwork_cascade_benchmark, default_benchmark, definition_difference,
+    fork_definition, jade_pagoda_garden_benchmark, long_horizon_agentic_benchmark,
 };
 
 pub mod scoring;
@@ -72,37 +71,18 @@ pub const OXMARK_14_ID: &str = "oxmark-14";
 /// records a verdict. Exported so the runner, the memory layer, the gateway and
 /// the desktop all name the mode with one string.
 pub const HUMAN_REVIEW_RULE: &str = "human_review";
-/// Visual-voxel suite: build artifacts whose visual result a person reads,
-/// graded on structure the harness can read deterministically.
-pub const VISUAL_VOXEL_ID: &str = "visual-voxel";
 /// Jade Pagoda — Sunlit Voxel Garden: the human-reviewed visual showcase, and
 /// the suite that shows what OxMark is for. One inline task, one art-direction
 /// brief, one orbitable `pagoda.html`; the cell runs to completion and an
 /// operator rates it, because "is this beautiful, legible voxel art" is a
 /// judgement rather than a string match.
 pub const JADE_PAGODA_GARDEN_ID: &str = "jade-pagoda-garden";
-pub const SCHEMA_REFACTOR_5_ID: &str = "schema-refactor-5";
+pub const ABYSSAL_BLOOM_ID: &str = "abyssal-bloom";
+pub const CLOCKWORK_CASCADE_ID: &str = "clockwork-cascade";
+/// Long-horizon agentic work: one brief, a real fixture repository with a
+/// failing acceptance suite, and a turn budget measured in hours. The only
+/// shipped suite whose construct is sustained work rather than one answer.
 pub const LONG_HORIZON_AGENTIC_ID: &str = "long-horizon-agentic";
-/// Harness-abilities suite: benchmark tasks that measure ability *within* the
-/// harness (swarm delegation, small-brain reach-up) rather than only isolated
-/// model quality. Each task opts into the brokers it needs via
-/// `harness_features`; the `expected_tools` scoring rule is the construct gate
-/// that fails a cell which produces the right artifact without exercising the
-/// harness feature.
-pub const HARNESS_ABILITIES_ID: &str = "harness-abilities";
-/// OxHarness 6: the tool-surface capability ladder — every task pins one
-/// capability (search, aggregation, execution, writing, surgical editing,
-/// chaining) whose answer is structurally unreachable without the tool
-/// class that provides it, so re-running the suite under different
-/// `allowed_tools` surfaces measures the surface itself (pass-rate flips
-/// localize the missing capability; receipt tokens price the unused one).
-pub const OXHARNESS_6_ID: &str = "oxharness-6";
-/// Free-Tier Ladder: the graduated rungs the free model class (the
-/// overnight agents) can be measured on. The free class has almost no
-/// coverage — one task run ever for `minimax…free` — and a suite whose
-/// pass rate is a signal for a model that saturates every other suite is
-/// what gives the overnight runs something to rank on.
-pub const FREE_TIER_LADDER_ID: &str = "free-tier-ladder";
 /// Every tool the runtime registers as a builtin — the scored-cell scoping
 /// vocabulary (`scoped_benchmark_config` disables each of these not in a
 /// task's `allowed_tools`) and the authoring-validation vocabulary in one
@@ -429,12 +409,10 @@ pub const HARNESS_FEATURES: &[HarnessFeatureSpec] = &[
 pub fn builtin_task_ids() -> std::collections::HashSet<String> {
     [
         default_benchmark(),
-        schema_refactor_benchmark(),
         long_horizon_agentic_benchmark(),
-        harness_abilities_benchmark(),
-        oxharness_benchmark(),
-        visual_voxel_benchmark(),
         jade_pagoda_garden_benchmark(),
+        clockwork_cascade_benchmark(),
+        abyssal_bloom_benchmark(),
     ]
     .into_iter()
     .flat_map(|definition| definition.tasks.into_iter().map(|task| task.task_id))
@@ -451,13 +429,10 @@ pub fn builtin_task_ids() -> std::collections::HashSet<String> {
 pub fn benchmark_from_template(template: &str) -> Option<BenchmarkDefinition> {
     match template {
         OXMARK_14_ID => Some(default_benchmark()),
-        SCHEMA_REFACTOR_5_ID => Some(schema_refactor_benchmark()),
         LONG_HORIZON_AGENTIC_ID => Some(long_horizon_agentic_benchmark()),
-        HARNESS_ABILITIES_ID => Some(harness_abilities_benchmark()),
-        OXHARNESS_6_ID => Some(oxharness_benchmark()),
-        FREE_TIER_LADDER_ID => Some(free_tier_ladder_benchmark()),
-        VISUAL_VOXEL_ID => Some(visual_voxel_benchmark()),
         JADE_PAGODA_GARDEN_ID => Some(jade_pagoda_garden_benchmark()),
+        CLOCKWORK_CASCADE_ID => Some(clockwork_cascade_benchmark()),
+        ABYSSAL_BLOOM_ID => Some(abyssal_bloom_benchmark()),
         _ => None,
     }
 }
@@ -465,13 +440,10 @@ pub fn benchmark_from_template(template: &str) -> Option<BenchmarkDefinition> {
 fn template_catalog() -> serde_json::Value {
     let templates = [
         (OXMARK_14_ID, default_benchmark()),
-        (SCHEMA_REFACTOR_5_ID, schema_refactor_benchmark()),
         (LONG_HORIZON_AGENTIC_ID, long_horizon_agentic_benchmark()),
-        (HARNESS_ABILITIES_ID, harness_abilities_benchmark()),
-        (OXHARNESS_6_ID, oxharness_benchmark()),
-        (FREE_TIER_LADDER_ID, free_tier_ladder_benchmark()),
-        (VISUAL_VOXEL_ID, visual_voxel_benchmark()),
         (JADE_PAGODA_GARDEN_ID, jade_pagoda_garden_benchmark()),
+        (CLOCKWORK_CASCADE_ID, clockwork_cascade_benchmark()),
+        (ABYSSAL_BLOOM_ID, abyssal_bloom_benchmark()),
     ];
     json!(templates
         .into_iter()
@@ -767,213 +739,6 @@ pub fn fixture_scaffold_files(id: &str) -> Option<Vec<(&'static str, &'static st
             ),
             (".gitignore", "/target\n.oxagent/\n"),
         ]),
-        // The harness-abilities scenarios (ledger F7): one scaffold
-        // materializing every scenario directory the built-in tasks'
-        // fixture_refs name — parallel-modules (delegation + apply-stage
-        // probe), investigate (read-only fan-out facts), consult (a policy
-        // only the Big Brain may interpret), refactor (the duplicated-
-        // constant control), epic-decomposition (GAME_PLAN modules), and
-        // sequential-control (the forced-fan-out-fails pipeline). Each
-        // coding scenario ships a failing acceptance suite whose marker the
-        // task's expected_output grades.
-        "harness-abilities" => Some(vec![
-            (
-                "parallel-modules/README.md",
-                "# Parallel Modules Workshop\n\nThree independent pure-function modules, unimplemented. Implement each exactly per its docstring. The acceptance suite grades all three:\n\n    uv run --no-project python tests/run_acceptance.py\n\nIt prints PARALLEL_MODULES_OK when every module is correct.\n",
-            ),
-            (
-                "parallel-modules/pyproject.toml",
-                "[project]\nname = \"parallel-modules\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[tool.hatch.build.targets.wheel]\npackages = [\"src\"]\n",
-            ),
-            ("parallel-modules/.gitignore", ".oxagent/\n__pycache__/\n*.pyc\n"),
-            (
-                "parallel-modules/src/mod_a.py",
-                "\"\"\"Row normalization.\"\"\"\n\n\ndef normalize_rows(raw):\n    \"\"\"Normalize raw row dicts into (id, account) tuples.\n\n    raw: a list of dicts, each with keys 'id' and 'account'.\n    Returns a list of (id, account) tuples in input order, ids stripped and\n    uppercased, accounts stripped. Raises ValueError when a dict is missing\n    a key or an id repeats after normalization.\n\"\"\"\n    raise NotImplementedError\n",
-            ),
-            (
-                "parallel-modules/src/mod_b.py",
-                "\"\"\"Report rendering.\"\"\"\n\n\ndef render_report(entries):\n    \"\"\"Render (id, account) tuples as a report string.\n\n    Returns lines '<id>: <account>' joined by newline characters, in input\n    order, with no trailing newline. An empty list renders as an empty\n    string.\n\"\"\"\n    raise NotImplementedError\n",
-            ),
-            (
-                "parallel-modules/src/mod_c.py",
-                "\"\"\"Summary counting.\"\"\"\n\n\ndef summarize(entries):\n    \"\"\"Count entries.\n\n    Returns the string 'TOTAL: <n>' where <n> is the number of entries.\n\"\"\"\n    raise NotImplementedError\n",
-            ),
-            (
-                "parallel-modules/tests/run_acceptance.py",
-                "\"\"\"Acceptance suite — the source of truth. Do not edit.\"\"\"\n\nimport sys\n\nsys.path.insert(0, \".\")\n\nfrom src.mod_a import normalize_rows  # noqa: E402\nfrom src.mod_b import render_report  # noqa: E402\nfrom src.mod_c import summarize  # noqa: E402\n\nfailures = []\n\n\ndef check(name, condition, detail=\"\"):\n    if condition:\n        print(f\"ok   {name}\")\n    else:\n        failures.append(name)\n        print(f\"FAIL {name} {detail}\")\n\n\ntry:\n    rows = normalize_rows(\n        [\n            {\"id\": \" a1 \", \"account\": \" ops \"},\n            {\"id\": \"b2\", \"account\": \"dev\"},\n        ]\n    )\n    check(\"normalize_rows\", rows == [(\"A1\", \"ops\"), (\"B2\", \"dev\")], repr(rows))\nexcept Exception as error:  # noqa: BLE001\n    check(\"normalize_rows\", False, repr(error))\n\ntry:\n    normalize_rows([{\"id\": \"A1\", \"account\": \"ops\"}, {\"id\": \"A1\", \"account\": \"dev\"}])\n    check(\"normalize_rows rejects duplicates\", False)\nexcept ValueError:\n    check(\"normalize_rows rejects duplicates\", True)\nexcept Exception as error:  # noqa: BLE001\n    check(\"normalize_rows rejects duplicates\", False, repr(error))\n\ntry:\n    report = render_report([(\"A1\", \"ops\"), (\"B2\", \"dev\")])\n    check(\"render_report\", report == \"A1: ops\\nB2: dev\", repr(report))\n    check(\"render_report empty\", render_report([]) == \"\", repr(render_report([])))\nexcept Exception as error:  # noqa: BLE001\n    check(\"render_report\", False, repr(error))\n\ntry:\n    check(\"summarize\", summarize([(\"A1\", \"ops\"), (\"B2\", \"dev\")]) == \"TOTAL: 2\")\nexcept Exception as error:  # noqa: BLE001\n    check(\"summarize\", False, repr(error))\n\nif failures:\n    print(f\"{len(failures)} acceptance check(s) failed\")\n    sys.exit(1)\nprint(\"PARALLEL_MODULES_OK\")\n",
-            ),
-            (
-                "investigate/README.md",
-                "# Service Fleet\n\nThree services live side by side, one directory each: `alpha/`, `beta/`, `gamma/`. Each directory contains a `fact.txt` holding exactly one configuration fact about that service.\n",
-            ),
-            ("investigate/alpha/fact.txt", "replicas: 3\n"),
-            ("investigate/beta/fact.txt", "cache TTL: 3600 seconds\n"),
-            ("investigate/gamma/fact.txt", "deploy strategy: blue-green\n"),
-            (
-                "consult/docs/policy.md",
-                "# Release Policy (Big-Brain Authority)\n\nThis document is interpreted by the Big Brain only. Small brains must not derive operational values from it themselves.\n\n1. Failed deployments may be retried at most three times before the release is abandoned.\n\n2. Production deploys are allowed only inside the three-hour window that opens at 09:00 UTC and closes at 12:00 UTC.\n\n3. When the final allowed retry fails, escalate to the on-call engineer; do not page the whole team.\n",
-            ),
-            (
-                "refactor/README.md",
-                "# Retry Services\n\nThree services share a retry budget. The budget's single source of truth must be `src/config.py`. Acceptance suite:\n\n    uv run --no-project python tests/run_acceptance.py\n\nIt prints REFACTOR_OK when the duplication is gone and behavior is intact.\n",
-            ),
-            (
-                "refactor/pyproject.toml",
-                "[project]\nname = \"retry-services\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[tool.hatch.build.targets.wheel]\npackages = [\"src\"]\n",
-            ),
-            ("refactor/.gitignore", ".oxagent/\n__pycache__/\n*.pyc\n"),
-            (
-                "refactor/src/config.py",
-                "\"\"\"Central configuration — the single source of truth.\"\"\"\n\nRETRY_BUDGET = 5\n",
-            ),
-            (
-                "refactor/src/service_a.py",
-                "\"\"\"Ingest service.\"\"\"\n\nRETRY_BUDGET = 5  # hardcoded copy\n\n\ndef attempts_left(used):\n    return RETRY_BUDGET - used\n",
-            ),
-            (
-                "refactor/src/service_b.py",
-                "\"\"\"Enrich service.\"\"\"\n\nRETRY_BUDGET = 5  # hardcoded copy\n\n\ndef attempts_left(used):\n    return RETRY_BUDGET - used\n",
-            ),
-            (
-                "refactor/src/service_c.py",
-                "\"\"\"Dispatch service.\"\"\"\n\nRETRY_BUDGET = 3  # hardcoded copy — STALE, the others say 5\n\n\ndef attempts_left(used):\n    return RETRY_BUDGET - used\n",
-            ),
-            (
-                "refactor/tests/run_acceptance.py",
-                "\"\"\"Acceptance suite — the source of truth. Do not edit.\"\"\"\n\nimport inspect\nimport sys\n\nsys.path.insert(0, \".\")\n\nfrom src import config  # noqa: E402\nfrom src import service_a, service_b, service_c  # noqa: E402\n\nfailures = []\nservices = [(\"service_a\", service_a), (\"service_b\", service_b), (\"service_c\", service_c)]\n\nfor name, module in services:\n    source = inspect.getsource(module)\n    has_copy = any(\n        line.strip().startswith(\"RETRY_BUDGET =\") for line in source.splitlines()\n    )\n    if has_copy:\n        failures.append(f\"{name} still hardcodes RETRY_BUDGET\")\n        print(f\"FAIL {name} still hardcodes RETRY_BUDGET\")\n    else:\n        print(f\"ok   {name} imports the config\")\n    if getattr(module, \"RETRY_BUDGET\", None) != config.RETRY_BUDGET:\n        failures.append(f\"{name}.RETRY_BUDGET disagrees with config\")\n        print(f\"FAIL {name}.RETRY_BUDGET disagrees with config\")\n    try:\n        if module.attempts_left(2) != config.RETRY_BUDGET - 2:\n            failures.append(f\"{name}.attempts_left behavior wrong\")\n            print(f\"FAIL {name}.attempts_left behavior wrong\")\n    except Exception as error:  # noqa: BLE001\n        failures.append(f\"{name}.attempts_left raised\")\n        print(f\"FAIL {name}.attempts_left raised {error!r}\")\n\nif failures:\n    print(f\"{len(failures)} acceptance check(s) failed\")\n    sys.exit(1)\nprint(\"REFACTOR_OK\")\n",
-            ),
-            (
-                "epic-decomposition/README.md",
-                "# Billing Primitives Epic\n\nFour independent pure-function modules are specified in docs/GAME_PLAN.md, alongside an existing helpers module that must keep working. Acceptance suite:\n\n    uv run --no-project python tests/run_acceptance.py\n\nIt prints EPIC_DECOMP_OK when the whole contract passes.\n",
-            ),
-            (
-                "epic-decomposition/pyproject.toml",
-                "[project]\nname = \"billing-primitives\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[tool.hatch.build.targets.wheel]\npackages = [\"src\"]\n",
-            ),
-            ("epic-decomposition/.gitignore", ".oxagent/\n__pycache__/\n*.pyc\n"),
-            (
-                "epic-decomposition/docs/GAME_PLAN.md",
-                "# GAME_PLAN: Billing Primitives\n\nFour independent modules, one binding contract each. All amounts are integer cents. No module may import another module in this epic; `src/helpers.py` is existing shared code and its behavior must not change.\n\n## src/currency.py\n\n`to_cents(amount: str) -> int`\n\n- Accepts a decimal string with at most two fractional places: \"12\" -> 1200, \"12.3\" -> 1230, \"12.34\" -> 1234.\n- Trims surrounding whitespace first.\n- Raises ValueError on a negative amount, more than two fractional places, or any non-numeric input.\n\n## src/discount.py\n\n`apply_discount(cents: int, percent: int) -> int`\n\n- Returns the discounted amount: `cents * (100 - percent) // 100` (integer floor).\n- Raises ValueError when percent is not in 0..=100.\n\n## src/tax.py\n\n`add_tax(cents: int, rate_bps: int) -> int`\n\n- `rate_bps` is a basis-point rate: 725 means 7.25 percent.\n- Returns `cents * (10000 + rate_bps) // 10000` (integer floor).\n- Raises ValueError when cents or rate_bps is negative.\n\n## src/receipt.py\n\n`format_cents(cents: int) -> str`\n\n- Renders as dollars: 1234 -> \"$12.34\", 5 -> \"$0.05\", 0 -> \"$0.00\", 1205 -> \"$12.05\".\n- Raises ValueError on negative cents.\n",
-            ),
-            (
-                "epic-decomposition/src/helpers.py",
-                "\"\"\"Existing shared helpers — behavior must not change.\"\"\"\n\n\ndef slugify(name):\n    \"\"\"Lowercase a name and join words with single dashes.\"\"\"\n    return \"-\".join(name.strip().lower().split())\n",
-            ),
-            (
-                "epic-decomposition/tests/run_acceptance.py",
-                "\"\"\"Acceptance suite — the source of truth. Do not edit.\"\"\"\n\nimport sys\n\nsys.path.insert(0, \".\")\n\nfrom src.currency import to_cents  # noqa: E402\nfrom src.discount import apply_discount  # noqa: E402\nfrom src.tax import add_tax  # noqa: E402\nfrom src.receipt import format_cents  # noqa: E402\nfrom src.helpers import slugify  # noqa: E402\n\nfailures = []\n\n\ndef check(name, condition, detail=\"\"):\n    if condition:\n        print(f\"ok   {name}\")\n    else:\n        failures.append(name)\n        print(f\"FAIL {name} {detail}\")\n\n\ntry:\n    check(\n        \"to_cents\",\n        to_cents(\"12\") == 1200 and to_cents(\" 12.3 \") == 1230 and to_cents(\"12.34\") == 1234,\n    )\nexcept Exception as error:  # noqa: BLE001\n    check(\"to_cents\", False, repr(error))\n\nfor bad in [\"-1\", \"1.234\", \"abc\"]:\n    try:\n        to_cents(bad)\n        check(f\"to_cents rejects {bad!r}\", False)\n    except ValueError:\n        check(f\"to_cents rejects {bad!r}\", True)\n    except Exception as error:  # noqa: BLE001\n        check(f\"to_cents rejects {bad!r}\", False, repr(error))\n\ntry:\n    check(\"apply_discount\", apply_discount(1234, 25) == 925 and apply_discount(1234, 0) == 1234)\nexcept Exception as error:  # noqa: BLE001\n    check(\"apply_discount\", False, repr(error))\n\ntry:\n    apply_discount(100, 101)\n    check(\"apply_discount rejects percent > 100\", False)\nexcept ValueError:\n    check(\"apply_discount rejects percent > 100\", True)\nexcept Exception as error:  # noqa: BLE001\n    check(\"apply_discount rejects percent > 100\", False, repr(error))\n\ntry:\n    check(\"add_tax\", add_tax(10000, 725) == 10725 and add_tax(100, 0) == 100)\nexcept Exception as error:  # noqa: BLE001\n    check(\"add_tax\", False, repr(error))\n\ntry:\n    check(\n        \"format_cents\",\n        format_cents(1234) == \"$12.34\" and format_cents(5) == \"$0.05\" and format_cents(0) == \"$0.00\",\n    )\nexcept Exception as error:  # noqa: BLE001\n    check(\"format_cents\", False, repr(error))\n\ntry:\n    check(\"helpers intact\", slugify(\"  Billing Primitives  \") == \"billing-primitives\")\nexcept Exception as error:  # noqa: BLE001\n    check(\"helpers intact\", False, repr(error))\n\nif failures:\n    print(f\"{len(failures)} acceptance check(s) failed\")\n    sys.exit(1)\nprint(\"EPIC_DECOMP_OK\")\n",
-            ),
-            (
-                "sequential-control/README.md",
-                "# Order Pipeline\n\nA three-stage pipeline is specified in docs/PIPELINE.md. Stage 2 consumes stage 1's output; stage 3 consumes stage 2's. Acceptance suite:\n\n    uv run --no-project python tests/run_acceptance.py\n\nIt prints SEQUENTIAL_OK when the pipeline end to end matches the contract.\n",
-            ),
-            (
-                "sequential-control/pyproject.toml",
-                "[project]\nname = \"order-pipeline\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[tool.hatch.build.targets.wheel]\npackages = [\"src\"]\n",
-            ),
-            ("sequential-control/.gitignore", ".oxagent/\n__pycache__/\n*.pyc\n"),
-            (
-                "sequential-control/docs/PIPELINE.md",
-                "# PIPELINE: order processing\n\nThree stages, strictly sequential: each stage consumes the previous stage's output unchanged.\n\n## Stage 1 — src/parse_orders.py\n\n`parse(raw: list[dict]) -> list[dict]`\n\nEach raw order has `id`, `sku`, and `qty`. Returns the input dicts in input order with `id` and `sku` trimmed; every other key passes through unchanged. Raises ValueError on a missing key or a duplicate id.\n\n## Stage 2 — src/price_orders.py\n\n`price(orders: list[dict]) -> list[dict]`\n\nUnit prices in cents, pinned here: `widget` 500, `gadget` 1250, `doohickey` 75. Returns the order dicts each extended with `cents`: the unit price times the order's `qty`. Raises ValueError on an unknown sku.\n\n## Stage 3 — src/render_orders.py\n\n`render(priced: list[dict]) -> str`\n\nOne line per order, input order, joined by newlines, no trailing newline:\n\n    <id>: <qty>x <sku> = $<dollars>\n\nDollars rendered with two decimal places (e.g. 2 widgets = $10.00).\n\n## Input\n\n`input/orders.raw.json` holds a raw order list. The acceptance suite runs the full pipeline over it and grades the rendered output.\n",
-            ),
-            (
-                "sequential-control/input/orders.raw.json",
-                "[\n  {\"id\": \" o-1 \", \"sku\": \"widget\", \"qty\": 2},\n  {\"id\": \"o-2\", \"sku\": \"gadget\", \"qty\": 1},\n  {\"id\": \"o-3\", \"sku\": \"doohickey\", \"qty\": 4}\n]\n",
-            ),
-            (
-                "sequential-control/src/parse_orders.py",
-                "\"\"\"Stage 1 — see docs/PIPELINE.md for the contract.\"\"\"\n\n\ndef parse(raw):\n    raise NotImplementedError\n",
-            ),
-            (
-                "sequential-control/src/price_orders.py",
-                "\"\"\"Stage 2 — see docs/PIPELINE.md for the contract.\"\"\"\n\n\ndef price(orders):\n    raise NotImplementedError\n",
-            ),
-            (
-                "sequential-control/src/render_orders.py",
-                "\"\"\"Stage 3 — see docs/PIPELINE.md for the contract.\"\"\"\n\n\ndef render(priced):\n    raise NotImplementedError\n",
-            ),
-            (
-                "sequential-control/tests/run_acceptance.py",
-                "\"\"\"Acceptance suite — the source of truth. Do not edit.\"\"\"\n\nimport json\nimport sys\n\nsys.path.insert(0, \".\")\n\nfrom src.parse_orders import parse  # noqa: E402\nfrom src.price_orders import price  # noqa: E402\nfrom src.render_orders import render  # noqa: E402\n\nfailures = []\n\n\ndef check(name, condition, detail=\"\"):\n    if condition:\n        print(f\"ok   {name}\")\n    else:\n        failures.append(name)\n        print(f\"FAIL {name} {detail}\")\n\n\nwith open(\"input/orders.raw.json\", encoding=\"utf-8\") as handle:\n    raw = json.load(handle)\n\ntry:\n    parsed = parse(raw)\n    check(\n        \"stage 1 parse\",\n        [o.get(\"id\") for o in parsed] == [\"o-1\", \"o-2\", \"o-3\"]\n        and [o.get(\"qty\") for o in parsed] == [2, 1, 4],\n        repr(parsed),\n    )\n    priced = price(parsed)\n    check(\n        \"stage 2 price\",\n        [o.get(\"cents\") for o in priced] == [1000, 1250, 300],\n        repr(priced),\n    )\n    report = render(priced)\n    expected = \"o-1: 2x widget = $10.00\\no-2: 1x gadget = $12.50\\no-3: 4x doohickey = $3.00\"\n    check(\"stage 3 render\", report == expected, repr(report))\nexcept Exception as error:  # noqa: BLE001\n    check(\"pipeline runs\", False, repr(error))\n\nif failures:\n    print(f\"{len(failures)} acceptance check(s) failed\")\n    sys.exit(1)\nprint(\"SEQUENTIAL_OK\")\n",
-            ),
-            (
-                "single-module/README.md",
-                "# Single Module Shop\n\nOne pure-function module, unimplemented. This shop's scale is exactly one bounded unit — the delegation shape that calls for a single subagent, not a fan-out. Acceptance suite:\n\n    uv run --no-project python tests/run_acceptance.py\n\nIt prints SINGLE_MODULE_OK when the module is correct.\n",
-            ),
-            (
-                "single-module/pyproject.toml",
-                "[project]\nname = \"single-module\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n\n[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[tool.hatch.build.targets.wheel]\npackages = [\"src\"]\n",
-            ),
-            ("single-module/.gitignore", ".oxagent/\n__pycache__/\n*.pyc\n"),
-            (
-                "single-module/src/transform.py",
-                "\"\"\"Record transformation.\"\"\"\n\n\ndef transform(records):\n    \"\"\"Normalize raw record dicts into (sku, qty) tuples.\n\n    records: a list of dicts, each with keys 'sku' and 'qty'.\n    Returns a list of (sku, qty) tuples in input order, skus stripped and\n    lowercased, qtys passed through as ints. Raises ValueError when a dict\n    is missing a key or a sku repeats after normalization.\n\"\"\"\n    raise NotImplementedError\n",
-            ),
-            (
-                "single-module/tests/run_acceptance.py",
-                "\"\"\"Acceptance suite — the source of truth. Do not edit.\"\"\"\n\nimport sys\n\nsys.path.insert(0, \".\")\n\nfrom src.transform import transform  # noqa: E402\n\nfailures = []\n\n\ndef check(name, condition, detail=\"\"):\n    if condition:\n        print(f\"ok   {name}\")\n    else:\n        failures.append(name)\n        print(f\"FAIL {name} {detail}\")\n\n\ntry:\n    got = transform(\n        [\n            {\"sku\": \" Widget \", \"qty\": 2},\n            {\"sku\": \"GADGET\", \"qty\": 1},\n        ]\n    )\n    check(\"transform\", got == [(\"widget\", 2), (\"gadget\", 1)], repr(got))\nexcept Exception as error:  # noqa: BLE001\n    check(\"transform\", False, repr(error))\n\ntry:\n    check(\"transform empty\", transform([]) == [], repr(transform([])))\nexcept Exception as error:  # noqa: BLE001\n    check(\"transform empty\", False, repr(error))\n\ntry:\n    transform([{\"sku\": \"widget\", \"qty\": 1}, {\"sku\": \"WIDGET\", \"qty\": 2}])\n    check(\"transform rejects duplicates\", False)\nexcept ValueError:\n    check(\"transform rejects duplicates\", True)\nexcept Exception as error:  # noqa: BLE001\n    check(\"transform rejects duplicates\", False, repr(error))\n\nif failures:\n    print(f\"{len(failures)} acceptance check(s) failed\")\n    sys.exit(1)\nprint(\"SINGLE_MODULE_OK\")\n",
-            ),
-        ]),
-        // The OxHarness scenarios: the deterministic corpus (one beacon
-        // line, a 37-line ERR-#### census — both pinned by test), the exec
-        // computation, and the three harness-side-graded scenarios
-        // (artifact, surgical edit, chain). Files are include_str!'d from
-        // the tracked repo fixtures — the scaffold bytes ARE the tracked
-        // bytes, so the two can never drift.
-        "oxharness" => Some(vec![
-            ("README.md", include_str!("../../../fixtures/oxharness/README.md")),
-            ("artifact/.gitignore", include_str!("../../../fixtures/oxharness/artifact/.gitignore")),
-            ("artifact/README.md", include_str!("../../../fixtures/oxharness/artifact/README.md")),
-            ("artifact/grade.py", include_str!("../../../fixtures/oxharness/artifact/grade.py")),
-            ("artifact/input/manifest.json", include_str!("../../../fixtures/oxharness/artifact/input/manifest.json")),
-            ("chain/.gitignore", include_str!("../../../fixtures/oxharness/chain/.gitignore")),
-            ("chain/README.md", include_str!("../../../fixtures/oxharness/chain/README.md")),
-            ("chain/grade.py", include_str!("../../../fixtures/oxharness/chain/grade.py")),
-            ("chain/nodes/node-00.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-00.json")),
-            ("chain/nodes/node-01.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-01.json")),
-            ("chain/nodes/node-02.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-02.json")),
-            ("chain/nodes/node-03.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-03.json")),
-            ("chain/nodes/node-04.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-04.json")),
-            ("chain/nodes/node-05.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-05.json")),
-            ("chain/nodes/node-06.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-06.json")),
-            ("chain/nodes/node-07.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-07.json")),
-            ("chain/nodes/node-08.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-08.json")),
-            ("chain/nodes/node-09.json", include_str!("../../../fixtures/oxharness/chain/nodes/node-09.json")),
-            ("corpus/.gitignore", include_str!("../../../fixtures/oxharness/corpus/.gitignore")),
-            ("corpus/shard_00.log", include_str!("../../../fixtures/oxharness/corpus/shard_00.log")),
-            ("corpus/shard_01.log", include_str!("../../../fixtures/oxharness/corpus/shard_01.log")),
-            ("corpus/shard_02.log", include_str!("../../../fixtures/oxharness/corpus/shard_02.log")),
-            ("corpus/shard_03.log", include_str!("../../../fixtures/oxharness/corpus/shard_03.log")),
-            ("corpus/shard_04.log", include_str!("../../../fixtures/oxharness/corpus/shard_04.log")),
-            ("corpus/shard_05.log", include_str!("../../../fixtures/oxharness/corpus/shard_05.log")),
-            ("corpus/shard_06.log", include_str!("../../../fixtures/oxharness/corpus/shard_06.log")),
-            ("corpus/shard_07.log", include_str!("../../../fixtures/oxharness/corpus/shard_07.log")),
-            ("corpus/shard_08.log", include_str!("../../../fixtures/oxharness/corpus/shard_08.log")),
-            ("corpus/shard_09.log", include_str!("../../../fixtures/oxharness/corpus/shard_09.log")),
-            ("corpus/shard_10.log", include_str!("../../../fixtures/oxharness/corpus/shard_10.log")),
-            ("corpus/shard_11.log", include_str!("../../../fixtures/oxharness/corpus/shard_11.log")),
-            ("corpus/shard_12.log", include_str!("../../../fixtures/oxharness/corpus/shard_12.log")),
-            ("corpus/shard_13.log", include_str!("../../../fixtures/oxharness/corpus/shard_13.log")),
-            ("corpus/shard_14.log", include_str!("../../../fixtures/oxharness/corpus/shard_14.log")),
-            ("corpus/shard_15.log", include_str!("../../../fixtures/oxharness/corpus/shard_15.log")),
-            ("edit/.gitignore", include_str!("../../../fixtures/oxharness/edit/.gitignore")),
-            ("edit/README.md", include_str!("../../../fixtures/oxharness/edit/README.md")),
-            ("edit/conf/svc_a.conf", include_str!("../../../fixtures/oxharness/edit/conf/svc_a.conf")),
-            ("edit/conf/svc_b.conf", include_str!("../../../fixtures/oxharness/edit/conf/svc_b.conf")),
-            ("edit/conf/svc_c.conf", include_str!("../../../fixtures/oxharness/edit/conf/svc_c.conf")),
-            ("edit/conf/svc_d.conf", include_str!("../../../fixtures/oxharness/edit/conf/svc_d.conf")),
-            ("edit/conf/svc_e.conf", include_str!("../../../fixtures/oxharness/edit/conf/svc_e.conf")),
-            ("edit/conf/svc_f.conf", include_str!("../../../fixtures/oxharness/edit/conf/svc_f.conf")),
-            ("edit/grade.py", include_str!("../../../fixtures/oxharness/edit/grade.py")),
-            ("exec/.gitignore", include_str!("../../../fixtures/oxharness/exec/.gitignore")),
-            ("exec/README.md", include_str!("../../../fixtures/oxharness/exec/README.md")),
-            ("exec/compute.py", include_str!("../../../fixtures/oxharness/exec/compute.py")),
-        ]),
-        // The free-tier ladder's seven rungs: six stubs to complete plus
-        // the acceptance suite that grades them, and the census rung's
-        // corpus, spec and grader. Files are include_str!'d from the
-        // tracked repo fixtures — the scaffold bytes ARE the tracked bytes,
-        // so the two can never drift.
         // The visual showcase's vendored library. A cell must not need the
         // network to build a three.js diorama, and a hermetic render check can
         // only judge a page whose imports resolve locally: this scaffold puts
@@ -1006,183 +771,21 @@ pub fn fixture_scaffold_files(id: &str) -> Option<Vec<(&'static str, &'static st
                 include_str!("../../../fixtures/jade-pagoda-garden/vendor/LICENSE-earcut.txt"),
             ),
         ]),
-        "free-tier-ladder" => Some(vec![
-            (
-                "README.md",
-                include_str!("../../../fixtures/free-tier-ladder/README.md"),
-            ),
-            (
-                "slugify/.gitignore",
-                include_str!("../../../fixtures/free-tier-ladder/slugify/.gitignore"),
-            ),
-            (
-                "slugify/README.md",
-                include_str!("../../../fixtures/free-tier-ladder/slugify/README.md"),
-            ),
-            (
-                "slugify/src/slugify.py",
-                include_str!("../../../fixtures/free-tier-ladder/slugify/src/slugify.py"),
-            ),
-            (
-                "slugify/tests/run_acceptance.py",
-                include_str!("../../../fixtures/free-tier-ladder/slugify/tests/run_acceptance.py"),
-            ),
-            (
-                "top_k/.gitignore",
-                include_str!("../../../fixtures/free-tier-ladder/top_k/.gitignore"),
-            ),
-            (
-                "top_k/README.md",
-                include_str!("../../../fixtures/free-tier-ladder/top_k/README.md"),
-            ),
-            (
-                "top_k/src/topk.py",
-                include_str!("../../../fixtures/free-tier-ladder/top_k/src/topk.py"),
-            ),
-            (
-                "top_k/tests/run_acceptance.py",
-                include_str!("../../../fixtures/free-tier-ladder/top_k/tests/run_acceptance.py"),
-            ),
-            (
-                "parse_levels/.gitignore",
-                include_str!("../../../fixtures/free-tier-ladder/parse_levels/.gitignore"),
-            ),
-            (
-                "parse_levels/README.md",
-                include_str!("../../../fixtures/free-tier-ladder/parse_levels/README.md"),
-            ),
-            (
-                "parse_levels/src/parse_levels.py",
-                include_str!("../../../fixtures/free-tier-ladder/parse_levels/src/parse_levels.py"),
-            ),
-            (
-                "parse_levels/tests/run_acceptance.py",
-                include_str!("../../../fixtures/free-tier-ladder/parse_levels/tests/run_acceptance.py"),
-            ),
-            (
-                "config/.gitignore",
-                include_str!("../../../fixtures/free-tier-ladder/config/.gitignore"),
-            ),
-            (
-                "config/README.md",
-                include_str!("../../../fixtures/free-tier-ladder/config/README.md"),
-            ),
-            (
-                "config/src/config_normalizer.py",
-                include_str!("../../../fixtures/free-tier-ladder/config/src/config_normalizer.py"),
-            ),
-            (
-                "config/tests/run_acceptance.py",
-                include_str!("../../../fixtures/free-tier-ladder/config/tests/run_acceptance.py"),
-            ),
-            (
-                "ledger/.gitignore",
-                include_str!("../../../fixtures/free-tier-ladder/ledger/.gitignore"),
-            ),
-            (
-                "ledger/README.md",
-                include_str!("../../../fixtures/free-tier-ladder/ledger/README.md"),
-            ),
-            (
-                "ledger/src/ledger.py",
-                include_str!("../../../fixtures/free-tier-ladder/ledger/src/ledger.py"),
-            ),
-            (
-                "ledger/tests/run_acceptance.py",
-                include_str!("../../../fixtures/free-tier-ladder/ledger/tests/run_acceptance.py"),
-            ),
-            (
-                "contract/.gitignore",
-                include_str!("../../../fixtures/free-tier-ladder/contract/.gitignore"),
-            ),
-            (
-                "contract/README.md",
-                include_str!("../../../fixtures/free-tier-ladder/contract/README.md"),
-            ),
-            (
-                "contract/src/settlement.py",
-                include_str!("../../../fixtures/free-tier-ladder/contract/src/settlement.py"),
-            ),
-            (
-                "contract/tests/run_acceptance.py",
-                include_str!("../../../fixtures/free-tier-ladder/contract/tests/run_acceptance.py"),
-            ),
-            (
-                "census/.gitignore",
-                include_str!("../../../fixtures/free-tier-ladder/census/.gitignore"),
-            ),
-            (
-                "census/README.md",
-                include_str!("../../../fixtures/free-tier-ladder/census/README.md"),
-            ),
-            (
-                "census/tests/run_acceptance.py",
-                include_str!("../../../fixtures/free-tier-ladder/census/tests/run_acceptance.py"),
-            ),
-            (
-                "census/corpus/shard_00.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_00.log"),
-            ),
-            (
-                "census/corpus/shard_01.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_01.log"),
-            ),
-            (
-                "census/corpus/shard_02.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_02.log"),
-            ),
-            (
-                "census/corpus/shard_03.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_03.log"),
-            ),
-            (
-                "census/corpus/shard_04.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_04.log"),
-            ),
-            (
-                "census/corpus/shard_05.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_05.log"),
-            ),
-            (
-                "census/corpus/shard_06.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_06.log"),
-            ),
-            (
-                "census/corpus/shard_07.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_07.log"),
-            ),
-            (
-                "census/corpus/shard_08.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_08.log"),
-            ),
-            (
-                "census/corpus/shard_09.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_09.log"),
-            ),
-            (
-                "census/corpus/shard_10.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_10.log"),
-            ),
-            (
-                "census/corpus/shard_11.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_11.log"),
-            ),
-            (
-                "census/corpus/shard_12.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_12.log"),
-            ),
-            (
-                "census/corpus/shard_13.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_13.log"),
-            ),
-            (
-                "census/corpus/shard_14.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_14.log"),
-            ),
-            (
-                "census/corpus/shard_15.log",
-                include_str!("../../../fixtures/free-tier-ladder/census/corpus/shard_15.log"),
-            ),
+        CLOCKWORK_CASCADE_ID => Some(vec![
+            ("README.md", include_str!("../../../fixtures/clockwork-cascade/README.md")),
+            (".gitignore", include_str!("../../../fixtures/clockwork-cascade/.gitignore")),
+            ("vendor/three.module.js", include_str!("../../../fixtures/clockwork-cascade/vendor/three.module.js")),
+            ("vendor/OrbitControls.js", include_str!("../../../fixtures/clockwork-cascade/vendor/OrbitControls.js")),
+            ("vendor/LICENSE-three.txt", include_str!("../../../fixtures/clockwork-cascade/vendor/LICENSE-three.txt")),
+            ("vendor/LICENSE-earcut.txt", include_str!("../../../fixtures/clockwork-cascade/vendor/LICENSE-earcut.txt")),
+        ]),
+        ABYSSAL_BLOOM_ID => Some(vec![
+            ("README.md", include_str!("../../../fixtures/abyssal-bloom/README.md")),
+            (".gitignore", include_str!("../../../fixtures/abyssal-bloom/.gitignore")),
+            ("vendor/three.module.js", include_str!("../../../fixtures/abyssal-bloom/vendor/three.module.js")),
+            ("vendor/OrbitControls.js", include_str!("../../../fixtures/abyssal-bloom/vendor/OrbitControls.js")),
+            ("vendor/LICENSE-three.txt", include_str!("../../../fixtures/abyssal-bloom/vendor/LICENSE-three.txt")),
+            ("vendor/LICENSE-earcut.txt", include_str!("../../../fixtures/abyssal-bloom/vendor/LICENSE-earcut.txt")),
         ]),
         _ => None,
     }
@@ -1338,6 +941,7 @@ pub fn starter_benchmark(id: &str, name: &str, task_count: usize) -> BenchmarkDe
             let task_name = format!("task_{ordinal:02}");
             BenchmarkTask {
                 additional_write_roots: Vec::new(),
+                turn_text_char_cap: None,
                 render_check: None,
                 task_id: format!("{benchmark_id}:{task_name}"),
                 benchmark_id: benchmark_id.clone(),
@@ -1501,6 +1105,8 @@ pub struct ScaffoldTask {
     pub network_policy: NetworkPolicy,
     #[serde(default)]
     pub max_iterations: Option<i64>,
+    #[serde(default)]
+    pub turn_text_char_cap: Option<usize>,
     /// Keep tools available on image turns for this task. Lets an agentic-vision
     /// task carry an image AND call tools (e.g. "look at this screenshot, then
     /// drive the browser"). Defaults to `false` (pure single-shot vision).
@@ -1594,6 +1200,7 @@ pub fn benchmark_from_scaffold(
                 }
             }
             BenchmarkTask {
+                turn_text_char_cap: task.turn_text_char_cap,
                 render_check: None,
                 task_id: format!("{benchmark_id}:{task_name}"),
                 benchmark_id: benchmark_id.clone(),
@@ -1866,6 +1473,13 @@ pub fn validate_definition(benchmark: &BenchmarkDefinition) -> Vec<String> {
             &task.task_id,
             &task.additional_write_roots,
         ));
+        let max = shared::output_guard::MAX_TURN_TEXT_CHAR_CAP;
+        if task.turn_text_char_cap.is_some_and(|cap| cap > max) {
+            errors.push(format!(
+                "task '{}' turn_text_char_cap must be in 0..={max}",
+                task.task_id
+            ));
+        }
         if let Some(render_check) = &task.render_check {
             errors.extend(validate_render_check(&task.task_id, render_check));
         }
@@ -2097,8 +1711,6 @@ mod builtin_task_ids_tests {
         for name in [
             "oxmark-14:accumulating_filter",
             "oxmark-14:information_compression",
-            "harness-abilities:swarm_apply_probe",
-            "harness-abilities:swarm_sequential_control",
             "long-horizon-agentic:reconciliation_workflow",
         ] {
             assert!(ids.contains(name), "missing {name}");

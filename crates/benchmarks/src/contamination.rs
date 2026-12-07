@@ -115,6 +115,7 @@ mod tests {
     fn task_with(rules: serde_json::Value) -> BenchmarkTask {
         BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: "t:task".to_string(),
             benchmark_id: "t".to_string(),

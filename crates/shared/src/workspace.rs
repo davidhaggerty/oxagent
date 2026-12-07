@@ -19,6 +19,9 @@ pub const BUILD_ARTIFACT_DIRS: &[&str] = &[
     "__pycache__",
     ".venv",
     "venv",
+    // The benchmark artifact store: app-support by default, pruned by name in
+    // case a workspace ever points at (or copies) it.
+    "oxagent-artifacts",
 ];
 
 /// Whether a directory name encountered during a recursive workspace walk is

@@ -38,9 +38,8 @@ use crate::{BenchmarkControlBroker, Tool, ToolContext, ToolSchema};
 /// DTO local to the handler.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BenchmarkCreateRequest {
-    /// Template id: `oxmark-14`, `schema-refactor-5`, `long-horizon-agentic`,
-    /// `harness-abilities`, `oxharness-6`. Mutually exclusive with
-    /// `definition` and `scaffold`.
+    /// Template id from the built-in benchmark catalog.
+    /// Mutually exclusive with `definition` and `scaffold`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
     /// A full benchmark definition to upsert (create or replace by id).
@@ -246,7 +245,7 @@ impl Tool for BenchmarkControlTool {
                     },
                     "temperature": {
                         "type": "number",
-                        "description": "run: [0.0, 2.0]; default 0.0 (greedy, the eval standard)."
+                        "description": "run: [0.0, 2.0]; default 0.0 (greedy)."
                     },
                     "samples": {
                         "type": "integer",
@@ -271,12 +270,12 @@ impl Tool for BenchmarkControlTool {
                     },
                     "fixture_files": {
                         "type": "array",
-                        "description": "create_fixture custom mode: inline files, each {path: fixture-relative path, content: text} under `fixture_ref` (pass fixture_ref, NOT fixture_kind).",
+                        "description": "create_fixture: inline {path, content} files relative to fixture_ref; omit fixture_kind.",
                         "items": { "type": "object" }
                     },
                     "fixture_ref": {
                         "type": "string",
-                        "description": "create_fixture custom mode: workspace-relative directory, e.g. \"fixtures/my-project\"."
+                        "description": "create_fixture: destination directory for inline files; default fixtures/<ref>."
                     }
                 },
                 "required": ["action"]
@@ -1179,8 +1178,8 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(fixture_enum, shared::api::FIXTURE_SCAFFOLD_IDS.to_vec());
         assert!(
-            fixture_enum.contains(&"harness-abilities"),
-            "the F7 scaffolds must be advertised, not just python-coding-project"
+            fixture_enum.contains(&"long-horizon-agentic"),
+            "the fixture scaffolds must be advertised, not just python-coding-project"
         );
     }
 
@@ -1352,6 +1351,7 @@ mod tests {
             created_at: now,
             updated_at: now,
             tasks: vec![memory::BenchmarkTask {
+                turn_text_char_cap: None,
                 render_check: None,
                 additional_write_roots: Vec::new(),
                 task_id: "my-bench:task_one".to_string(),

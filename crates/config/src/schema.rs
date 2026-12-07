@@ -517,6 +517,9 @@ pub struct AgentLoopConfig {
     /// Grug workers do not inherit this watchdog. Defaults to 1800 seconds.
     #[serde(default = "default_loop_max_turn_seconds")]
     pub max_turn_seconds: Option<u64>,
+    /// Retained UTF-8 bytes per model output field (answer and reasoning).
+    /// Zero uses the hard host ceiling instead of the soft guard.
+    pub turn_text_char_cap: usize,
     /// How many times a dispatch ladder walks its candidates before the send
     /// gives up. Round 1 is the ladder as configured; a later round re-walks
     /// it after the backoff below, so a provider that recovers mid-turn is
@@ -1107,6 +1110,7 @@ impl Default for AgentLoopConfig {
         Self {
             max_turns: 200,
             max_turn_seconds: default_loop_max_turn_seconds(),
+            turn_text_char_cap: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
             failover_max_rounds: shared::failover::DEFAULT_MAX_ROUNDS,
             failover_backoff_base_seconds: shared::failover::DEFAULT_ROUND_BACKOFF_BASE_SECONDS,
             failover_backoff_cap_seconds: shared::failover::DEFAULT_ROUND_BACKOFF_CAP_SECONDS,

@@ -109,6 +109,7 @@ impl benchmarks::BenchmarkAgentInvoker for AgentPoolInvoker {
         network_policy: shared::command_policy::NetworkPolicy,
         temperature_override: Option<f32>,
         max_iterations: Option<i64>,
+        turn_text_char_cap: Option<usize>,
         // Ignored: a pool target's provider profile owns its reasoning pin —
         // the run-level override exists for the pier harness's agent kwargs.
         _reasoning_effort_override: Option<&str>,
@@ -220,6 +221,7 @@ impl benchmarks::BenchmarkAgentInvoker for AgentPoolInvoker {
                 network_policy,
                 temperature_override,
                 max_iterations,
+                turn_text_char_cap,
                 builtin_tool_names,
                 attachments,
                 allow_tools_on_image_turns,
@@ -697,6 +699,7 @@ impl benchmarks::BenchmarkAgentInvoker for DispatchingInvoker {
         network_policy: shared::command_policy::NetworkPolicy,
         temperature_override: Option<f32>,
         max_iterations: Option<i64>,
+        turn_text_char_cap: Option<usize>,
         reasoning_effort_override: Option<&str>,
         builtin_tool_names: &[&'static str],
         attachments: &[shared::types::MessageAttachment],
@@ -727,6 +730,7 @@ impl benchmarks::BenchmarkAgentInvoker for DispatchingInvoker {
                 network_policy,
                 temperature_override,
                 max_iterations,
+                turn_text_char_cap,
                 reasoning_effort_override,
                 builtin_tool_names,
                 attachments,
@@ -752,6 +756,7 @@ impl benchmarks::BenchmarkAgentInvoker for DispatchingInvoker {
                     network_policy,
                     temperature_override,
                     max_iterations,
+                    turn_text_char_cap,
                     reasoning_effort_override,
                     builtin_tool_names,
                     attachments,
@@ -806,9 +811,15 @@ pub(crate) async fn execute_run(
         supervisor,
         generation_id,
         workspace_root,
-        artifacts_root: config::platform_config_dir()
-            .ok()
-            .map(|dir| benchmarks::artifacts::artifacts_root(&dir)),
+        artifacts_root: config::platform_config_dir().ok().map(|dir| {
+            if let Some(legacy) = benchmarks::artifacts::migrate_legacy_root(&dir) {
+                tracing::warn!(
+                    legacy = %legacy.display(),
+                    "benchmark artifacts are still inside the masked config dir"
+                );
+            }
+            benchmarks::artifacts::artifacts_root(&dir)
+        }),
         pricing: pool_pricing(&agents),
         cell_concurrency: resolve_cell_concurrency(&run, &agents),
     };
@@ -966,9 +977,15 @@ pub async fn launch_run_task(
         supervisor,
         generation_id,
         workspace_root,
-        artifacts_root: config::platform_config_dir()
-            .ok()
-            .map(|dir| benchmarks::artifacts::artifacts_root(&dir)),
+        artifacts_root: config::platform_config_dir().ok().map(|dir| {
+            if let Some(legacy) = benchmarks::artifacts::migrate_legacy_root(&dir) {
+                tracing::warn!(
+                    legacy = %legacy.display(),
+                    "benchmark artifacts are still inside the masked config dir"
+                );
+            }
+            benchmarks::artifacts::artifacts_root(&dir)
+        }),
         pricing: pool_pricing(&agents),
         cell_concurrency: resolve_cell_concurrency(&run, &agents),
     };

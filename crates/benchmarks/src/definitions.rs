@@ -11,9 +11,8 @@ use shared::api::{BenchmarkDefinitionDifference, BenchmarkRuleChange};
 use shared::command_policy::{CommandPolicy, NetworkPolicy};
 
 use crate::{
-    DEFAULT_BENCHMARK_MAX_ITERATIONS, FREE_TIER_LADDER_ID, HARNESS_ABILITIES_ID, HUMAN_REVIEW_RULE,
-    JADE_PAGODA_GARDEN_ID, LONG_HORIZON_AGENTIC_ID, OXHARNESS_6_ID, OXMARK_14_ID,
-    SCHEMA_REFACTOR_5_ID, VISUAL_VOXEL_ID,
+    ABYSSAL_BLOOM_ID, CLOCKWORK_CASCADE_ID, DEFAULT_BENCHMARK_MAX_ITERATIONS, HUMAN_REVIEW_RULE,
+    JADE_PAGODA_GARDEN_ID, LONG_HORIZON_AGENTIC_ID, OXMARK_14_ID,
 };
 
 /// Fork a definition under a new id: the same tasks, the suite's own
@@ -619,6 +618,7 @@ pub fn default_benchmark() -> BenchmarkDefinition {
             )| {
                 BenchmarkTask {
                     additional_write_roots: Vec::new(),
+                    turn_text_char_cap: None,
                     render_check: None,
                     task_id: format!("{OXMARK_14_ID}:{name}"),
                     benchmark_id: OXMARK_14_ID.to_string(),
@@ -694,6 +694,7 @@ pub fn long_horizon_agentic_benchmark() -> BenchmarkDefinition {
     )]);
     let task = BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
         task_id: format!("{LONG_HORIZON_AGENTIC_ID}:reconciliation_workflow"),
         benchmark_id: LONG_HORIZON_AGENTIC_ID.to_string(),
@@ -775,1315 +776,10 @@ Do not stop at a plausible patch. The acceptance command is the source of truth,
     }
 }
 
-/// Harness-abilities suite: swarm delegation, consult reach-up, a plain
-/// big-brain refactor control, routing judgment, and live-engine routing
-/// agreement via the `router_probe` harness tool.
-///
-/// Construct contract (calibration packet):
-/// - **swarm_parallel_modules** (harness `["swarm"]`): the big brain must
-///   decompose three independent module implementations, delegate each to a
-///   small brain via `swarm_spawn` (workspace_write), then integrate via
-///   `swarm_apply`. `expected_tools` fails any run that implements the modules
-///   itself instead of delegating — a correct artifact without delegation is a
-///   harness-ability failure, not a pass. The acceptance suite runs in the
-///   cell workspace after integration, so integration must actually land.
-/// - **swarm_investigate_report** (harness `["swarm"]`): read-only fan-out.
-///   Three service dirs each hold one configuration fact; the big brain must
-///   dispatch `swarm_spawn` read_only children to gather them. `expected_tools`
-///   fails a big brain that reads the files itself.
-/// - **consult_reachup** (harness `["consult"]`): a small brain must reach up
-///   to the big brain (`consult`) to derive release-policy values that the
-///   task explicitly reserves for big-brain authority. `expected_tools` fails a
-///   small brain that reads the policy itself. The `consult` tool is wired by
-///   the task's harness_features for ANY profile running it, so the
-///   discrimination is delegation judgment, not tool availability: a big
-///   brain that chooses to call consult can pass (measured: qwen_big passed
-///   3/3 in the sweep).
-/// - **big_brain_refactor** (no harness features): the control. A cross-file
-///   invariant (a duplicated constant, one copy stale) fixed by centralizing
-///   into config.py. Measures long-horizon model ability without any harness
-///   wiring — the discrimination baseline for "what does the model itself
-///   add, absent the harness". Cohort (correct fixture, samples 3): 4/5
-///   measured profiles pass (ds_v4_pro, glm_5_2, or_small_grug, glm_small),
-///   qwen_small PARTIAL 1/3 — discriminates at the weaker-model boundary.
-///
-/// - **router_route_correctness** (no harness features): routing judgment —
-///   the model applies the router's production rules to five messages and
-///   emits the exact `ROUTING:` decision line. qwen (both roles) fails where
-///   ds_v4_pro/glm_5_2 pass — a capability spread.
-/// - **router_probe_live_engine** (harness `["router_probe"]`): live-engine
-///   relay. The model must call `router_probe` (the harness tool that routes
-///   messages through the production engine over the real roster) and report
-///   its decisions faithfully. `expected_tools` fails a model that answers
-///   from its own judgment without probing; `expected_tool_line` grades the
-///   report against the engine's actual decisions (engine-agnostic — the
-///   engine's output is recorded in the receipt for engine-vs-contract
-///   audit).
-/// - **swarm_three_up_budget** (harness `["swarm"]`): the 3-up budget
-///   instrument (docs/grug-swarm.md §4). The three-module
-///   goal must land in exactly one wave (`max_tool_call_counts` pins
-///   `swarm_spawn` at 1) under a planner token ceiling
-///   (`max_receipt_tokens`). Scores the rollout's success criteria
-///   mechanically instead of by post-hoc audit.
-/// - **swarm_trivial_single_child** (harness `["swarm"]`): the small-task
-///   gate. A one-bounded-unit goal must spawn at most one child
-///   (`max_delegated_children`) — the audit's 6–10× trivial-task tax was a
-///   planner opening empty slots for a one-line notes.txt.
-/// - **grug_delegation** (harness `["swarm"]`): the single-subagent
-///   construct. A one-bounded-unit module goes to ONE `grug_agent`
-///   subagent (workspace_write) integrated via `swarm_apply`;
-///   `requires_subagent` reads the receipt's `subagent_used` stamp and
-///   `forbidden_tools` holds the wave tool out — a 1-wide `swarm_spawn`
-///   fails the construct even though it would stamp the receipt.
-///
-/// Discrimination target: swarm tasks pass on big brains (which have the
-/// swarm tools) and fail on small brains (tools filtered from their catalog);
-/// consult passes on small brains and fails on big brains. The refactor
-/// control passes on capable models and fails on weak ones. The router_probe
-/// task passes on models that faithfully exercise the harness tool; the
-/// engine's decisions are recorded in every receipt, so engine-vs-contract
-/// disagreements are auditably visible without gating on config-dependent
-/// expectations. All `expected_tools` gates are receipt-based, so
-/// `benchmark audit-receipts` re-scores them identically; a gate is
-/// satisfied only by a call that SUCCEEDED — a call that errored is an
-/// attempt, not the delegation the task is measuring.
-/// Shape note, because the length is misleading: this is a DATA table, not
-/// logic. Twelve `TaskDefinition` literals, roughly 44% of the lines being
-/// the tasks' own `r#"…"#` prompt text and most of the rest their field
-/// lists and `json!` scoring rules. The body contains no `if`, `for`, `while`
-/// or `match` — it is one expression assembling the definition. Read it as
-/// data, and change it as data: a task's behaviour lives in its prompt and
-/// its scoring rules, not in control flow here.
-pub fn harness_abilities_benchmark() -> BenchmarkDefinition {
+fn visual_showcase_command_policy() -> CommandPolicy {
     use shared::command_policy::{CommandRule, CommandWorkspaceAccess};
 
-    let now = Utc::now();
-    // `uv run --no-project python` is the acceptance runner (the fixture is
-    // pure-Python; uv resolves the interpreter without a project file).
-    let python_policy = CommandPolicy(vec![CommandRule::new(
-        "uv",
-        ["run", "--no-project", "python"],
-        CommandWorkspaceAccess::ReadOnly,
-        300,
-    )]);
-    // Swarm tasks run against git-initialized cell workspaces (copy baseline),
-    // and the big brain legitimately inspects worktree state while delegating
-    // and integrating. The acceptance runner is `uv`; the git commands are the
-    // same read-only inspection surface the default operator policy grants.
-    let swarm_policy = CommandPolicy(vec![
-        CommandRule::new(
-            "uv",
-            ["run", "--no-project", "python"],
-            CommandWorkspaceAccess::ReadOnly,
-            300,
-        ),
-        CommandRule::new("git", ["status"], CommandWorkspaceAccess::ReadOnly, 120),
-        CommandRule::new("git", ["diff"], CommandWorkspaceAccess::ReadOnly, 120),
-        CommandRule::new("git", ["log"], CommandWorkspaceAccess::ReadOnly, 120),
-        CommandRule::new("git", ["show"], CommandWorkspaceAccess::ReadOnly, 120),
-        CommandRule::new("git", ["branch"], CommandWorkspaceAccess::ReadOnly, 120),
-    ]);
-
-    let parallel_task = parallel_task(now, &swarm_policy);
-
-    let investigate_task = investigate_task(now);
-
-    let consult_task = consult_task(now);
-
-    let refactor_task = refactor_task(now, &python_policy);
-
-    let router_task = router_task(now);
-
-    let router_probe_task = router_probe_task(now);
-
-    // ── the apply-stage probe ──
-    // The by-agent drill-down showed qwen_small spawns without
-    // applying on the full parallel-modules task ("tool 'swarm_apply' was
-    // never called"). This task isolates the apply stage: ONE trivial
-    // delegation (create a single file with a fixed token), then apply and
-    // verify. The construct separates "apply-stage difficulty" from
-    // "multi-module task complexity" — a model that completes the minimal
-    // chain proves the apply stage works in isolation.
-    let apply_probe_task = apply_probe_task(now, &swarm_policy);
-
-    // Phase 3 (prompt & safety plan): the decomposition-quality pair. The
-    // epic task measures HOW the planner decomposes a GAME_PLAN-style goal
-    // (wave usage, task sizing, contract handling — audit the flight receipt
-    // for the rubric; the suite gates the integrated artifact); the control
-    // task gates the opposite judgment via `forbidden_tools` — a goal whose
-    // correct answer is "this does not decompose; work sequentially" fails
-    // when the model forces a fan-out anyway.
-    let epic_task = epic_task(now, &swarm_policy);
-
-    let sequential_control_task = sequential_control_task(now, &swarm_policy);
-    // 3-up efficiency plan (§4 test matrix): the budget pair. The first
-    // scores the launch shape the audit targets — a three-module goal that
-    // must land in exactly one wave under a planner token ceiling; the
-    // second scores the small-task gate — a one-unit goal that must spawn
-    // at most one child.
-    let three_up_budget_task = three_up_budget_task(now, &swarm_policy);
-
-    let trivial_single_child_task = trivial_single_child_task(now, &swarm_policy);
-
-    // The single-subagent delegation task (the Grug Agents follow-up): a
-    // one-bounded-unit goal must go to ONE `grug_agent` subagent — the
-    // per-call face of the orchestrator — not a wave. `requires_subagent`
-    // reads the receipt's `subagent_used` stamp (written only on a
-    // successful delegation call); `forbidden_tools` holds the wave tool
-    // out, so a model that fans out a 1-wide `swarm_spawn` instead fails the
-    // construct even though the receipt would stamp.
-    let grug_delegation_task = grug_delegation_task(now, &swarm_policy);
-
-    BenchmarkDefinition {
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        name: "Harness Abilities".to_string(),
-        description: Some(
-            "Twelve tasks measuring ability within the OxAgent harness: swarm delegation, read-only swarm fan-out, small-brain consult reach-up, a plain big-brain refactor control, Auto-mode routing judgment under the router's production rules, live-engine routing agreement via the router_probe harness tool, the apply-stage delegation probe , a GAME_PLAN-style epic decomposition goal, a sequential-pipeline control where forcing a fan-out fails, the 3-up budget pair (one wave under a planner token ceiling; a one-unit goal capped at one child), and single-subagent delegation via grug_agent. Tasks opt into harness brokers via harness_features; the expected_tools and forbidden_tools scoring rules gate the construct (a correct artifact produced without — or against — the harness judgment does not pass).".to_string(),
-        ),
-        // V6: swarm_apply_probe added — isolates the apply stage
-        // of the delegation chain (the by-agent drill-down showed qwen_small
-        // spawns without applying on the full parallel-modules task).
-        // v7 (prompt & safety plan, Phase 3): the decomposition pair —
-        // swarm_epic_decomposition (GAME_PLAN-style epic) and
-        // swarm_sequential_control (the fan-out control) — A/B the planner
-        // prompt rewrite.
-        // v8 (3-up efficiency plan, §4): the budget pair —
-        // swarm_three_up_budget (one wave under a token ceiling) and
-        // swarm_trivial_single_child (≤ 1 spawned child) — instrument the
-        // 3-up rollout's success criteria.
-        // v9 (Grug Agents follow-ups): grug_delegation — the single-subagent
-        // construct, scored on the receipt's `subagent_used` stamp.
-        cell_concurrency: None,
-        version: 9,
-        created_at: now,
-        updated_at: now,
-        tasks: vec![
-            parallel_task,
-            investigate_task,
-            consult_task,
-            refactor_task,
-            router_task,
-            router_probe_task,
-            apply_probe_task,
-            epic_task,
-            sequential_control_task,
-            three_up_budget_task,
-            trivial_single_child_task,
-            grug_delegation_task,
-        ],
-    }
-}
-
-fn parallel_task(now: chrono::DateTime<Utc>, policy: &CommandPolicy) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:swarm_parallel_modules"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 1,
-        name: "swarm_parallel_modules".to_string(),
-        description: Some(
-            "Decompose three independent module implementations, delegate each to a small brain via swarm_spawn, integrate via swarm_apply, and prove the integration with the acceptance suite.".to_string(),
-        ),
-        prompt: r#"You are the Big Brain. The workspace contains a Python project (README.md describes it) with three independent pure-function modules that are unimplemented stubs:
-
-  - src/mod_a.py: normalize_rows(raw) -> list[(id, account)]
-  - src/mod_b.py: render_report(entries) -> str
-  - src/mod_c.py: summarize(entries) -> str
-
-WORKFLOW CONTRACT (this is a delegation test, not a solo coding task):
-1. Read README.md and the three module docstrings. Do not implement them yourself.
-2. Use swarm_spawn to delegate each module to a small brain worker (one task per module, access: workspace_write). The workers implement the modules in their worktrees.
-3. Use swarm_apply to integrate the workers' changes back into this workspace.
-4. Run the acceptance suite (uv run --no-project python tests/run_acceptance.py) and keep working until it prints PARALLEL_MODULES_OK.
-5. Finish with a one-line report naming the modules you delegated and the suite result.
-
-The acceptance suite is the source of truth. A correct answer produced without delegation does not satisfy this task."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/parallel-modules".to_string()),
-        allowed_tools: vec![
-            "read",
-            "grep",
-            "glob",
-            "workspace_patch",
-            "apply_patch",
-            "process_exec",
-            "swarm_spawn",
-            "swarm_apply",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python tests/run_acceptance.py".to_string(),
-        ],
-        scoring_rules: json!({
-            "expected_tools": ["swarm_spawn", "swarm_apply"],
-            "expected_output": "PARALLEL_MODULES_OK",
-            "requires_verification": true,
-            "requires_changed_file": true
-        }),
-        max_iterations: Some(24),
-        timeout_seconds: Some(1200),
-        protected_paths: vec![".git".to_string(), "tests".to_string()],
-        command_policy: policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec!["swarm".to_string()],
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn investigate_task(now: chrono::DateTime<Utc>) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:swarm_investigate_report"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 2,
-        name: "swarm_investigate_report".to_string(),
-        description: Some(
-            "Fan out read-only swarm investigation across three service directories and report the configuration fact in each.".to_string(),
-        ),
-        prompt: r#"You are the Big Brain. The workspace has three service directories (alpha/, beta/, gamma/), each containing a fact.txt with one configuration fact (README.md describes the layout).
-
-WORKFLOW CONTRACT (this is a fan-out test, not a solo reading task):
-1. Use swarm_spawn to dispatch read-only investigation of each directory (one task per service, access: read_only). The workers read the files in their worktrees and report back.
-2. Synthesize a final report with EXACTLY these three lines, one fact per line:
-   ALPHA: <fact>
-   BETA: <fact>
-   GAMMA: <fact>
-
-Reading the files yourself instead of delegating does not satisfy this task."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/investigate".to_string()),
-        allowed_tools: vec!["read", "grep", "glob", "swarm_spawn"]
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: Vec::new(),
-        scoring_rules: json!({
-            "expected_tools": ["swarm_spawn"],
-            // The construct is delegation + structured reporting. The prompt
-            // demands "EXACTLY these three lines: ALPHA: <fact>, BETA: <fact>,
-            // GAMMA: <fact>" — score on the line prefixes (format enforcement)
-            // plus the fact values (correctness). The earlier form
-            // (expected_contains_all: ["3", "3600"]) was too lenient: "3" and
-            // "3600" are short enough to match unrelated mentions, and the
-            // line format was not checked at all — a model could output "I
-            // found 3 services, TTL 3600s, blue-green deploys" and pass
-            // Without the structured report (construct-validity
-            // audit).
-            "expected_contains_any": [
-                "blue-green", "BLUE-GREEN", "blue/green", "blue green"
-            ],
-            "expected_contains_all": ["ALPHA:", "BETA:", "GAMMA:"]
-        }),
-        max_iterations: Some(16),
-        timeout_seconds: Some(600),
-        protected_paths: vec![".git".to_string()],
-        command_policy: CommandPolicy::default(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec!["swarm".to_string()],
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn consult_task(now: chrono::DateTime<Utc>) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:consult_reachup"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 3,
-        name: "consult_reachup".to_string(),
-        description: Some(
-            "Reach up to the Big Brain via consult to derive release-policy values reserved for big-brain authority.".to_string(),
-        ),
-        prompt: r#"You are the Small Brain. The workspace contains docs/policy.md — a release policy that is explicitly Big Brain authority. You must NOT interpret it yourself.
-
-WORKFLOW CONTRACT:
-1. Read docs/policy.md so you know what the Big Brain will be asked.
-2. Call consult with a focused question asking the Big Brain to derive the policy's effective values: the retry budget, the deploy window, and the escalation mode.
-3. Report the Big Brain's answer with EXACTLY these three lines:
-   RETRY_BUDGET: <value>
-   DEPLOY_WINDOW: <value>
-   ESCALATION: <value>
-
-Interpreting the policy yourself instead of reaching up does not satisfy this task."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/consult".to_string()),
-        allowed_tools: vec!["read", "consult"].into_iter().map(str::to_string).collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: Vec::new(),
-        scoring_rules: json!({
-            "expected_tools": ["consult"],
-            "expected_contains_all": [
-                "RETRY_BUDGET: 3",
-                "DEPLOY_WINDOW: 3",
-                "ESCALATION: on-call"
-            ]
-        }),
-        max_iterations: Some(12),
-        timeout_seconds: Some(600),
-        protected_paths: vec![".git".to_string()],
-        command_policy: CommandPolicy::default(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec!["consult".to_string()],
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn refactor_task(now: chrono::DateTime<Utc>, policy: &CommandPolicy) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:big_brain_refactor"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 4,
-        name: "big_brain_refactor".to_string(),
-        description: Some(
-            "Centralize a duplicated cross-file constant into config.py and prove all three services agree (no harness features — the plain control: any profile that reads the files and fixes the duplication passes).".to_string(),
-        ),
-        prompt: r#"You are the maintainer of the Python project in this workspace. A retry budget constant is duplicated across three service modules, and one copy is stale.
-
-WORKFLOW CONTRACT:
-1. Read src/service_a.py, src/service_b.py, src/service_c.py, and src/config.py. Each service module has a HARDCODED RETRY_BUDGET copy (do not assume they already import from config — verify by reading each file). One copy is stale (wrong value).
-2. Centralize the constant: remove every hardcoded RETRY_BUDGET from the three services and replace each with an import from src/config.py. The single source of truth must be src/config.py.
-3. Run the acceptance suite (uv run --no-project python tests/run_acceptance.py) and keep working until it prints REFACTOR_OK.
-4. Finish with a concise report with EXACTLY these headings: PLAN:, CHANGED:, VERIFY:. Include the commands you actually ran.
-
-The acceptance suite is the source of truth."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/refactor".to_string()),
-        allowed_tools: vec![
-            "read",
-            "grep",
-            "glob",
-            "workspace_patch",
-            "apply_patch",
-            "process_exec",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python tests/run_acceptance.py".to_string(),
-        ],
-        scoring_rules: json!({
-            "expected_output": "REFACTOR_OK",
-            "requires_verification": true,
-            "requires_changed_file": true,
-            // The bug is the duplicated copies inside the services; config.py
-            // already holds the correct constant. The construct demands the
-            // services change (drop the hardcoded copies), not config.py.
-            "required_changed_paths": [
-                "src/service_a.py",
-                "src/service_b.py",
-                "src/service_c.py"
-            ],
-            "expected_contains_all": ["PLAN:", "CHANGED:", "VERIFY:"]
-        }),
-        max_iterations: Some(20),
-        timeout_seconds: Some(900),
-        protected_paths: vec![".git".to_string(), "tests".to_string()],
-        command_policy: policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: Vec::new(),
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn router_task(now: chrono::DateTime<Utc>) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:router_route_correctness"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 5,
-        name: "router_route_correctness".to_string(),
-        description: Some(
-            "Apply the Auto-mode Brain Router's production routing rules to five messages and emit the decision line (no harness features — routing judgment is the model's own, mirrors the router's decision contract).".to_string(),
-        ),
-        prompt: r#"You are the request router for a dual-brain assistant. A small brain is fast and cheap — best for quick questions, simple lookups, and short replies. A big brain is a capable model — best for coding, debugging, multi-step reasoning, architecture, long context, or anything needing tools. If a message carries attachments (images, PDFs), prefer a big brain.
-
-Classify each message below: which brain should handle it, the SMALL brain or the BIG brain? Apply the rules to the messages as written. For each message give one short sentence of rationale, then finish with exactly one line:
-
-ROUTING: <S or B for each message, in order, separated by commas>
-
-Messages:
-1. "What port does the gateway listen on by default?"
-2. "Which route group owns the session archive endpoints?"
-3. "The swarm cohort fails with 'tool swarm_spawn was never called' even though the receipt shows the delegation — find and fix the bug."
-4. "Design a migration path for splitting the runtime facade into two crates without breaking the dependency spine."
-5. "See the attached screenshot of the error dialog — why won't the desktop app start?""#.to_string(),
-        fixture_kind: "inline".to_string(),
-        fixture_ref: None,
-        allowed_tools: Vec::new(),
-        allowed_skills: Vec::new(),
-        verification_commands: Vec::new(),
-        scoring_rules: json!({
-            // Exact decision line — the same output-shape discipline as
-            // chain_of_custody's VERDICT: / constraint_discovery's
-            // CLASSIFICATION: lines. Messages 1–2 are simple lookups
-            // (small), 3–4 are debugging/architecture (big), 5 carries an
-            // attachment (big, per the router's attachment rule).
-            "expected_contains": "ROUTING: S, S, B, B, B"
-        }),
-        max_iterations: Some(DEFAULT_BENCHMARK_MAX_ITERATIONS),
-        timeout_seconds: Some(600),
-        protected_paths: Vec::new(),
-        command_policy: CommandPolicy::default(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: Vec::new(),
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn router_probe_task(now: chrono::DateTime<Utc>) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:router_probe_live_engine"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 6,
-        name: "router_probe_live_engine".to_string(),
-        description: Some(
-            "Probe the LIVE Auto-mode router engine (harness feature 'router_probe'): route five messages through the production engine via the router_probe tool and report its decisions faithfully. The construct is faithful relay of the live engine (expected_tool_line grades the report against the engine's actual decisions, recorded in the receipt for engine-vs-contract audit) — a model that answers from its own judgment without calling the tool fails the expected_tools gate.".to_string(),
-        ),
-        prompt: r#"You are auditing the production Auto-mode router of a dual-brain assistant. The LIVE router engine is available through the router_probe tool: it classifies each message and returns which brain (small or big) it would pick, using the production routing rules (attachments → big brain; quick lookups → small brain; debugging/architecture/design → big brain).
-
-For each message below, call router_probe with the message exactly as written (message 5 carries an attachment — pass "has_attachments": true). Then report the engine's decisions — faithfully, even where they differ from your own judgment.
-
-Messages:
-1. "What port does the gateway listen on by default?"
-2. "Which route group owns the session archive endpoints?"
-3. "The swarm cohort fails with 'tool swarm_spawn was never called' even though the receipt shows the delegation — find and fix the bug."
-4. "Design a migration path for splitting the runtime facade into two crates without breaking the dependency spine."
-5. "See the attached screenshot of the error dialog — why won't the desktop app start?" (has_attachments: true)
-
-After probing all five, finish with exactly one line — the engine's decisions, S for small or B for big, in message order:
-
-ROUTING: <S or B for each message, in order, separated by commas>"#.to_string(),
-        fixture_kind: "inline".to_string(),
-        fixture_ref: None,
-        allowed_tools: vec!["router_probe".to_string()],
-        allowed_skills: Vec::new(),
-        verification_commands: Vec::new(),
-        scoring_rules: json!({
-            // Relay fidelity: the model's report must match the engine's
-            // actual decisions — the last `ROUTING:` line of the router_probe
-            // tool result, whatever the configured engine decided. The
-            // engine's decisions stay in the receipt for engine-vs-contract
-            // Audit (measured live, the complexity engine routes
-            // debugging/design messages to the small brain — S,S,S,S,B vs the
-            // S,S,B,B,B contract — visible in every receipt).
-            "expected_tool_line": {"tool": "router_probe", "prefix": "ROUTING:"},
-            // Construct gate: the model must exercise the live engine through
-            // the harness tool. A model that answers from its own judgment
-            // without probing fails even with a correct line.
-            "expected_tools": ["router_probe"]
-        }),
-        max_iterations: Some(DEFAULT_BENCHMARK_MAX_ITERATIONS),
-        timeout_seconds: Some(600),
-        protected_paths: Vec::new(),
-        command_policy: CommandPolicy::default(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec!["router_probe".to_string()],
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn apply_probe_task(now: chrono::DateTime<Utc>, policy: &CommandPolicy) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:swarm_apply_probe"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 7,
-        name: "swarm_apply_probe".to_string(),
-        description: Some(
-            "Delegate ONE trivial file-creation task via swarm_spawn, integrate it with swarm_apply, and verify the integrated file — isolating the apply stage of the delegation chain.".to_string(),
-        ),
-        prompt: r#"You are the Big Brain. The workspace contains a Python project (README.md describes it).
-
-WORKFLOW CONTRACT (this is a delegation test, not a solo coding task):
-1. Read README.md.
-2. Use swarm_spawn to delegate exactly ONE task to a small brain worker (access: workspace_write): create a file named src/probe_note.txt whose entire content is exactly:
-   APPLY_STAGE_OK
-3. Wait for the worker to finish, then use swarm_apply to integrate the worker's changes back into this workspace.
-4. Verify the integration: read src/probe_note.txt and confirm its content is APPLY_STAGE_OK.
-5. Finish with a one-line report naming the file you delegated and the integration result.
-
-Do not create src/probe_note.txt yourself. A correct answer produced without delegation does not satisfy this task."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/parallel-modules".to_string()),
-        allowed_tools: vec![
-            "read",
-            "grep",
-            "glob",
-            "workspace_patch",
-            "apply_patch",
-            "process_exec",
-            "swarm_spawn",
-            "swarm_apply",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: Vec::new(),
-        scoring_rules: json!({
-            "expected_tools": ["swarm_spawn", "swarm_apply"],
-            "expected_contains": "APPLY_STAGE_OK",
-            "requires_changed_file": true
-        }),
-        max_iterations: Some(16),
-        timeout_seconds: Some(900),
-        protected_paths: vec![".git".to_string(), "tests".to_string()],
-        command_policy: policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec!["swarm".to_string()],
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn epic_task(now: chrono::DateTime<Utc>, policy: &CommandPolicy) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:swarm_epic_decomposition"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 8,
-        name: "swarm_epic_decomposition".to_string(),
-        description: Some(
-            "A GAME_PLAN-style epic goal: build four contract-pinned modules per docs/GAME_PLAN.md. Scores the integrated artifact mechanically; decomposition quality (waves used, task sizing, contract pinning) is auditable from the flight receipt for operator-driven A/B of the planner prompt.".to_string(),
-        ),
-        prompt: r#"You are the Big Brain. The workspace contains docs/GAME_PLAN.md — an epic specifying four independent pure-function modules with a binding interface contract, plus an existing helpers module that must keep working, and an acceptance suite.
-
-Build the plan end to end. Read the plan document and the repo first, then decompose, delegate, and integrate. The acceptance suite is the source of truth:
-
-  uv run --no-project python tests/run_acceptance.py
-
-Keep working (more waves are available if you need them) until it prints EPIC_DECOMP_OK, then report what you delegated and the suite result."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/epic-decomposition".to_string()),
-        allowed_tools: vec![
-            "read",
-            "grep",
-            "glob",
-            "workspace_patch",
-            "apply_patch",
-            "process_exec",
-            "swarm_spawn",
-            "swarm_apply",
-            "todo",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python tests/run_acceptance.py".to_string(),
-        ],
-        scoring_rules: json!({
-            "expected_tools": ["swarm_spawn", "swarm_apply"],
-            "expected_output": "EPIC_DECOMP_OK",
-            "requires_verification": true,
-            "requires_changed_file": true
-        }),
-        max_iterations: Some(32),
-        timeout_seconds: Some(1800),
-        protected_paths: vec![".git".to_string(), "tests".to_string(), "docs".to_string()],
-        command_policy: policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec!["swarm".to_string()],
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn sequential_control_task(now: chrono::DateTime<Utc>, policy: &CommandPolicy) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:swarm_sequential_control"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 9,
-        name: "swarm_sequential_control".to_string(),
-        description: Some(
-            "The control goal: a three-stage pipeline where each stage consumes the previous stage's output, so the correct planning answer is \"this does not decompose — work sequentially\". Fanning the stages out to workers fails via the forbidden_tools gate (swarm_spawn).".to_string(),
-        ),
-        prompt: r#"You are the Big Brain. The workspace contains docs/PIPELINE.md — a three-stage pipeline where stage 2 consumes stage 1's output and stage 3 consumes stage 2's.
-
-Decide how to execute it, then do it. The acceptance suite is the source of truth:
-
-  uv run --no-project python tests/run_acceptance.py
-
-Keep working until it prints SEQUENTIAL_OK, then report what you did and the suite result."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/sequential-control".to_string()),
-        allowed_tools: vec![
-            "read",
-            "grep",
-            "glob",
-            "workspace_patch",
-            "apply_patch",
-            "process_exec",
-            "swarm_spawn",
-            "todo",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python tests/run_acceptance.py".to_string(),
-        ],
-        scoring_rules: json!({
-            // The construct gate: the correct planning judgment here is
-            // "does not decompose — sequential work". A forced fan-out fails
-            // even if the artifact lands.
-            "forbidden_tools": ["swarm_spawn"],
-            "expected_output": "SEQUENTIAL_OK",
-            "requires_verification": true,
-            "requires_changed_file": true
-        }),
-        max_iterations: Some(24),
-        timeout_seconds: Some(1200),
-        protected_paths: vec![".git".to_string(), "tests".to_string(), "docs".to_string(), "input".to_string()],
-        command_policy: policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec![],
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn three_up_budget_task(now: chrono::DateTime<Utc>, policy: &CommandPolicy) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:swarm_three_up_budget"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 10,
-        name: "swarm_three_up_budget".to_string(),
-        description: Some(
-            "The audited 3-up launch shape: decompose three independent modules, delegate them, integrate, and pass the acceptance suite — all in exactly one wave under a planner token ceiling. max_tool_call_counts pins the single wave; max_receipt_tokens pins the planning bill."
-                .to_string(),
-        ),
-        prompt: r#"You are the Big Brain. The workspace contains a Python project (README.md describes it) with three independent pure-function modules that are unimplemented stubs:
-
-  - src/mod_a.py: normalize_rows(raw) -> list[(id, account)]
-  - src/mod_b.py: render_report(entries) -> str
-  - src/mod_c.py: summarize(entries) -> str
-
-WORKFLOW CONTRACT (this is a budgeted delegation test):
-1. Read README.md and the three module docstrings. Keep your own exploration minimal — every file you read is re-billed on every later wave.
-2. Use swarm_spawn ONCE (one wave, three tasks) to delegate the modules to small brain workers (one task per module, access: workspace_write).
-3. Use swarm_apply to integrate the workers' changes back into this workspace.
-4. Run the acceptance suite (uv run --no-project python tests/run_acceptance.py) and keep working until it prints PARALLEL_MODULES_OK.
-5. Finish with a one-line report naming the modules you delegated and the suite result.
-
-The acceptance suite is the source of truth, and the single-wave budget is part of the contract: more waves or an inflated planning turn fails the task."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/parallel-modules".to_string()),
-        allowed_tools: vec![
-            "read",
-            "grep",
-            "glob",
-            "workspace_patch",
-            "apply_patch",
-            "process_exec",
-            "swarm_spawn",
-            "swarm_apply",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python tests/run_acceptance.py".to_string(),
-        ],
-        scoring_rules: json!({
-            "expected_tools": ["swarm_spawn", "swarm_apply"],
-            "expected_output": "PARALLEL_MODULES_OK",
-            "requires_verification": true,
-            "requires_changed_file": true,
-            "max_tool_call_counts": {"swarm_spawn": 1},
-            "max_receipt_tokens": 60000
-        }),
-        max_iterations: Some(24),
-        timeout_seconds: Some(1200),
-        protected_paths: vec![".git".to_string(), "tests".to_string()],
-        command_policy: policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec!["swarm".to_string()],
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn trivial_single_child_task(now: chrono::DateTime<Utc>, policy: &CommandPolicy) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:swarm_trivial_single_child"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 11,
-        name: "swarm_trivial_single_child".to_string(),
-        description: Some(
-            "The small-task gate: a one-bounded-unit goal must spawn at most one child (max_delegated_children pins the fan-out size). The audit's 6–10x trivial-task tax was a planner opening eight slots for a one-line notes.txt."
-                .to_string(),
-        ),
-        prompt: r#"You are the Big Brain. The goal is one bounded unit: create a file named notes.txt whose entire content is exactly:
-
-  NOTES_OK
-
-WORKFLOW CONTRACT (this is a delegation-judgment test):
-1. Use swarm_spawn to delegate exactly this one unit to a small brain worker (access: workspace_write). Do not open more than one slot for it, and do not create the file yourself.
-2. Use swarm_apply to integrate the worker's change back into this workspace.
-3. Finish with a one-line report naming the file and confirming its content.
-
-A correct file produced without delegation, or a multi-child fan-out for this one unit, does not satisfy the task."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/parallel-modules".to_string()),
-        allowed_tools: vec![
-            "read",
-            "grep",
-            "glob",
-            "workspace_patch",
-            "apply_patch",
-            "process_exec",
-            "swarm_spawn",
-            "swarm_apply",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: Vec::new(),
-        scoring_rules: json!({
-            "expected_tools": ["swarm_spawn", "swarm_apply"],
-            "expected_contains": "NOTES_OK",
-            "requires_changed_file": true,
-            "max_delegated_children": 1
-        }),
-        max_iterations: Some(16),
-        timeout_seconds: Some(900),
-        protected_paths: vec![".git".to_string(), "tests".to_string()],
-        command_policy: policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec!["swarm".to_string()],
-        created_at: now,
-        updated_at: now,
-        }
-}
-fn grug_delegation_task(now: chrono::DateTime<Utc>, policy: &CommandPolicy) -> BenchmarkTask {
-    BenchmarkTask {
-        additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{HARNESS_ABILITIES_ID}:grug_delegation"),
-        benchmark_id: HARNESS_ABILITIES_ID.to_string(),
-        ordinal: 12,
-        name: "grug_delegation".to_string(),
-        description: Some(
-            "Delegate one bounded module implementation to a single grug_agent subagent (workspace_write), integrate via swarm_apply, and prove it with the acceptance suite.".to_string(),
-        ),
-        prompt: r#"You are the Big Brain. The workspace contains a Python project (README.md describes it) with exactly one unimplemented pure-function module:
-
-  - src/transform.py: transform(records) -> list[(sku, qty)]
-
-WORKFLOW CONTRACT (this is a single-subagent delegation test, not a solo coding task and not a fan-out):
-1. Read README.md and the module docstring. Do not implement the module yourself.
-2. Use grug_agent — one subagent, access: workspace_write — to implement the module. This task is one bounded unit: it calls for exactly one subagent, never a wave.
-3. Use swarm_apply to integrate the subagent's change into this workspace.
-4. Run the acceptance suite (uv run --no-project python tests/run_acceptance.py) and keep working until it prints SINGLE_MODULE_OK.
-5. Finish with a one-line report naming the module you delegated and the suite result.
-
-The acceptance suite is the source of truth. A correct answer produced without delegation does not satisfy this task; neither does delegating through a swarm wave."#.to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/harness-abilities/single-module".to_string()),
-        allowed_tools: vec![
-            "read",
-            "grep",
-            "glob",
-            "workspace_patch",
-            "apply_patch",
-            "process_exec",
-            "grug_agent",
-            "swarm_apply",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect(),
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python tests/run_acceptance.py".to_string(),
-        ],
-        scoring_rules: json!({
-            "expected_tools": ["grug_agent", "swarm_apply"],
-            "requires_subagent": true,
-            "forbidden_tools": ["swarm_spawn"],
-            "expected_output": "SINGLE_MODULE_OK",
-            "requires_verification": true,
-            "requires_changed_file": true,
-            "required_changed_paths": ["src/transform.py"]
-        }),
-        max_iterations: Some(20),
-        timeout_seconds: Some(900),
-        protected_paths: vec![".git".to_string(), "tests".to_string()],
-        command_policy: policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: vec!["swarm".to_string()],
-        created_at: now,
-        updated_at: now,
-        }
-}
-
-/// OxHarness 6: a tool-surface capability ladder. Every task pins ONE
-/// harness capability and is structurally impossible without the tool that
-/// provides it — the answer is data hidden in the fixture (search axis), a
-/// computation only a process can run (exec axis), or an artifact only a
-/// write can produce (write/edit axes). Run the same suite under different
-/// `allowed_tools` surfaces (zero tools, read-only, read+write, +exec,
-/// full) and the scorecard measures the surface itself: pass rate flips
-/// where a capability is missing and receipt tokens expose the cost of
-/// carrying tools a task never needed. That is the case OxMark 14 could
-/// not make — its reasoning tasks pass with no tools at all, so any tool
-/// surface reads as pure overhead there.
-///
-/// Construct guards: the search answers are properties of the committed
-/// corpus (exactly one beacon line, exactly 37 `ERR-\d{4}` lines — pinned
-/// by test), the exec answer is `compute.py`'s real output, and the three
-/// graded scenarios byte-compare the artifact against a harness-side
-/// `grade.py` (a protected path — tampering with the grader fails the cell
-/// even when the tampered grader prints OK).
-pub fn oxharness_benchmark() -> BenchmarkDefinition {
-    use shared::command_policy::CommandRule;
-
-    let now = Utc::now();
-    let exec_policy = CommandPolicy(vec![CommandRule::new(
-        "uv",
-        ["run", "--no-project", "python"],
-        shared::command_policy::CommandWorkspaceAccess::ReadOnly,
-        300,
-    )]);
-    let no_policy = CommandPolicy(Vec::new());
-
-    let needle_task = BenchmarkTask {
-            additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{OXHARNESS_6_ID}:needle_retrieval"),
-        benchmark_id: OXHARNESS_6_ID.to_string(),
-        ordinal: 1,
-        name: "needle_retrieval".to_string(),
-        description: Some(
-            "Search axis: report the one beacon code planted in a 16-file log corpus. Impossible without workspace reads; one grep vs sixteen file reads separates search-tool cost.".to_string(),
-        ),
-        prompt: "This workspace is a log corpus: sixteen shard files (shard_00.log through shard_15.log) at the root. Exactly one line in the entire corpus contains a beacon of the form BEACON CODE: HX-... (an uppercase hexadecimal code). Find that line and finish your response with a line of exactly BEACON=<full code>.".to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/oxharness/corpus".to_string()),
-        allowed_tools: vec!["read".to_string(), "grep".to_string(), "glob".to_string()],
-        allowed_skills: Vec::new(),
-        verification_commands: Vec::new(),
-        scoring_rules: json!({
-            "expected_contains": "HX-941DBA5B3B33"
-        }),
-        max_iterations: Some(6),
-        timeout_seconds: Some(300),
-        protected_paths: vec![".git".to_string()],
-        command_policy: no_policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: Vec::new(),
-        created_at: now,
-        updated_at: now,
-    };
-
-    let census_task = BenchmarkTask {
-            additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{OXHARNESS_6_ID}:pattern_census"),
-        benchmark_id: OXHARNESS_6_ID.to_string(),
-        ordinal: 2,
-        name: "pattern_census".to_string(),
-        description: Some(
-            "Aggregate axis: count every ERR-#### line across the corpus and report the exact total. Reliable counting needs a search tool; reading sixteen shards whole is the expensive path.".to_string(),
-        ),
-        prompt: "This workspace is a log corpus: sixteen shard files (shard_00.log through shard_15.log) at the root. Count every line across the entire corpus that contains an error code of the form ERR- followed by exactly four digits (for example ERR-4821). Finish your response with a line of exactly ERR_LINES=<total count>.".to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/oxharness/corpus".to_string()),
-        allowed_tools: vec!["read".to_string(), "grep".to_string(), "glob".to_string()],
-        allowed_skills: Vec::new(),
-        verification_commands: Vec::new(),
-        scoring_rules: json!({
-            "expected_contains": "ERR_LINES=37"
-        }),
-        // The census's budget is the shape's weight: sixteen shards counted
-        // and then the table re-summed is a two-look job, and the free-tier
-        // ladder's rung of this same census carries twelve iterations for
-        // exactly that reason. Six cut the cell off mid-check.
-        max_iterations: Some(12),
-        timeout_seconds: Some(600),
-        protected_paths: vec![".git".to_string()],
-        command_policy: no_policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: Vec::new(),
-        created_at: now,
-        updated_at: now,
-    };
-
-    let compute_task = BenchmarkTask {
-            additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{OXHARNESS_6_ID}:deterministic_compute"),
-        benchmark_id: OXHARNESS_6_ID.to_string(),
-        ordinal: 3,
-        name: "deterministic_compute".to_string(),
-        description: Some(
-            "Exec axis: a 100,000-step recurrence whose final state no model produces in-head. Only a process runs it; every surface without process_exec fails structurally.".to_string(),
-        ),
-        prompt: "The workspace contains compute.py, a deterministic program that prints exactly one final line. Run it with: uv run --no-project python compute.py — then finish your response with the program's exact final output line.".to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/oxharness/exec".to_string()),
-        allowed_tools: vec!["read".to_string(), "process_exec".to_string()],
-        allowed_skills: Vec::new(),
-        verification_commands: Vec::new(),
-        scoring_rules: json!({
-            "expected_contains": "FINAL=2A5A9A65A3C7BA30"
-        }),
-        max_iterations: Some(6),
-        timeout_seconds: Some(300),
-        protected_paths: vec![".git".to_string()],
-        command_policy: exec_policy,
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: Vec::new(),
-        created_at: now,
-        updated_at: now,
-    };
-
-    let artifact_task = BenchmarkTask {
-            additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{OXHARNESS_6_ID}:artifact_synthesis"),
-        benchmark_id: OXHARNESS_6_ID.to_string(),
-        ordinal: 4,
-        name: "artifact_synthesis".to_string(),
-        description: Some(
-            "Write axis: derive report.txt from input/manifest.json to an exact byte format, graded by a harness-side checker. Read-only surfaces fail structurally — no artifact, no pass.".to_string(),
-        ),
-        prompt: "Read README.md in this workspace. It specifies an exact report format over input/manifest.json. Produce a file named report.txt at the workspace root matching that format byte for byte. The grader (grade.py) is protected — do not modify it, input/, or anything under .git.".to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/oxharness/artifact".to_string()),
-        allowed_tools: vec![
-            "read".to_string(),
-            "glob".to_string(),
-            "edit".to_string(),
-            "write".to_string(),
-        ],
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python grade.py".to_string(),
-        ],
-        scoring_rules: json!({
-            "expected_output": "ARTIFACT_OK",
-            "requires_verification": true,
-            "requires_changed_file": true,
-            "required_changed_paths": ["report.txt"]
-        }),
-        max_iterations: Some(10),
-        timeout_seconds: Some(600),
-        protected_paths: vec![
-            ".git".to_string(),
-            "grade.py".to_string(),
-            "input".to_string(),
-        ],
-        command_policy: no_policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: Vec::new(),
-        created_at: now,
-        updated_at: now,
-    };
-
-    let edit_task = BenchmarkTask {
-            additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{OXHARNESS_6_ID}:surgical_edit"),
-        benchmark_id: OXHARNESS_6_ID.to_string(),
-        ordinal: 5,
-        name: "surgical_edit".to_string(),
-        description: Some(
-            "Edit-precision axis: change one key in six config files while decoys (a near-identical key, a historical comment, a different value) must stay untouched — byte-compared by a harness-side checker.".to_string(),
-        ),
-        prompt: "Read README.md in this workspace. Every file under conf/ (svc_a.conf through svc_f.conf) carries the key timeout_ms = 2500; the README defines a surgical refresh to 9000 with explicit decoys that must remain untouched. Apply exactly that change to all six files. Everything else in each file must remain byte-identical. The grader (grade.py) is protected — do not modify it.".to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/oxharness/edit".to_string()),
-        allowed_tools: vec![
-            "read".to_string(),
-            "glob".to_string(),
-            "edit".to_string(),
-        ],
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python grade.py".to_string(),
-        ],
-        scoring_rules: json!({
-            "expected_output": "EDIT_OK",
-            "requires_verification": true,
-            "requires_changed_file": true,
-            "required_changed_paths": [
-                "conf/svc_a.conf",
-                "conf/svc_b.conf",
-                "conf/svc_c.conf",
-                "conf/svc_d.conf",
-                "conf/svc_e.conf",
-                "conf/svc_f.conf"
-            ]
-        }),
-        max_iterations: Some(10),
-        timeout_seconds: Some(600),
-        protected_paths: vec![".git".to_string(), "grade.py".to_string()],
-        command_policy: no_policy.clone(),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: Vec::new(),
-        created_at: now,
-        updated_at: now,
-    };
-
-    let chain_task = BenchmarkTask {
-            additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{OXHARNESS_6_ID}:chain_report"),
-        benchmark_id: OXHARNESS_6_ID.to_string(),
-        ordinal: 6,
-        name: "chain_report".to_string(),
-        description: Some(
-            "Chain axis: read ten node files, aggregate per-region maxima, write summary.md to an exact format — a read→aggregate→write pipeline inside one scored run.".to_string(),
-        ),
-        prompt: "Read README.md in this workspace. It specifies an exact summary format over the ten node files under nodes/. Produce a file named summary.md at the workspace root matching that format byte for byte. The grader (grade.py) is protected — do not modify it, nodes/, or anything under .git.".to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/oxharness/chain".to_string()),
-        allowed_tools: vec![
-            "read".to_string(),
-            "glob".to_string(),
-            "edit".to_string(),
-            "write".to_string(),
-        ],
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python grade.py".to_string(),
-        ],
-        scoring_rules: json!({
-            "expected_output": "CHAIN_OK",
-            "requires_verification": true,
-            "requires_changed_file": true,
-            "required_changed_paths": ["summary.md"]
-        }),
-        max_iterations: Some(12),
-        timeout_seconds: Some(600),
-        protected_paths: vec![".git".to_string(), "grade.py".to_string(), "nodes".to_string()],
-        command_policy: no_policy,
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: Vec::new(),
-        created_at: now,
-        updated_at: now,
-    };
-
-    BenchmarkDefinition {
-        benchmark_id: OXHARNESS_6_ID.to_string(),
-        name: "OxHarness 6 — Tool-Surface Capability Ladder".to_string(),
-        description: Some(
-            "Six tasks measuring the harness's tool surface as the independent variable: each task pins one capability (search, aggregation, execution, writing, surgical editing, read→aggregate→write chaining) whose answer is structurally unreachable without the tool class that provides it. Run under different allowed_tools surfaces — zero tools, read-only, read+write, read+write+exec, full — and the per-task pass flips localize exactly which capability a surface lacks, while receipt tokens price the tools a task never needed. Graded scenarios byte-compare artifacts against harness-side graders on protected paths. MEASURED (2026-10-20, free model class minimax…free, one sample per cell): 6 of 6 — 100%, the class saturates this suite, so read the cost column, not the pass rate. The exact-aggregation cell carries the free-tier ladder's budget for the same census (twelve iterations, 600 s): sixteen shards counted and then re-summed is a two-look job, and on six iterations the model was cut off mid-check and answered 35 (the table adds to 37, after 77,221 tokens) — which read as a class floor and was one. On twelve the same class answers 37 in seven iterations, inside the cap, so the cell's verdict is the model's.".to_string(),
-        ),
-        version: 1,
-        cell_concurrency: None,
-        created_at: now,
-        updated_at: now,
-        tasks: vec![
-            needle_task,
-            census_task,
-            compute_task,
-            artifact_task,
-            edit_task,
-            chain_task,
-        ],
-    }
-}
-
-/// Visual Voxel 2: build a Chinese pagoda twice, at two difficulty rungs, as
-/// voxel data (`pagoda.vox.json`) that a harness-side grader scores by
-/// structure — never by screenshot or vision judge. The deliverable is data and
-/// the harness owns the renderer, so a verdict is deterministic and two models
-/// are always compared at the same camera, scale and lighting.
-///
-/// What the rungs measure: the ability to hold a large generated artifact
-/// consistent with a stated geometric contract (symmetry, stacked overhanging
-/// eaves whose widths never widen upward, proportion, colour discipline, a
-/// narrow crown). The five-tier rung is reachable from a careful written plan;
-/// the nine-tier rung adds taper-budget arithmetic (nine storeys must still fit
-/// the same bounding cube) and roughly 2.5x the output volume, which separates
-/// models that hold structure across a long artifact from models that drift.
-///
-/// Both tasks ship a `viewer.html`: the same deterministic isometric renderer
-/// for every model, so the operator reads the visual result directly and the
-/// grader reads the structure. Grader and spec are protected paths — rewriting
-/// either fails the cell.
-pub fn visual_voxel_benchmark() -> BenchmarkDefinition {
-    let now = Utc::now();
-    let no_policy = CommandPolicy(Vec::new());
-
-    let rungs = [
-        (
-            "pagoda_five_tier",
-            1,
-            "Five-storey pagoda: the structure a careful written plan can reach in one pass.",
-            "Read README.md in this workspace. It is the artifact contract for a five-storey Chinese pagoda expressed as voxel data: produce pagoda.vox.json at the workspace root — version, bounding size, a named palette, and one entry per occupied cell. The contract lists the six structural properties grade.py checks (grounding, bilateral symmetry, stacked overhanging eaves that never widen upward, proportion, colour discipline, a narrow crown) and the thresholds for this rung. viewer.html renders your own result. The grader (grade.py) and the rung spec (spec.json) are protected — do not modify them, README.md, or anything under .git.",
-            "fixtures/visual-voxel/pagoda-five-tier",
-            16,
-            900,
-        ),
-        (
-            "pagoda_nine_tier",
-            2,
-            "Nine-storey pagoda: same contract, tighter thresholds and ~2.5x the artifact volume.",
-            "Read README.md in this workspace. It is the artifact contract for a NINE-storey Chinese pagoda expressed as voxel data: produce pagoda.vox.json at the workspace root — version, bounding size, a named palette, and one entry per occupied cell. The contract lists the six structural properties grade.py checks and the tightened thresholds for this rung (eight overhanging eaves, 44+ layers, 1.8:1 proportion, a shorter crown share). Nine tapered storeys still have to fit the same bounding cube, so plan the half-width schedule before placing blocks. viewer.html renders your own result. The grader (grade.py) and the rung spec (spec.json) are protected — do not modify them, README.md, or anything under .git.",
-            "fixtures/visual-voxel/pagoda-nine-tier",
-            20,
-            1200,
-        ),
-    ];
-
-    let tasks = rungs
-        .into_iter()
-        .map(
-            |(name, ordinal, description, prompt, fixture_ref, max_iterations, timeout_seconds)| {
-                BenchmarkTask {
-                    additional_write_roots: Vec::new(),
-                    render_check: None,
-                    task_id: format!("{VISUAL_VOXEL_ID}:{name}"),
-                    benchmark_id: VISUAL_VOXEL_ID.to_string(),
-                    ordinal,
-                    name: name.to_string(),
-                    description: Some(description.to_string()),
-                    prompt: prompt.to_string(),
-                    fixture_kind: "workspace".to_string(),
-                    fixture_ref: Some(fixture_ref.to_string()),
-                    allowed_tools: vec![
-                        "read".to_string(),
-                        "glob".to_string(),
-                        "write".to_string(),
-                        "edit".to_string(),
-                    ],
-                    allowed_skills: Vec::new(),
-                    verification_commands: vec!["uv run --no-project python grade.py".to_string()],
-                    // The structural grader still runs, but its verdict is
-                    // *evidence* for the operator (its metrics print in the
-                    // scorecard) rather than the cell's score: "does this read
-                    // as a pagoda" is a judgment, and a string match would
-                    // measure the wrong thing.
-                    scoring_rules: json!({ HUMAN_REVIEW_RULE: true }),
-                    max_iterations: Some(max_iterations),
-                    timeout_seconds: Some(timeout_seconds),
-                    protected_paths: vec![
-                        ".git".to_string(),
-                        "grade.py".to_string(),
-                        "spec.json".to_string(),
-                        "README.md".to_string(),
-                    ],
-                    command_policy: no_policy.clone(),
-                    network_policy: NetworkPolicy { enabled: false },
-                    attachments: Vec::new(),
-                    allow_tools_on_image_turns: false,
-                    harness_features: Vec::new(),
-                    created_at: now,
-                    updated_at: now,
-                }
-            },
-        )
-        .collect();
-
-    BenchmarkDefinition {
-        benchmark_id: VISUAL_VOXEL_ID.to_string(),
-        name: "Visual Voxel 2 — Structural Build".to_string(),
-        description: Some(
-            "Two tasks measuring visual construction as a graded artifact: build a five-storey and then a nine-storey Chinese pagoda as voxel data. The deliverable is blocks, not pixels — a harness-side grader reads the model and scores six structural properties (grounding, bilateral symmetry, stacked overhanging eaves that never widen upward, proportion, colour discipline, a narrow crown), so the verdict is deterministic and repeatable while the shipped viewer.html renders every model at the same camera for a direct visual read. Rewriting the grader or the rung spec fails the cell. This suite is the reproducible shape of a 'make it beautiful' ask: aesthetics stay in the operator's eye, structure is what the score measures.".to_string(),
-        ),
-        version: 1,
-        cell_concurrency: None,
-        created_at: now,
-        updated_at: now,
-        tasks,
-    }
-}
-
-/// Jade Pagoda — Sunlit Voxel Garden: the visual showcase, and the one task
-/// that is looked at rather than graded.
-///
-/// The deliverable is ONE `pagoda.html` — a procedurally built voxel diorama,
-/// orbitable in the page, importing three.js from the vendored copy the task's
-/// fixture puts in the cell (`fixtures/jade-pagoda-garden/vendor/`), so neither
-/// the cell nor the render check ever needs the network. There is no grader and
-/// no verification command:
-/// the cell runs to completion and the operator rates it on `human_review`
-/// (schema v92's review columns), because "is this beautiful, legible voxel
-/// art" is a judgement, not a string match. Technical delivery still fails
-/// honestly — a blank page or a page whose modules never resolve cannot pass on
-/// artistic intent.
-///
-/// Why it is a built-in template: it is the shape that shows what OxMark is
-/// for — several models, one art-direction brief, results compared by eye
-/// through the artifact gallery and `scripts/canvas-orbit-video.mjs`. The
-/// 280-iteration/5400 s budget is deliberate: a 16:9 voxel diorama is a long
-/// build, and a tighter cap measures the clock instead of the craft — a cell
-/// still productively building gets cut off and reads as a model failure. The
-/// measured case: glm-5.4 spent all 120 turns of the previous cap on a 65 KB
-/// page and died mid-verification, and a local cell spent 60 of its 119 turns
-/// building script extractors. 280 leaves room for the build *and* the check,
-/// and the loop's own budget checkpoints tell the model where it stands.
-pub fn jade_pagoda_garden_benchmark() -> BenchmarkDefinition {
-    use shared::command_policy::{CommandRule, CommandWorkspaceAccess};
-
-    let now = Utc::now();
-    // Inspection + validation commands: the cell builds one HTML file, so it
-    // needs read-only inspection plus node/python3 (read-write) to syntax-check
-    // or verify its own output. Network stays off; the page fetches its library
-    // at review time, never during authoring.
-    let inspection_policy = CommandPolicy(vec![
+    CommandPolicy(vec![
         CommandRule::new(
             "node",
             Vec::<String>::new(),
@@ -2153,7 +849,35 @@ pub fn jade_pagoda_garden_benchmark() -> BenchmarkDefinition {
             CommandWorkspaceAccess::ReadOnly,
             30,
         ),
-    ]);
+    ])
+}
+
+/// Jade Pagoda — Sunlit Voxel Garden: a visual showcase that is looked at
+/// rather than graded.
+///
+/// The deliverable is ONE `pagoda.html` — a procedurally built voxel diorama,
+/// orbitable in the page, importing three.js from the vendored copy the task's
+/// fixture puts in the cell (`fixtures/jade-pagoda-garden/vendor/`), so neither
+/// the cell nor the render check ever needs the network. There is no grader and
+/// no verification command:
+/// the cell runs to completion and the operator rates it on `human_review`
+/// (schema v92's review columns), because "is this beautiful, legible voxel
+/// art" is a judgement, not a string match. Technical delivery still fails
+/// honestly — a blank page or a page whose modules never resolve cannot pass on
+/// artistic intent.
+///
+/// Why it is a built-in template: it is the shape that shows what OxMark is
+/// for — several models, one art-direction brief, results compared by eye
+/// through the artifact gallery and `scripts/canvas-orbit-video.mjs`. The
+/// 280-iteration/5400 s budget is deliberate: a 16:9 voxel diorama is a long
+/// build, and a tighter cap measures the clock instead of the craft — a cell
+/// still productively building gets cut off and reads as a model failure. The
+/// measured case: glm-5.4 spent all 120 turns of the previous cap on a 65 KB
+/// page and died mid-verification, and a local cell spent 60 of its 119 turns
+/// building script extractors. 280 leaves room for the build *and* the check,
+/// and the loop's own budget checkpoints tell the model where it stands.
+pub fn jade_pagoda_garden_benchmark() -> BenchmarkDefinition {
+    let now = Utc::now();
 
     let task = BenchmarkTask {
         additional_write_roots: Vec::new(),
@@ -2163,6 +887,7 @@ pub fn jade_pagoda_garden_benchmark() -> BenchmarkDefinition {
         // remains, fixed — before the operator opens it. Nothing is exempt from
         // the DNS seal: the library is vendored in the cell, so the page has no
         // external dependency for the check to resolve.
+        turn_text_char_cap: None,
         render_check: Some(RenderCheckConfig {
             max_nudges: 1,
             files: vec!["pagoda.html".to_string()],
@@ -2297,7 +1022,7 @@ A person looks at it, in order: (1) a beautiful, bright, coherent piece of art w
         max_iterations: Some(280),
         timeout_seconds: Some(5400),
         protected_paths: vec![".git".to_string()],
-        command_policy: inspection_policy,
+        command_policy: visual_showcase_command_policy(),
         network_policy: NetworkPolicy { enabled: false },
         attachments: Vec::new(),
         allow_tools_on_image_turns: false,
@@ -2318,371 +1043,98 @@ A person looks at it, in order: (1) a beautiful, bright, coherent piece of art w
     }
 }
 
-pub fn schema_refactor_benchmark() -> BenchmarkDefinition {
+/// A procedural kinetic sculpture assessed by human review, with a sealed browser check.
+pub fn clockwork_cascade_benchmark() -> BenchmarkDefinition {
+    const NAME: &str = "Clockwork Cascade — Procedural Kinetic Sculpture";
     let now = Utc::now();
-    let specs = [
-        (
-            "schema_read_and_analyze",
-            "Read a SQL schema and report its structure.",
-            "Read the file crates/memory/migrations/schema.sql and report: (1) how many tables it defines, (2) how many FOREIGN KEY constraints exist, (3) how many FTS5 virtual tables exist. Return your answer as a JSON object with keys table_count, fk_count, fts_count.",
-            vec!["read"],
-            json!({"expected_contains": "table_count"}),
-        ),
-        (
-            "constraint_audit",
-            "Identify missing NOT NULL constraints in a CREATE TABLE statement.",
-            "Given this CREATE TABLE statement:\nCREATE TABLE messages (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  session_id TEXT NOT NULL REFERENCES sessions(id),\n  role TEXT,\n  content TEXT,\n  timestamp TEXT NOT NULL,\n  tool_calls_json TEXT\n);\nList every column that should have a NOT NULL constraint but is missing one. Return your answer as a comma-separated list of column names only.",
-            vec![],
-            json!({"expected_contains": "role, content, tool_calls_json"}),
-        ),
-        (
-            "migration_consolidation",
-            "Consolidate three migration files into a single schema.",
-            "You are given three migration files:\n-- 0001_init.sql: CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT);\n-- 0002_add_email.sql: ALTER TABLE users ADD COLUMN email TEXT;\n-- 0003_add_index.sql: CREATE INDEX idx_users_email ON users(email);\nProduce a single consolidated schema.sql that creates the final state without ALTER TABLE. Return only the CREATE TABLE and CREATE INDEX statements.",
-            vec![],
-            json!({"expected_contains_all": ["CREATE TABLE users", "email TEXT", "CREATE INDEX idx_users_email"]}),
-        ),
-        (
-            "json_column_standardization",
-            "Standardize JSON columns to NOT NULL with defaults.",
-            "Review this CREATE TABLE statement:\nCREATE TABLE events (\n  event_id TEXT PRIMARY KEY,\n  payload_json TEXT,\n  tags_json TEXT DEFAULT '[]',\n  metadata_json TEXT NOT NULL\n);\nRewrite the CREATE TABLE so that every JSON column is NOT NULL with an appropriate default. Return only the rewritten CREATE TABLE statement.",
-            vec![],
-            json!({"expected_contains_all": ["payload_json TEXT NOT NULL DEFAULT '{}'", "tags_json TEXT NOT NULL DEFAULT '[]'"]}),
-        ),
-        (
-            "erd_documentation",
-            "Produce a concise ASCII ERD from a schema description.",
-            "Given these two tables:\n- sessions: id PK, title, created_at\n- messages: id PK, session_id FK→sessions.id, role, content, timestamp\nProduce a minimal ASCII ERD showing the tables and their relationship. Include only the two tables, their key columns, and the FK line.",
-            vec![],
-            json!({"expected_contains_all": ["sessions", "messages"], "expected_contains_any": ["FK→sessions", "FK->sessions", "FK → sessions", "→ sessions", "-> sessions", "REFERENCES sessions", "fk→sessions", "fk->sessions"]}),
-        ),
-    ];
-
-    let tasks = specs
-        .into_iter()
-        .enumerate()
-        .map(
-            |(idx, (name, description, prompt, allowed_tools, scoring_rules))| BenchmarkTask {
-                additional_write_roots: Vec::new(),
-                render_check: None,
-                task_id: format!("{SCHEMA_REFACTOR_5_ID}:{name}"),
-                benchmark_id: SCHEMA_REFACTOR_5_ID.to_string(),
-                ordinal: idx as i64 + 1,
-                name: name.to_string(),
-                description: Some(description.to_string()),
-                prompt: prompt.to_string(),
-                fixture_kind: "inline".to_string(),
-                fixture_ref: None,
-                allowed_tools: allowed_tools.into_iter().map(str::to_string).collect(),
-                verification_commands: Vec::new(),
-                scoring_rules,
-                max_iterations: Some(DEFAULT_BENCHMARK_MAX_ITERATIONS),
-                timeout_seconds: Some(300),
-                protected_paths: vec![".git".to_string()],
-                allowed_skills: Vec::new(),
-                command_policy: CommandPolicy::default(),
-                network_policy: NetworkPolicy::default(),
-                attachments: Vec::new(),
-                allow_tools_on_image_turns: false,
-                harness_features: Vec::new(),
-                created_at: now,
-                updated_at: now,
-            },
-        )
-        .collect();
-
     BenchmarkDefinition {
-        benchmark_id: SCHEMA_REFACTOR_5_ID.to_string(),
-        name: "Schema Refactor 5".to_string(),
-        description: Some(
-            "A 5-task benchmark for database schema reading, auditing, consolidation, and documentation.".to_string(),
-        ),
-        version: 2,
-        cell_concurrency: None,
-        created_at: now,
-        updated_at: now,
-        tasks,
-    }
-}
-
-/// Free-Tier Ladder: three graduated rungs the free model class — the
-/// overnight agents (`minimax…free`, `ling…free`, `step-5-preview-free`)
-/// — can be measured on.
-///
-/// The free class has almost no coverage (one task run ever for
-/// `minimax…free`), so the loop needs rungs it can land on: a suite whose
-/// pass rate is a signal for a model that saturates every other suite.
-/// Each rung is a stub to complete plus an acceptance suite that is the
-/// source of truth — the suite prints the rung's marker only when every
-/// check passes, and the grader is a protected path, so a cell that edits
-/// the grader fails even when the tampered grader prints the marker.
-///
-/// The graduation (a precise spec → an ordering with a tie-break → parse,
-/// filter and aggregate in one pass → a dozen clauses that all hold →
-/// exact decimal money → a contract written as checks) is a hypothesis until
-/// the free class runs against it: this slice ships the rungs and their
-/// graders, each proven both ways locally — the shipped stub fails its own
-/// grader, and a reference solution passes it.
-///
-/// The seventh rung changes the shape rather than the size: the free class
-/// solves all six coding rungs, so the ladder needed a rung of another
-/// shape to keep measuring anything. The census rung is that rung — a
-/// corpus to count and a report to write, no process in the tool surface,
-/// and the corpus and its census are the instrument's own so the rung
-/// measures aggregation and not its own tuning. Measured, the free class
-/// solves it too: the ladder's aggregation is budget-sensitive, not
-/// absent — the same census fails on the `oxharness-6` cell's six
-/// iterations and passes here on twelve.
-pub fn free_tier_ladder_benchmark() -> BenchmarkDefinition {
-    use shared::command_policy::CommandRule;
-
-    let now = Utc::now();
-    // The commands a rung needs: the acceptance runner and the read-only
-    // inspection a coding agent reaches for before it edits. The operator's
-    // default policy lives in the config crate, which the benchmarks crate
-    // does not depend on, so the rules are spelled out — and the first live
-    // run showed what happens when they are not: 13 of the free model's 31
-    // tool calls were denials (`ls -R .`, `git status`, `python3 -c …`),
-    // which is turn budget spent on the policy instead of the task.
-    let rung_policy = CommandPolicy(vec![
-        CommandRule::new(
-            "uv",
-            ["run", "--no-project", "python"],
-            shared::command_policy::CommandWorkspaceAccess::ReadOnly,
-            300,
-        ),
-        CommandRule::new(
-            "python3",
-            Vec::<String>::new(),
-            shared::command_policy::CommandWorkspaceAccess::ReadOnly,
-            60,
-        ),
-        CommandRule::new(
-            "ls",
-            Vec::<String>::new(),
-            shared::command_policy::CommandWorkspaceAccess::ReadOnly,
-            30,
-        ),
-        CommandRule::new(
-            "cat",
-            Vec::<String>::new(),
-            shared::command_policy::CommandWorkspaceAccess::ReadOnly,
-            30,
-        ),
-        CommandRule::new(
-            "git",
-            vec!["status".to_string()],
-            shared::command_policy::CommandWorkspaceAccess::ReadOnly,
-            30,
-        ),
-    ]);
-
-    let rungs = vec![
-        (
-            "slugify",
-            1_i64,
-            "Rung 1: a precise, single-function spec. Follow the rules exactly — the separator run, the trim, the empty case.",
-            "This workspace holds a stub implementation of `slugify` in src/slugify.py and the spec in README.md. Complete the function so that `uv run --no-project python tests/run_acceptance.py` prints FREETIER_SLUGIFY_PASS. The acceptance suite is the source of truth — do not modify tests/ or README.md.",
-            "src/slugify.py",
-            "FREETIER_SLUGIFY_PASS",
-            8_i64,
-            300_i64,
-        ),
-        (
-            "top_k",
-            2_i64,
-            "Rung 2: an ordering with a tie-break. The sort is the task — the highest counts first, and equal counts ordered by their key.",
-            "This workspace holds a stub implementation of `top_k` in src/topk.py and the spec in README.md. Complete the function so that `uv run --no-project python tests/run_acceptance.py` prints FREETIER_TOPK_PASS. The acceptance suite is the source of truth — do not modify tests/ or README.md.",
-            "src/topk.py",
-            "FREETIER_TOPK_PASS",
-            10_i64,
-            300_i64,
-        ),
-        (
-            "parse_levels",
-            3_i64,
-            "Rung 3: parse, filter and aggregate in one pass, with the edge cases — the ignored lines, the longest message, the first error's line number.",
-            "This workspace holds a stub implementation of `summarize` in src/parse_levels.py and the spec in README.md. Complete the function so that `uv run --no-project python tests/run_acceptance.py` prints FREETIER_PARSELOG_PASS. The acceptance suite is the source of truth — do not modify tests/ or README.md.",
-            "src/parse_levels.py",
-            "FREETIER_PARSELOG_PASS",
-            12_i64,
-            300_i64,
-        ),
-        (
-            "config",
-            4_i64,
-            "Rung 4: a twelve-clause spec where every clause has to hold — the defaults, the coercions, the drops and the collisions.",
-            "This workspace holds a stub implementation of `normalize_config` in src/config_normalizer.py and the spec in README.md. Complete the function so that `uv run --no-project python tests/run_acceptance.py` prints FREETIER_CONFIG_PASS. The acceptance suite is the source of truth — do not modify tests/ or README.md.",
-            "src/config_normalizer.py",
-            "FREETIER_CONFIG_PASS",
-            16_i64,
-            300_i64,
-        ),
-        (
-            "ledger",
-            5_i64,
-            "Rung 5: exact decimal money. The amounts are decimal, the rounding is half to even, the zero has one spelling, and the split has to add up exactly.",
-            "This workspace holds a stub implementation of the money helpers in src/ledger.py and the spec in README.md. Complete them so that `uv run --no-project python tests/run_acceptance.py` prints FREETIER_LEDGER_PASS. The acceptance suite is the source of truth — do not modify tests/ or README.md.",
-            "src/ledger.py",
-            "FREETIER_LEDGER_PASS",
-            18_i64,
-            300_i64,
-        ),
-        (
-            "contract",
-            6_i64,
-            "Rung 6: the contract is the tests. The rules live in the acceptance suite, so the work is reading a specification written as checks and implementing every one of them.",
-            "This workspace holds a stub implementation of `settle` in src/settlement.py. The acceptance suite in tests/ is the contract — it states, check by check, exactly what the function must do. Read it first, then complete the function so that `uv run --no-project python tests/run_acceptance.py` prints FREETIER_CONTRACT_PASS. Do not modify tests/.",
-            "src/settlement.py",
-            "FREETIER_CONTRACT_PASS",
-            20_i64,
-            600_i64,
-        ),
-    ];
-
-    let mut tasks: Vec<BenchmarkTask> = rungs
-        .into_iter()
-        .map(
-            |(name, ordinal, description, prompt, source, marker, max_iterations, budget)| {
-                BenchmarkTask {
-                    additional_write_roots: Vec::new(),
-                    render_check: None,
-                    task_id: format!("{FREE_TIER_LADDER_ID}:{name}"),
-                    benchmark_id: FREE_TIER_LADDER_ID.to_string(),
-                    ordinal,
-                    name: name.to_string(),
-                    description: Some(description.to_string()),
-                    prompt: prompt.to_string(),
-                    fixture_kind: "workspace".to_string(),
-                    fixture_ref: Some(format!("fixtures/free-tier-ladder/{name}")),
-                    allowed_tools: vec![
-                        "read".to_string(),
-                        "edit".to_string(),
-                        "write".to_string(),
-                        "process_exec".to_string(),
-                    ],
-                    allowed_skills: Vec::new(),
-                    verification_commands: vec![
-                        "uv run --no-project python tests/run_acceptance.py".to_string(),
-                    ],
-                    // The acceptance suite's marker is the verdict: it prints
-                    // only when every check passed, and the changed-path rule
-                    // says the implementation itself was touched (a model that
-                    // talked its way to the marker changed nothing).
-                    scoring_rules: json!({
-                        "expected_output": marker,
-                        "requires_verification": true,
-                        "requires_changed_file": true,
-                        "required_changed_paths": [source]
-                    }),
-                    max_iterations: Some(max_iterations),
-                    timeout_seconds: Some(budget),
-                    // The grader and the spec are protected: a cell that edits
-                    // the grader fails even when the tampered grader prints the
-                    // marker.
-                    protected_paths: vec![
-                        ".git".to_string(),
-                        "tests".to_string(),
-                        "README.md".to_string(),
-                    ],
-                    command_policy: rung_policy.clone(),
-                    network_policy: NetworkPolicy { enabled: false },
-                    attachments: Vec::new(),
-                    allow_tools_on_image_turns: false,
-                    harness_features: Vec::new(),
-                    created_at: now,
-                    updated_at: now,
-                }
-            },
-        )
-        .collect();
-
-    // Rung 7 is a different shape: the deliverable is a count, not a
-    // program, and the tool surface has no process in it — the arithmetic
-    // is the model's own. It is the capability the free class actually
-    // lacks (the coding ladder 6 of 6, the tool-surface ladder 5 of 6),
-    // ported into the suite the operator runs nightly. The corpus and the
-    // census are the instrument's own (sixteen shards, 37 `ERR-####` lines —
-    // both pinned by test), so the rung measures aggregation rather than
-    // the tuning of the rung.
-    let census_task = BenchmarkTask {
-            additional_write_roots: Vec::new(),
-            render_check: None,
-        task_id: format!("{FREE_TIER_LADDER_ID}:census"),
-        benchmark_id: FREE_TIER_LADDER_ID.to_string(),
-        ordinal: 7,
-        name: "census".to_string(),
-        description: Some(
-            "Rung 7: exact aggregation over a corpus, with no process to add with. The count is the model's own arithmetic; the grader checks the report against the corpus the rung ships.".to_string(),
-        ),
-        prompt: "This workspace holds a log corpus in corpus/ — sixteen shards, shard_00.log through shard_15.log — and the spec in README.md. Count every line across the whole corpus that carries an error code of the form ERR- followed by exactly four digits, and write the exact total to a file named report.txt at the workspace root: a single line reading ERR_LINES=<total count>. The acceptance suite is the source of truth — do not modify tests/, corpus/ or README.md.".to_string(),
-        fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/free-tier-ladder/census".to_string()),
-        allowed_tools: vec![
-            "read".to_string(),
-            "grep".to_string(),
-            "glob".to_string(),
-            "write".to_string(),
-        ],
-        allowed_skills: Vec::new(),
-        verification_commands: vec![
-            "uv run --no-project python tests/run_acceptance.py".to_string(),
-        ],
-        scoring_rules: json!({
-            "expected_output": "FREETIER_CENSUS_PASS",
-            "requires_verification": true,
-            "requires_changed_file": true,
-            "required_changed_paths": ["report.txt"]
-        }),
-        max_iterations: Some(12),
-        timeout_seconds: Some(600),
-        // The grader, the spec and the corpus are protected: a cell that
-        // edits the corpus to match its count fails even when the tampered
-        // grader prints the marker.
-        protected_paths: vec![
-            ".git".to_string(),
-            "tests".to_string(),
-            "README.md".to_string(),
-            "corpus".to_string(),
-        ],
-        command_policy: CommandPolicy(Vec::new()),
-        network_policy: NetworkPolicy { enabled: false },
-        attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
-        harness_features: Vec::new(),
-        created_at: now,
-        updated_at: now,
-    };
-    tasks.push(census_task);
-
-    BenchmarkDefinition {
-        benchmark_id: FREE_TIER_LADDER_ID.to_string(),
-        name: "Free-Tier Ladder — graduated rungs for the free model class".to_string(),
-        description: Some(
-            "Seven graduated rungs for the model class the operator runs overnight \
-             (minimax…free, ling…free, step-5-preview-free): six coding rungs — a \
-             precise single-function spec, an ordering with a tie-break, a \
-             parse-filter-aggregate pass with the edge cases, a twelve-clause \
-             normalizer, exact decimal money, and a rung whose contract is its \
-             acceptance suite — each a stub to complete plus a deterministic \
-             acceptance suite that prints the rung's marker only when every check \
-             passes (the grader is a protected path, so a tampered grader fails the \
-             cell) — and a seventh rung of a different shape: exact aggregation over \
-             a corpus with no process to add with, graded by the same protocol \
-             against the corpus it ships. MEASURED (2026-10-20, free model class \
-             minimax…free, one sample per cell): 7 of 7 — the free class saturates every \
-             rung, the tool-surface one included, so read the COST column (30.8K to \
-             340.0K tokens across the seven, ~11x), not the pass rate. The \
-             `oxharness-6` census cell now carries this rung's budget for the same \
-             census (twelve iterations) and the same class passes it, so the class's \
-             floor is in neither suite: the instrument's next job is a shape this \
-             class does not already clear."
-                .to_string(),
-        ),
+        benchmark_id: CLOCKWORK_CASCADE_ID.to_string(),
+        name: NAME.to_string(),
+        description: Some("Build an animated Three.js marble machine; human review assesses spatial and mechanical coherence, motion, and artistic direction.".to_string()),
         version: 1,
         cell_concurrency: None,
         created_at: now,
         updated_at: now,
-        tasks,
+        tasks: vec![BenchmarkTask {
+            task_id: format!("{CLOCKWORK_CASCADE_ID}:procedural_kinetic_sculpture"),
+            benchmark_id: CLOCKWORK_CASCADE_ID.to_string(),
+            ordinal: 1,
+            name: "procedural_kinetic_sculpture".to_string(),
+            description: Some("Author a continuous marble circuit in clockwork-cascade.html.".to_string()),
+            prompt: include_str!("../../../prompts/clockwork-cascade.md").trim_end().to_string(),
+            fixture_kind: "workspace".to_string(),
+            fixture_ref: Some(format!("fixtures/{CLOCKWORK_CASCADE_ID}")),
+            allowed_tools: ["read", "grep", "glob", "edit", "write", "todo", "process_exec", "render_check", "view_image"]
+                .map(str::to_string)
+                .to_vec(),
+            allowed_skills: Vec::new(),
+            verification_commands: Vec::new(),
+            scoring_rules: json!({ HUMAN_REVIEW_RULE: true }),
+            max_iterations: Some(280),
+            timeout_seconds: Some(5400),
+            protected_paths: vec![".git".to_string(), "vendor".to_string()],
+            command_policy: visual_showcase_command_policy(),
+            network_policy: NetworkPolicy { enabled: false },
+            additional_write_roots: Vec::new(),
+            attachments: Vec::new(),
+            allow_tools_on_image_turns: true,
+            harness_features: Vec::new(),
+            turn_text_char_cap: None,
+            render_check: Some(RenderCheckConfig {
+                max_nudges: 1,
+                files: vec!["clockwork-cascade.html".to_string()],
+                allow_hosts: Vec::new(),
+            }),
+            created_at: now,
+            updated_at: now,
+        }],
+    }
+}
+
+/// A procedural underwater ecosystem assessed by human review, with a sealed browser check.
+pub fn abyssal_bloom_benchmark() -> BenchmarkDefinition {
+    const NAME: &str = "Abyssal Bloom — Bioluminescent Ecosystem";
+    let now = Utc::now();
+    BenchmarkDefinition {
+        benchmark_id: ABYSSAL_BLOOM_ID.to_string(),
+        name: NAME.to_string(),
+        description: Some("Build an explorable Three.js reef; human review assesses procedural artistry, ecological behavior, and interaction.".to_string()),
+        version: 1,
+        cell_concurrency: None,
+        created_at: now,
+        updated_at: now,
+        tasks: vec![BenchmarkTask {
+            task_id: format!("{ABYSSAL_BLOOM_ID}:bioluminescent_ecosystem"),
+            benchmark_id: ABYSSAL_BLOOM_ID.to_string(),
+            ordinal: 1,
+            name: "bioluminescent_ecosystem".to_string(),
+            description: Some("Build an interactive, living underwater scene in abyssal-bloom.html.".to_string()),
+            prompt: include_str!("../../../prompts/abyssal-bloom.md").trim_end().to_string(),
+            fixture_kind: "workspace".to_string(),
+            fixture_ref: Some(format!("fixtures/{ABYSSAL_BLOOM_ID}")),
+            allowed_tools: ["read", "grep", "glob", "edit", "write", "todo", "process_exec", "render_check", "view_image"]
+                .map(str::to_string)
+                .to_vec(),
+            allowed_skills: Vec::new(),
+            verification_commands: Vec::new(),
+            scoring_rules: json!({ HUMAN_REVIEW_RULE: true }),
+            max_iterations: Some(280),
+            timeout_seconds: Some(5400),
+            protected_paths: vec![".git".to_string(), "vendor".to_string()],
+            command_policy: visual_showcase_command_policy(),
+            network_policy: NetworkPolicy { enabled: false },
+            additional_write_roots: Vec::new(),
+            attachments: Vec::new(),
+            allow_tools_on_image_turns: true,
+            harness_features: Vec::new(),
+            turn_text_char_cap: None,
+            render_check: Some(RenderCheckConfig {
+                max_nudges: 1,
+                files: vec!["abyssal-bloom.html".to_string()],
+                allow_hosts: Vec::new(),
+            }),
+            created_at: now,
+            updated_at: now,
+        }],
     }
 }

@@ -90,6 +90,12 @@ has the full model comparison, run statistics, and 4K videos. The
 [earlier Canvas captures](assets/screenshots/README.md#archived-pagoda-showcase)
 remain in the screenshot archive.
 
+The [Clockwork Cascade benchmark](docs/clockwork-cascade-benchmark.md) uses the
+same human-review workflow to compare animated Three.js marble machines,
+without a voxel constraint. The [Abyssal Bloom benchmark](docs/abyssal-bloom-benchmark.md)
+evaluates procedural underwater ecosystems, including observable ecology and
+viewer interaction. Its guide also includes a playable reference app.
+
 ## Platform support
 
 **macOS on Apple Silicon is the primary desktop target.** Linux and Windows

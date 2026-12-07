@@ -682,6 +682,9 @@ impl Agent {
                 "swarm child",
                 move |cancellation, _| {
                     Box::new(turn_source::WholeTurn {
+                        text_cap_bytes: shared::output_guard::effective_text_cap(
+                            self.config.agent.loop_config.turn_text_char_cap,
+                        ),
                         llm,
                         cancellation: Arc::clone(cancellation),
                         binding_cancellation,
@@ -745,6 +748,9 @@ impl Agent {
             "OxAgent",
             move |cancellation, emitter| {
                 Box::new(turn_source::StreamingTurn {
+                    text_cap_bytes: shared::output_guard::effective_text_cap(
+                        self.config.agent.loop_config.turn_text_char_cap,
+                    ),
                     llm: Arc::clone(&llm),
                     cancellation: Arc::clone(cancellation),
                     binding_cancellation: binding_cancellation.clone(),

@@ -135,9 +135,11 @@ fn error_status(error: &Error) -> StatusCode {
         Error::Auth(_) | Error::Secret(_) => StatusCode::UNAUTHORIZED,
         Error::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
         // Server-side failures: infrastructure, model providers, the agent runtime.
-        Error::Io(_) | Error::Llm(_) | Error::Memory(_) | Error::Channel(_) => {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        Error::Io(_)
+        | Error::Llm(_)
+        | Error::StreamOutputLimit { .. }
+        | Error::Memory(_)
+        | Error::Channel(_) => StatusCode::INTERNAL_SERVER_ERROR,
         // `Agent` wraps provider/agent-loop failures ("Agent 'x' failed: ..."),
         // so its DEFAULT is a server failure — NOT the old BAD_REQUEST default.
         // The substring sniff still catches the not-found/auth-shaped messages

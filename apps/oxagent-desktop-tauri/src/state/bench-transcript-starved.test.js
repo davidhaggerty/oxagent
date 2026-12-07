@@ -16,6 +16,12 @@ import * as api from "../api.js";
 
 const CELL = "benchmark-task:run-1:0:0";
 
+/// The oxloop events channel's invoke. Opening a cell also reads the in-flight
+/// turn's text (`/oxloop/live`), so the newest call is not always the stream.
+function streamChannel() {
+  return invokeMock.mock.calls.filter(([cmd]) => cmd === "stream_oxloop_events").at(-1)[1].onEvent;
+}
+
 const { openBenchmarkTranscript, closeBenchmarkTranscript, benchTranscriptStream } =
   await import("./bench-transcript.js");
 
@@ -47,7 +53,7 @@ describe("bench cell transcript — a starved feed", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(state.streams[CELL]?.attached).toBe(true);
 
-    const channel = invokeMock.mock.calls.at(-1)[1].onEvent;
+    const channel = streamChannel();
     channel.onmessage({ type: "error" });
     expect(state.streams[CELL]).toBeUndefined();
 
@@ -72,7 +78,7 @@ describe("bench cell transcript — a starved feed", () => {
     // watch poll re-subscribe while the run is still going.
     openBenchmarkTranscript({ sessionId: CELL });
     await vi.advanceTimersByTimeAsync(0);
-    invokeMock.mock.calls.at(-1)[1].onEvent.onmessage({ type: "error" });
+    streamChannel().onmessage({ type: "error" });
     expect(benchTranscriptStream()).toBeNull();
 
     // Still inside the backoff: the poll must not hammer the dead subscribe.
@@ -87,7 +93,7 @@ describe("bench cell transcript — a starved feed", () => {
   it("reopening the cell retries at once, without waiting out the backoff", async () => {
     openBenchmarkTranscript({ sessionId: CELL });
     await vi.advanceTimersByTimeAsync(0);
-    invokeMock.mock.calls.at(-1)[1].onEvent.onmessage({ type: "error" });
+    streamChannel().onmessage({ type: "error" });
     expect(benchTranscriptStream()).toBeNull();
 
     // The operator asking for the transcript again IS the retry.
@@ -102,7 +108,7 @@ describe("bench cell transcript — a starved feed", () => {
     // reconnecting until the pane was reopened.
     openBenchmarkTranscript({ sessionId: CELL });
     await vi.advanceTimersByTimeAsync(0);
-    invokeMock.mock.calls.at(-1)[1].onEvent.onmessage({ type: "error" });
+    streamChannel().onmessage({ type: "error" });
 
     // Reads fail hard (not the "not found" that means not-started) for a while.
     fetchSpy.mockRejectedValue(new Error("gateway blip"));

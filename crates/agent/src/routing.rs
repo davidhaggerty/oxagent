@@ -453,6 +453,9 @@ pub(super) fn scoped_swarm_config(
         .agent
         .max_tool_output_chars
         .min(config::DEFAULT_MAX_TOOL_OUTPUT_CHARS);
+    scoped.agent.loop_config.turn_text_char_cap =
+        shared::output_guard::effective_text_cap(scoped.agent.loop_config.turn_text_char_cap)
+            .min(shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP);
     // A parent model-turn watchdog must not end a delegated task.
     scoped.agent.loop_config.max_turn_seconds = None;
     // P2a: the operator's per-launch child sandbox override. Only the launch
@@ -1136,10 +1139,10 @@ mod tests {
 
     #[test]
     fn scoped_configs_admit_exactly_the_allowed_domain_tools() {
-        // The harness-abilities suite drives `router_probe` through a scored
-        // task whose prompt names the tool: the scoped surface must carry it
-        // (allowlisted) while the other domain tools stay out — the domain
-        // gate off means "the allowlist decided", never "everything rides".
+        // A scored suite that names `router_probe` in its prompt gets the
+        // tool on its scoped surface (allowlisted) while the other domain
+        // tools stay out — the domain gate off means "the allowlist
+        // decided", never "everything rides".
         let base = config::Config::default();
         let scoped = scoped_benchmark_config(
             &base,

@@ -191,7 +191,6 @@ fn config_read_grant_name(name: &str) -> bool {
         "config.toml",
         "gateway.log",
         "fd-telemetry.log",
-        "benchmark-artifacts",
         "personas-bundled",
     ];
     const PREFIXES: &[&str] = &[
@@ -841,12 +840,13 @@ mod tests {
             "gateway.log.1",
             "gateway-hang-1792777375124.txt",
             "fd-telemetry.log",
-            "benchmark-artifacts",
         ] {
             assert!(granted(name), "{name} should be granted: {grants:?}");
         }
         // Credentials and the pairing TLS material stay closed even with full
-        // access; an unnamed entry stays closed too.
+        // access; an unnamed entry stays closed too. A stray legacy artifact
+        // store is unnamed state now: the store lives outside the config dir,
+        // so granting it here would be the only way to read one.
         for name in [
             "secrets.json",
             "secrets.json.bak-20261003",
@@ -856,6 +856,7 @@ mod tests {
             "push-vapid-keys.json",
             "certs",
             "pairing-tls-off",
+            "benchmark-artifacts",
         ] {
             assert!(!granted(name), "{name} must stay closed: {grants:?}");
         }

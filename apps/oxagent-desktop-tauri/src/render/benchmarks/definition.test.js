@@ -129,6 +129,46 @@ describe("benchmark definition — drill-in to see all tasks", () => {
     expect(list.querySelector(".task-result .task-trail")).not.toBeNull();
   });
 
+  it("reads name → summary → brief → facts, with the brief rendered as markdown", () => {
+    // The brief is a DOCUMENT, not source text: `##` headings and `**bold**`
+    // are structure the operator reads, so the body renders markdown instead of
+    // printing a monospace pre. Reading order is name, summary sentence, brief,
+    // facts — a brief above its own summary sentence reads as a caption for the
+    // wrong paragraph.
+    state.benchmarkResults = {
+      benchmarks: [{
+        ...DEFINITION,
+        tasks: [{
+          task_id: "t1",
+          name: "pagoda",
+          description: "Build one orbitable voxel garden.",
+          prompt: "# Jade Pagoda\n\n- a pond\n- a bridge",
+          allowed_tools: ["write"],
+          scoring_rules: { human_review: true },
+          fixture_kind: "workspace",
+          fixture_ref: "fixtures/jade-pagoda-garden",
+        }],
+      }],
+      runs: [],
+    };
+    renderBenchmarkDefinition();
+    const row = chat.querySelector(".task-result");
+    const copy = row.querySelector(".task-result-copy");
+    expect([...copy.children].slice(0, 4).map((el) => el.className)).toEqual([
+      "task-result-head",
+      "task-definition-summary",
+      "task-prompt",
+      "task-trail",
+    ]);
+    const body = row.querySelector(".task-prompt-body");
+    expect(body.querySelector("h1").textContent).toContain("Jade Pagoda");
+    expect(body.querySelectorAll("li")).toHaveLength(2);
+    expect(body.textContent).not.toContain("##");
+    // A `summary` laid out as a flex row loses the engine's own marker, so the
+    // open/closed cue has to live in the markup.
+    expect(row.querySelector("summary .task-prompt-caret")).not.toBeNull();
+  });
+
   it("names the fixture each task runs in", () => {
     // The author picks the fixture and the runner uses it — so the read-only
     // view of a suite must show WHERE a task runs, not just what it asks.

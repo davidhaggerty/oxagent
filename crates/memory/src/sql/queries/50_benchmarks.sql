@@ -35,8 +35,8 @@ INSERT INTO benchmark_tasks (
     scoring_rules_json, max_iterations, timeout_seconds, protected_paths_json,
     command_policy_json, network_policy_json, attachments_json,
     allow_tools_on_image_turns, harness_features_json, created_at, updated_at,
-    render_check_json, additional_write_roots_json
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+    render_check_json, additional_write_roots_json, turn_text_char_cap
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
 -- name: list_benchmarks
 SELECT benchmark_id, name, description, cell_concurrency, version, created_at, updated_at
 FROM benchmarks
@@ -51,7 +51,7 @@ SELECT task_id, benchmark_id, ordinal, name, description, prompt, fixture_kind,
        scoring_rules_json, max_iterations, timeout_seconds, protected_paths_json,
        command_policy_json, network_policy_json, attachments_json,
        allow_tools_on_image_turns, harness_features_json, created_at, updated_at,
-       render_check_json, additional_write_roots_json
+       render_check_json, additional_write_roots_json, turn_text_char_cap
 FROM benchmark_tasks
 WHERE benchmark_id = ?1
 ORDER BY ordinal
@@ -65,7 +65,7 @@ SELECT task_id, benchmark_id, ordinal, name, description, prompt, fixture_kind,
        scoring_rules_json, max_iterations, timeout_seconds, protected_paths_json,
        command_policy_json, network_policy_json, attachments_json,
        allow_tools_on_image_turns, harness_features_json, created_at, updated_at,
-       render_check_json, additional_write_roots_json
+       render_check_json, additional_write_roots_json, turn_text_char_cap
 FROM benchmark_tasks
 WHERE benchmark_id IN ({in_clause})
 ORDER BY benchmark_id, ordinal

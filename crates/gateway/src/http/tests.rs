@@ -2827,23 +2827,35 @@ async fn test_project_file_opens_a_workspace_absolute_path() {
     );
     assert!(!diff.contains("other.txt"), "and nothing else: {diff}");
 
-    // And the absolute reading is not a way out of the workspace: a real file
-    // outside it is still a miss, reported with the path as it was given.
+    // And the absolute reading is not jailed to the workspace. A file outside it
+    // — the live case: a full-access session rendered into
+    // `/Volumes/…/blender-bench-scratch/gee`, the chip carried that absolute
+    // path, and the viewer answered "Path not found in workspace" about a file
+    // that was right there — opens, because reads are free except masked
+    // operator state. The response names it absolutely: no tree entry exists to
+    // name it instead.
     let outside = tempfile::tempdir().unwrap();
-    std::fs::write(outside.path().join("secret.txt"), "no\n").unwrap();
-    let outside_path = outside.path().join("secret.txt").canonicalize().unwrap();
-    let refused = app
+    std::fs::write(outside.path().join("hd3_still_013.txt"), "rendered\n").unwrap();
+    let outside_path = outside
+        .path()
+        .join("hd3_still_013.txt")
+        .canonicalize()
+        .unwrap();
+    let free = app
         .clone()
         .oneshot(request(outside_path.to_str().unwrap()))
         .await
         .unwrap();
-    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
-    let body = to_bytes(refused.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(free.status(), StatusCode::OK);
+    let body = to_bytes(free.into_body(), usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        json["error"],
-        format!("Path not found in workspace: {}", outside_path.display())
-    );
+    assert_eq!(json["path"], outside_path.to_string_lossy().as_ref());
+    assert_eq!(json["content"], "rendered\n");
+
+    // The free read is not a traversal primitive: a `..` component is still a
+    // 400, so no client spells its way through the workspace jail.
+    let traversal = app.clone().oneshot(request("../secret.txt")).await.unwrap();
+    assert_eq!(traversal.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

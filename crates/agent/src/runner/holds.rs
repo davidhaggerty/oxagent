@@ -175,6 +175,13 @@ pub(crate) const HOLD_GATES: &[GateSpec] = &[
         event: "oxloop.empty_response.retry",
         tier: GateTier::Trusted,
     },
+    // A spent per-attempt wall clock: the run is still alive and the retry has
+    // to be told to work in smaller turns, so every posture carries it.
+    GateSpec {
+        id: "turn_watchdog_nudge",
+        event: "oxloop.turn_watchdog.nudge",
+        tier: GateTier::Trusted,
+    },
     GateSpec {
         id: "malformed_args_retry",
         event: "oxloop.tool_argument.retry",
@@ -392,6 +399,18 @@ pub struct HoldState {
     /// escalating backoff): how many consecutive empty provider responses
     /// this run has already re-prompted.
     pub(crate) empty_final_retries: u8,
+    /// Closed reasoning-only turns that received a continuation request. They
+    /// spend regular iterations, not the empty-response retry budget.
+    #[serde(default)]
+    pub(crate) reasoning_runaway_turns: u8,
+    /// Sum of reported reasoning tokens across continuation requests.
+    #[serde(default)]
+    pub(crate) reasoning_runaway_tokens: u64,
+    /// Turns the wall-clock watchdog (`[agent.loop] max_turn_seconds`) aborted
+    /// and the runner re-prompted. A per-attempt budget, not a run verdict:
+    /// the count sizes the escalating directive and nothing else.
+    #[serde(default)]
+    pub(crate) turn_watchdog_retries: u8,
     /// Malformed tool-argument retry budget. Weak-tool-adherence models
     /// occasionally emit invalid JSON when an argument embeds a large
     /// payload; instead of aborting the run, re-prompt for properly escaped
@@ -401,10 +420,7 @@ pub struct HoldState {
     /// the "bytes arrived but were garbage" transport class, whose errors
     /// never reach the provider ladder (that wraps only the stream open).
     pub(crate) stream_decode_retries: u8,
-    /// A single pathological streamed response can be many times larger
-    /// than a normal answer. One concise recovery turn after the provider
-    /// text guard fires, then fail explicitly instead of flooding the UI or
-    /// silently presenting truncated prose as success.
+    /// Run-wide budget of continuations with retained output-guard notes.
     pub(crate) output_guard_retries: u8,
     /// Truncation pressure: how many tool results this run truncated at the
     /// effective cap, and whether the output-size-lever hint has fired.
@@ -628,6 +644,18 @@ impl HoldState {
             }
         }
         None
+    }
+
+    /// Start the class-stall count over because the run changed the workspace.
+    ///
+    /// Counts that only ever climb cannot tell a wall from a fix-and-rerun
+    /// loop: a long run alternating an edit with the same failing test line
+    /// would collect six across hours of real progress and be told to stop.
+    /// A successful progress-making call is the evidence that the loop is
+    /// moving, so the tally starts fresh; the already-nudged set is kept, since
+    /// one class earns at most one nudge per run.
+    pub(crate) fn reset_failure_signatures(&mut self) {
+        self.failure_signatures.clear();
     }
 
     /// Record one failing mutation fingerprint, FIFO-capped. Returns whether
@@ -1073,8 +1101,8 @@ mod failure_signature_tests {
     fn one_wall_retried_with_different_flags_crosses_once() {
         // The live failure this guards: one wall retried as `git show`,
         // `git status`, `git log`, `rev-parse`, `git -c …`, `git --git-dir …`.
-        // Different argv, same first error line — one stall, one nudge, on the
-        // third failure. The argv never reaches the signature.
+        // Different argv, same failure line — one stall, one nudge, on the
+        // crossing. The argv never reaches the signature.
         let error = (
             "process_exec git".to_string(),
             "fatal: not a git repository: (null)".to_string(),
@@ -1126,6 +1154,49 @@ mod failure_signature_tests {
         assert!(
             two_walls.failure_signature_crossing(&[read], 3).is_some(),
             "the second class crosses on its own third failure"
+        );
+    }
+
+    #[test]
+    fn progress_starts_the_class_tally_over() {
+        // A long run alternating an edit with the same failing test line is a
+        // fix-and-rerun loop, not a wall: the count belongs to the current
+        // stretch, so a successful progress-making call clears it.
+        let mut holds = HoldState::default();
+        let wall = (
+            "process_exec cargo".to_string(),
+            "error: could not compile `agent`".to_string(),
+        );
+        for _ in 0..5 {
+            assert_eq!(
+                holds.failure_signature_crossing(std::slice::from_ref(&wall), 6),
+                None
+            );
+            holds.reset_failure_signatures();
+        }
+        // Six failures with no progress between them still cross.
+        for _ in 0..5 {
+            assert_eq!(
+                holds.failure_signature_crossing(std::slice::from_ref(&wall), 6),
+                None
+            );
+        }
+        assert!(
+            holds
+                .failure_signature_crossing(std::slice::from_ref(&wall), 6)
+                .is_some(),
+            "six consecutive failures of one class still cross"
+        );
+        // The tally reset keeps the already-nudged set: one nudge per class.
+        holds.reset_failure_signatures();
+        for _ in 0..6 {
+            holds.failure_signature_crossing(std::slice::from_ref(&wall), 6);
+        }
+        assert!(
+            holds
+                .failure_signature_crossing(std::slice::from_ref(&wall), 6)
+                .is_none(),
+            "a class earns one nudge per run, however often it re-stalls"
         );
     }
 }

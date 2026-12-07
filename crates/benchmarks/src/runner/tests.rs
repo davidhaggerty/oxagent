@@ -59,15 +59,16 @@ fn a_cell_materializes_a_named_scaffold_when_the_workspace_lacks_the_fixture() {
     let now = Utc::now();
     let task = BenchmarkTask {
         additional_write_roots: Vec::new(),
+        turn_text_char_cap: None,
         render_check: None,
         task_id: "needle".to_string(),
-        benchmark_id: "oxharness-6".to_string(),
+        benchmark_id: "long-horizon-agentic".to_string(),
         ordinal: 0,
         name: "Needle".to_string(),
         description: None,
         prompt: "test prompt".to_string(),
         fixture_kind: "workspace".to_string(),
-        fixture_ref: Some("fixtures/oxharness/corpus".to_string()),
+        fixture_ref: Some("fixtures/long-horizon-agentic".to_string()),
         allowed_tools: vec![],
         allowed_skills: vec![],
         verification_commands: vec![],
@@ -89,9 +90,9 @@ fn a_cell_materializes_a_named_scaffold_when_the_workspace_lacks_the_fixture() {
             .expect("a workspace-fixture task prepares a workspace");
     assert!(
         std::path::Path::new(&prepared.workspace_path)
-            .join("shard_00.log")
+            .join("pyproject.toml")
             .is_file(),
-        "the corpus is in the cell's own workspace: {}",
+        "the scaffold is in the cell's own workspace: {}",
         prepared.workspace_path
     );
     assert!(
@@ -120,6 +121,7 @@ async fn store() -> (tempfile::TempDir, Arc<Store>) {
             updated_at: now,
             tasks: vec![BenchmarkTask {
                 additional_write_roots: Vec::new(),
+                turn_text_char_cap: None,
                 render_check: None,
                 task_id: "constraint_discovery".to_string(),
                 benchmark_id: "oxmark-14".to_string(),
@@ -668,6 +670,7 @@ impl BenchmarkAgentInvoker for PassAgent {
         _network_policy: NetworkPolicy,
         _temperature_override: Option<f32>,
         _max_iterations: Option<i64>,
+        _turn_text_char_cap: Option<usize>,
         _reasoning_effort_override: Option<&str>,
         _builtin_tool_names: &[&'static str],
         _attachments: &[MessageAttachment],
@@ -699,6 +702,7 @@ fn external_fixture_tasks_skip_host_workspace_prep() {
     // without touching the workspace root (Pier's container is the fixture).
     let task = BenchmarkTask {
         additional_write_roots: Vec::new(),
+        turn_text_char_cap: None,
         render_check: None,
         task_id: "fix-git".to_string(),
         benchmark_id: "terminal-bench-21".to_string(),
@@ -759,6 +763,7 @@ async fn store_with_inline_tasks(count: usize) -> (tempfile::TempDir, Arc<Store>
             tasks: (0..count)
                 .map(|ordinal| BenchmarkTask {
                     additional_write_roots: Vec::new(),
+                    turn_text_char_cap: None,
                     render_check: None,
                     task_id: if ordinal == 0 {
                         "answer_only".to_string()
@@ -835,6 +840,7 @@ async fn hermetic_instructions_follows_fixture_kind() {
     let now = Utc::now();
     let inline_task = BenchmarkTask {
         additional_write_roots: Vec::new(),
+        turn_text_char_cap: None,
         render_check: None,
         task_id: "inline_answer".to_string(),
         benchmark_id: "hermetic-e2e".to_string(),
@@ -936,6 +942,7 @@ async fn a_cell_whose_fixture_cannot_be_resolved_is_attributed_to_the_harness() 
     // The fixture directory does not exist under the configured workspace.
     let task = BenchmarkTask {
         additional_write_roots: Vec::new(),
+        turn_text_char_cap: None,
         render_check: None,
         task_id: "needle".to_string(),
         benchmark_id: "blocked-e2e".to_string(),
@@ -1270,6 +1277,7 @@ impl BenchmarkAgentInvoker for BlockingAgent {
         _network_policy: NetworkPolicy,
         _temperature_override: Option<f32>,
         _max_iterations: Option<i64>,
+        _turn_text_char_cap: Option<usize>,
         _reasoning_effort_override: Option<&str>,
         _builtin_tool_names: &[&'static str],
         _attachments: &[MessageAttachment],

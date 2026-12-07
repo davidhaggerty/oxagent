@@ -51,7 +51,7 @@ INSERT INTO provider_profiles
      secret_configured, max_iterations, max_history_window,
      max_tool_output_chars, compact_mode, tool_use_policy, inline_images,
      system_prompt_ids_json, role, ordinal, context_window_tokens, stream_output_char_cap,
-     stream_stall_seconds, updated_at)
+     stream_stall_seconds, turn_text_char_cap, updated_at)
 VALUES
     (:id, :display_name, :display_name_custom, :connection_id, :base_url, :api_key_ref, :model, :temperature,
      :timeout_seconds, :max_retries, :provider_type, :api_mode, :auth_mode,
@@ -60,7 +60,7 @@ VALUES
      :secret_configured, :max_iterations, :max_history_window,
      :max_tool_output_chars, :compact_mode, :tool_use_policy, :inline_images,
      :system_prompt_ids_json, :role, :ordinal, :context_window_tokens, :stream_output_char_cap,
-     :stream_stall_seconds, :updated_at)
+     :stream_stall_seconds, :turn_text_char_cap, :updated_at)
 
 -- name: update_conflicting_provider_profile
 -- Preserve the existing archive latch and creation time on operator edits.
@@ -98,6 +98,7 @@ ON CONFLICT(id) DO UPDATE SET
     context_window_tokens = excluded.context_window_tokens,
     stream_output_char_cap = excluded.stream_output_char_cap,
     stream_stall_seconds = excluded.stream_stall_seconds,
+    turn_text_char_cap = excluded.turn_text_char_cap,
     updated_at = excluded.updated_at
 
 -- name: delete_provider_profile

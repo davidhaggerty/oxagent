@@ -74,6 +74,32 @@ fn resolve_shell(explicit: Option<&str>) -> String {
 /// Classic pty fallbacks, used only when the frontend can't report the grid.
 const DEFAULT_PTY_COLS: u16 = 80;
 const DEFAULT_PTY_ROWS: u16 = 24;
+
+/// The `TERM` a pty child should run under.
+///
+/// A shell's line editor sizes and positions every redraw from terminfo. The
+/// desktop app is normally launched from Finder, where `TERM` is unset, and a
+/// dev launch inherits whatever the terminal had (often `dumb`). Under either,
+/// zsh's line editor writes the command line for a terminal that does not
+/// exist: the typed line comes back with phantom duplicate letters while the
+/// command itself runs correctly. xterm.js implements the `xterm-256color`
+/// description, so that is the fallback; a real inherited type wins.
+fn terminal_term_from(inherited: Option<&str>) -> String {
+    const FALLBACK: &str = "xterm-256color";
+    match inherited.map(str::trim) {
+        Some(value) if !value.is_empty() && !is_degraded_term(value) => value.to_string(),
+        _ => FALLBACK.to_string(),
+    }
+}
+
+/// Terminal types that describe no cursor addressing at all — a child running
+/// under one cannot redraw its own line.
+fn is_degraded_term(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "dumb" | "unknown"
+    )
+}
 /// A pty narrower or shorter than this has no room for a cursor cell; the
 /// kernel would then place the cursor outside every line it draws.
 const MIN_PTY_AXIS: u16 = 2;
@@ -120,6 +146,14 @@ pub(crate) async fn spawn_terminal(
 
     let shell_bin = resolve_shell(shell.as_deref());
     let mut cmd = CommandBuilder::new(&shell_bin);
+    // The pty child needs a terminal type it can actually address the screen
+    // with; see `terminal_term_from`. Without it, the shell's line editor
+    // renders the typed line for a different kind of terminal and the command
+    // line comes out with phantom duplicate letters.
+    let term = terminal_term_from(std::env::var("TERM").ok().as_deref());
+    cmd.env("TERM", &term);
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("TERM_PROGRAM", "OxAgent");
     // Interactive shells want a pty as stdin/stdout; portable-pty handles that.
     // Default cwd: the requested dir, else home, else current dir.
     let cwd_path = cwd
@@ -295,6 +329,26 @@ pub(crate) async fn kill_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pty_child_gets_a_terminal_type_it_can_address_the_screen_with() {
+        // Finder-launched app: no TERM at all, and a dev launch often carries
+        // `dumb`. Both leave the shell's line editor drawing for a terminal
+        // that does not exist (the duplicate-letter bug), so both fall back.
+        assert_eq!(terminal_term_from(None), "xterm-256color");
+        assert_eq!(terminal_term_from(Some("")), "xterm-256color");
+        assert_eq!(terminal_term_from(Some("   ")), "xterm-256color");
+        assert_eq!(terminal_term_from(Some("dumb")), "xterm-256color");
+        assert_eq!(terminal_term_from(Some("DUMB")), "xterm-256color");
+        assert_eq!(terminal_term_from(Some("unknown")), "xterm-256color");
+        // A real inherited type is the operator's own choice of terminal.
+        assert_eq!(terminal_term_from(Some("xterm-256color")), "xterm-256color");
+        assert_eq!(
+            terminal_term_from(Some("screen-256color")),
+            "screen-256color"
+        );
+        assert_eq!(terminal_term_from(Some(" tmux-256color ")), "tmux-256color");
+    }
 
     #[test]
     fn pty_opens_on_the_grid_the_viewport_reports() {

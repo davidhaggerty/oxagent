@@ -746,13 +746,10 @@ pub const PIVOT_METRICS: &[&str] = &[
 /// moves WILL go stale — the fixture enum right next to this one did).
 pub const BENCHMARK_TEMPLATE_IDS: &[&str] = &[
     "oxmark-14",
-    "schema-refactor-5",
     "long-horizon-agentic",
-    "harness-abilities",
-    "oxharness-6",
-    "visual-voxel",
     "jade-pagoda-garden",
-    "free-tier-ladder",
+    "clockwork-cascade",
+    "abyssal-bloom",
 ];
 
 /// Fixture scaffold ids `create_fixture` can materialize. Same shared-home
@@ -762,10 +759,9 @@ pub const FIXTURE_SCAFFOLD_IDS: &[&str] = &[
     "python-coding-project",
     "rust-coding-project",
     "long-horizon-agentic",
-    "harness-abilities",
-    "oxharness",
-    "free-tier-ladder",
     "jade-pagoda-garden",
+    "clockwork-cascade",
+    "abyssal-bloom",
 ];
 
 /// `POST /api/v1/benchmark-analytics/pivot` body — and the shape the chat-side

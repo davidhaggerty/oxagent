@@ -477,6 +477,9 @@ pub struct AgentBehaviorConfig {
     /// `context_window_tokens`; unset means catalog-or-global resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<usize>,
+    /// Per-model retained-text limit; unset inherits the agent loop default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_text_char_cap: Option<usize>,
 }
 
 impl Default for AgentBehaviorConfig {
@@ -494,6 +497,7 @@ impl Default for AgentBehaviorConfig {
             system_prompt_ids: vec!["default".to_string()],
             resolved_system_prompt: None,
             context_window_tokens: None,
+            turn_text_char_cap: None,
         }
     }
 }

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Abyssal Bloom · Field Station 07</title>
+<link rel="stylesheet" href="./station.css">
+<script type="importmap">
+{"imports":{"three":"../../fixtures/abyssal-bloom/vendor/three.module.js"}}
+</script>
+</head>
+<body>
+<main id="dive" aria-label="Interactive bioluminescent underwater reef">
+  <div class="vignette" aria-hidden="true"></div>
+  <header>
+    <div class="eyebrow"><i></i> HADAL OBSERVATORY <span>/</span> DIVE 07</div>
+    <h1>Abyssal<br><em>Bloom</em></h1>
+    <p>Below the reach of daylight,<br>the reef speaks in pulses.</p>
+  </header>
+  <aside class="index" aria-label="Field guide">
+    <div class="eyebrow">FIELD NOTES <span>01—03</span></div>
+    <button data-view="0" aria-pressed="true"><b class="mint">01</b><span>Lantern shoal<small>Follows drifting food</small></span></button>
+    <button data-view="1" aria-pressed="false"><b class="rose">02</b><span>Veil jellies<small>Scatter the shoal</small></span></button>
+    <button data-view="2" aria-pressed="false"><b class="amber">03</b><span>Glass fans<small>Grow on delivered food</small></span></button>
+  </aside>
+  <footer>
+    <div class="actions">
+      <button id="pulse"><b>◉</b> Send food pulse <kbd>Space</kbd></button>
+      <button id="current" aria-pressed="false">Gentle current</button>
+      <button id="pause" aria-pressed="false">Pause</button>
+    </div>
+    <p id="status" role="status">Drag to orbit · Scroll to dive · Tap the reef to feed locally</p>
+  </footer>
+  <div id="telemetry" aria-hidden="true"><span>REEF STATION 07</span><strong id="count">00</strong> <small>FEEDINGS</small></div>
+  <p id="error" role="alert" hidden></p>
+</main>
+<script type="module">
+import('./reef.mjs').catch(error => {
+  const notice = document.querySelector('#error');
+  notice.textContent = 'The dive could not start. Serve this repository over HTTP and use a browser with WebGL 2 enabled.';
+  notice.hidden = false;
+  console.error(error);
+});
+</script>
+</body>
+</html>

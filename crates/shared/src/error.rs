@@ -14,6 +14,12 @@ pub enum Error {
     #[error("LLM error: {0}")]
     Llm(String),
 
+    #[error("Stream aborted by the runaway-output guard: {emitted_bytes} bytes exceeds the {cap_bytes}-byte per-call budget")]
+    StreamOutputLimit {
+        emitted_bytes: usize,
+        cap_bytes: usize,
+    },
+
     #[error("Agent error: {0}")]
     Agent(String),
 
@@ -95,6 +101,20 @@ impl Error {
     /// `context_window_tokens` can exceed the model's actual window, so this
     /// provider-reported signal is the authoritative trigger for
     /// overflow-recovery compaction.
+    /// Marker the turn watchdog stamps on the error it raises when one model
+    /// turn outlives `[agent.loop] max_turn_seconds`. Exported so the runner
+    /// classifies the same string the watchdog writes.
+    pub const TURN_WATCHDOG_MARKER: &'static str = "Turn watchdog fired";
+
+    /// True when the wall-clock turn watchdog aborted this attempt. Judged on
+    /// the rendered text, not the variant: the fleet's failover ladder wraps
+    /// the last attempt ("All configured providers failed; last failure from
+    /// '…'"), and a wrapped watchdog turn is still a watchdog turn — a spent
+    /// per-attempt budget, never a provider verdict.
+    pub fn is_turn_watchdog(&self) -> bool {
+        self.to_string().contains(Self::TURN_WATCHDOG_MARKER)
+    }
+
     pub fn is_context_overflow(&self) -> bool {
         matches!(self, Error::Llm(msg) if is_context_overflow_text(msg))
     }
@@ -295,6 +315,28 @@ impl From<serde_json::Error> for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The watchdog is a spent per-attempt budget, so its classification must
+    /// survive the fleet's failover wrapper — that wrapped text is exactly what
+    /// the runner and the operator see when the last candidate timed out.
+    #[test]
+    fn the_turn_watchdog_classifies_through_the_failover_wrapper() {
+        let direct = Error::Llm(format!(
+            "{}: model turn exceeded 1800s (agent.loop.max_turn_seconds)",
+            Error::TURN_WATCHDOG_MARKER
+        ));
+        assert!(direct.is_turn_watchdog());
+        let wrapped = Error::Agent(format!(
+            "All configured providers failed; last failure from 'mimo_v2_6_pro_big': {direct}"
+        ));
+        assert!(
+            wrapped.is_turn_watchdog(),
+            "a wrapped watchdog turn is still a watchdog turn"
+        );
+        // Everything else keeps its own verdict.
+        assert!(!Error::Llm("HTTP error: 400 Bad Request".to_string()).is_turn_watchdog());
+        assert!(!Error::Timeout("exceeded 30s".to_string()).is_turn_watchdog());
+    }
 
     #[test]
     fn a_cancelled_task_join_classifies_as_cancellation_not_a_failure() {

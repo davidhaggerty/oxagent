@@ -129,6 +129,7 @@ long chats.
 | --- | --- | --- |
 | `max_turns` | `200` | Loop budget an unprofiled run is built with. |
 | `max_turn_seconds` | `1800` | Wall-clock ceiling on one model turn, retries included. |
+| `turn_text_char_cap` | `1000000` | Retained UTF-8 bytes per answer or reasoning field. `0` uses the 8,000,000-byte host ceiling; other values must not exceed it. |
 | `persona` | unset | Name of an operator persona injected as tier zero. |
 | `post_run_hook` | unset | Sandboxed command after every terminal run. |
 | `compression_threshold` | `0.5` | Prompt-pressure ratio that triggers compaction. |
@@ -290,6 +291,12 @@ it contributes its own.
 and compaction use. Unset → resolved from the built-in model catalog (e.g.
 `deepseek-v4-flash` → 1_000_000) or the `[agent.loop]` global default. Must be
 > 0 when set.
+
+`behavior.turn_text_char_cap` overrides retained turn text for a model profile
+(**Retained turn text** in the profile editor). A blank value inherits the global
+limit. The benchmark task editor can override that value in **Limits** for
+OxLoop targets. This limit is separate from `stream_output_char_cap`, which
+stops an overlong provider stream rather than only limiting retained text.
 
 ### Storing keys
 

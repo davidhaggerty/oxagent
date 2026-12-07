@@ -33,6 +33,7 @@ async fn store() -> (tempfile::TempDir, Arc<Store>) {
         .enumerate()
         .map(|(i, id)| BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: id.to_string(),
             benchmark_id: "oxmark-14".to_string(),
@@ -545,6 +546,7 @@ async fn the_report_names_the_budget_that_produced_a_verdict() {
     let now = Utc::now();
     let task_def = |id: &str, ordinal: i64| BenchmarkTask {
         additional_write_roots: Vec::new(),
+        turn_text_char_cap: None,
         render_check: None,
         task_id: id.to_string(),
         benchmark_id: "ladder".to_string(),
@@ -638,6 +640,7 @@ async fn the_report_reaches_the_suites_that_measured_the_model() {
         updated_at: now,
         tasks: vec![BenchmarkTask {
             additional_write_roots: Vec::new(),
+            turn_text_char_cap: None,
             render_check: None,
             task_id: task_id.to_string(),
             benchmark_id: benchmark_id.to_string(),
@@ -703,6 +706,7 @@ async fn the_report_names_what_each_task_cost() {
     let now = Utc::now();
     let task_def = |id: &str, ordinal: i64| BenchmarkTask {
         additional_write_roots: Vec::new(),
+        turn_text_char_cap: None,
         render_check: None,
         task_id: id.to_string(),
         benchmark_id: "ladder".to_string(),

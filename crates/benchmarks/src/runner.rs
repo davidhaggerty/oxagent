@@ -201,6 +201,7 @@ pub trait BenchmarkAgentInvoker: Sync {
         network_policy: NetworkPolicy,
         temperature_override: Option<f32>,
         max_iterations: Option<i64>,
+        turn_text_char_cap: Option<usize>,
         reasoning_effort_override: Option<&str>,
         builtin_tool_names: &[&'static str],
         attachments: &[MessageAttachment],
@@ -230,7 +231,8 @@ pub struct BenchmarkRunContext<'a> {
     /// The configured workspace root — fallback for tasks without an isolated
     /// fixture workspace. Usually `config.agent.workspace`.
     pub workspace_root: PathBuf,
-    /// Durable root for captured cell artifacts (`<config_dir>/benchmark-artifacts`).
+    /// Durable root for captured cell artifacts (see
+    /// [`artifacts::artifacts_root`] — the config dir's sibling, never inside it).
     /// `None` disables capture — a pure scorer asks for no pictures. The runner
     /// copies a cell's changed files here *before* the isolated workspace is
     /// torn down, so a person can look at what the cell built.
@@ -1037,6 +1039,7 @@ async fn execute_benchmark_run(
                             task.network_policy,
                             temperature_override,
                             max_turns_override.or(task.max_iterations),
+                            task.turn_text_char_cap,
                             reasoning_effort_ref,
                             crate::BUILTIN_TOOL_NAMES,
                             &task.attachments,
@@ -1372,6 +1375,7 @@ async fn execute_benchmark_run(
                                 task.network_policy,
                                 temperature_override,
                                 max_turns_override.or(task.max_iterations),
+                            task.turn_text_char_cap,
                                 reasoning_effort_ref,
                                 crate::BUILTIN_TOOL_NAMES,
                                 &task.attachments,

@@ -130,6 +130,12 @@ pub(crate) fn agent_loop_bounds(agent: &AgentConfig) -> Result<()> {
                 .to_string(),
         ));
     }
+    let max_text_cap = shared::output_guard::MAX_TURN_TEXT_CHAR_CAP;
+    if loop_config.turn_text_char_cap > max_text_cap {
+        return Err(Error::Config(format!(
+            "agent.loop.turn_text_char_cap must be in 0..={max_text_cap}"
+        )));
+    }
     if !(1..=16).contains(&loop_config.background_job_cap) {
         return Err(Error::Config(
             "agent.loop.background_job_cap must be in 1..=16".to_string(),
@@ -424,6 +430,16 @@ pub(crate) fn multi_agent(config: &Config) -> Result<()> {
             return Err(Error::Config(format!(
                 "Agent '{}' stream_stall_seconds must be at least 30",
                 name
+            )));
+        }
+        let max_text_cap = shared::output_guard::MAX_TURN_TEXT_CHAR_CAP;
+        if agent
+            .behavior
+            .turn_text_char_cap
+            .is_some_and(|cap| cap > max_text_cap)
+        {
+            return Err(Error::Config(format!(
+                "Agent '{name}' turn_text_char_cap must be in 0..={max_text_cap}"
             )));
         }
         // Resolve through the connection layer (errors on a dangling ref)

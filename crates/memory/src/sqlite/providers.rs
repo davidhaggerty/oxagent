@@ -152,6 +152,7 @@ impl SqliteMemoryStore {
         context_window_tokens: Option<i64>,
         stream_output_char_cap: Option<i64>,
         stream_stall_seconds: Option<i64>,
+        turn_text_char_cap: Option<i64>,
     ) -> Result<()> {
         let conn = self.conn()?;
         let insert = sql("insert_provider_profile", &[]);
@@ -201,6 +202,7 @@ impl SqliteMemoryStore {
                 context_window_tokens,
                 stream_output_char_cap,
                 stream_stall_seconds,
+                turn_text_char_cap,
                 timestamp_string(&chrono::Utc::now()),
             ],
         )
@@ -334,6 +336,7 @@ impl SqliteMemoryStore {
                 context_window_tokens: row.get("context_window_tokens")?,
                 stream_output_char_cap: row.get("stream_output_char_cap")?,
                 stream_stall_seconds: row.get("stream_stall_seconds")?,
+                turn_text_char_cap: row.get("turn_text_char_cap")?,
             })
         });
         let mut out = Vec::new();

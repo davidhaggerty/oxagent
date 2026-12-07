@@ -53,6 +53,7 @@ import { createScrollPin, DEFAULT_NEAR_BOTTOM_PX, isScrollIntentKey } from "../s
 import { createReadingAnchor, ANCHOR_DRIFT_EPSILON_PX } from "../state/reading-anchor.js";
 import { absoluteHistoryLength, absoluteIndexOf, messageAtIndex } from "../state/history-window.js";
 import { isRunStalled } from "../state/run-watch.js";
+import { guardTranscriptRepaint } from "../transcript-repaint.js";
 import { isRunDismissed } from "../state/run-dismissals.js";
 import { isAutoDerivedWorkspace } from "./nav.js";
 import { icon, loadingSpinner } from "../lib/icons.js";
@@ -729,6 +730,10 @@ export function renderTranscript({ full = false } = {}) {
   patch(section, transcript(), { nodeKey: transcriptNodeKey });
   if (prependSeam) compensatePrependShift(prependSeam);
   hookTranscriptScroll(section);
+  // Pane-width changes (window drag, docked-panel transition) leave a paint
+  // raster taken at an intermediate width; this rebuilds it once the width
+  // settles. Idempotent per section, so every paint may call it.
+  guardTranscriptRepaint(section);
   if (state.streaming?.sessionId === state.selectedSessionId) {
     // The section patch re-rendered the live bubble wholesale (it lives
     // inside transcript()); the bubble fast path's tail memo is stale until
@@ -2076,6 +2081,13 @@ let cellPaneKey = null;
 /// whole-pane diff on every frame of a watched run. Liveness is part of the key
 /// because the header pill speaks for it: a pill must never outlive the stream
 /// it describes.
+/// The cell transcript's paint guard, resolved from the live DOM: both paint
+/// paths (whole-pane and section-scoped) hand over whatever section is mounted.
+function guardCellTranscriptRepaint() {
+  const section = chat.querySelector('#transcript[data-bench-cell="true"]');
+  if (section) guardTranscriptRepaint(section);
+}
+
 export function renderCellTranscriptPane() {
   // The scoped delta path can fire a frame after the pane closed (the watch's
   // teardown races the last queued paint): without this guard the patch would
@@ -2087,10 +2099,12 @@ export function renderCellTranscriptPane() {
   if (key !== cellPaneKey || !section) {
     cellPaneKey = key;
     patch(chat, `${gatewayDownBanner()}${renderErrorBanner()}${cellTranscriptTab()}`);
+    guardCellTranscriptRepaint();
     requestAnimationFrame(autoscrollBenchTranscript);
     return;
   }
   patch(section, cellTranscriptSection(), { nodeKey: transcriptNodeKey });
+  guardCellTranscriptRepaint();
   // The strip sits OUTSIDE the section (the composer's slot in the chat pane
   // has no cell equivalent), so a live cell's phase flips refresh it here —
   // the same targeted refresh the chat's delta fast path uses.

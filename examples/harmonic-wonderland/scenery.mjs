@@ -1,4 +1,4 @@
-import * as T from '../../fixtures/harmonic-wonderland-v3/vendor/three.module.js';
+import * as T from '../../fixtures/vendor/three-r187/three.module.js';
 import {createFigurine} from '../../fixtures/harmonic-wonderland-v2/figurine.mjs';
 import {sin,cos,PI,TAU,hypot,abs,clamp,group,mesh,tube,lathe,ellipse,mat,seeded} from './geometry.mjs';
 

@@ -39,6 +39,13 @@ on:
         default: false
         type: boolean
 
+# The platform posture ships with every release, so it lives in one place: two
+# different jobs can create the release object — the source job opens the draft,
+# the desktop matrix attaches the installers — and a body set by only one of them
+# leaves the release without it depending on which job ran first.
+env:
+  RELEASE_POSTURE: 'OxAgent. Source-available under the OxAgent Public License 1.0.0 (OxPL-1.0), not open source. macOS on Apple Silicon is the primary desktop target. The Linux and Windows desktop builds are experimental: CI builds, bundles and publishes their installers, but they have not been installed or launched on real hardware. The matching source archive is included alongside the binaries.'
+
 # A publish and a re-cut of the same tag must not build over each other.
 concurrency:
   group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -170,6 +177,10 @@ jobs:
           with:
             tag_name: ${{ needs.plan.outputs.tag }}
             files: ${{ runner.temp }}/source/oxagent-source-*.tar.gz
+            # This job usually opens the draft, and `tauri-action` only applies
+            # its releaseBody when it creates the release itself — so the posture
+            # has to be here too, or the body depends on job ordering.
+            body: ${{ env.RELEASE_POSTURE }}
             draft: true
 
   release:
@@ -307,7 +318,10 @@ jobs:
             # The platform posture ships with every release: CI builds and
             # publishes the Linux and Windows installers, and nobody has
             # installed or launched them on real hardware.
-            releaseBody: 'OxAgent. Source-available under the OxAgent Public License 1.0.0 (OxPL-1.0), not open source. macOS on Apple Silicon is the primary desktop target. The Linux and Windows desktop builds are experimental: CI builds, bundles and publishes their installers, but they have not been installed or launched on real hardware. The matching source archive is included alongside the binaries.'
+            # One definition, workflow-level (env.RELEASE_POSTURE): the source
+            # job may open the draft first, and this action only applies
+            # releaseBody when it creates the release itself.
+            releaseBody: ${{ env.RELEASE_POSTURE }}
             releaseDraft: true
             prerelease: false
             # Publish latest.json beside the signed updater bundles.

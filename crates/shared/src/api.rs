@@ -765,7 +765,6 @@ pub const FIXTURE_SCAFFOLD_IDS: &[&str] = &[
     "abyssal-bloom",
     "harmonic-wonderland",
     "harmonic-wonderland-v2",
-    "harmonic-wonderland-v3",
 ];
 
 /// `POST /api/v1/benchmark-analytics/pivot` body — and the shape the chat-side

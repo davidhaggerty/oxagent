@@ -744,13 +744,15 @@ pub fn fixture_scaffold_files(id: &str) -> Option<Vec<(&'static str, &'static st
             ),
             (".gitignore", "/target\n.oxagent/\n"),
         ]),
-        // The visual showcase's vendored library. A cell must not need the
-        // network to build a three.js diorama, and a hermetic render check can
-        // only judge a page whose imports resolve locally: this scaffold puts
-        // the pinned r187 build in the cell workspace so the brief's import map
-        // points at files, not at a CDN. `include_str!` keeps the scaffold and
-        // the repo's `fixtures/` copy byte-identical.
-        "jade-pagoda-garden" => Some(vec![
+        // The visual showcases' vendored library. A cell must not need the
+        // network to build a three.js scene, and a hermetic render check can
+        // only judge a page whose imports resolve locally: every showcase
+        // scaffold writes the pinned r187 build into the cell workspace so the
+        // brief's import map points at files, not at a CDN. The bytes live in
+        // one `fixtures/vendor/three-r187/` copy every showcase shares; a
+        // vendored build per showcase is a separate chance for each brief to
+        // name a revision its own scaffold does not ship.
+        "jade-pagoda-garden" => Some(showcase_scaffold(vec![
             (
                 "README.md",
                 include_str!("../../../fixtures/jade-pagoda-garden/README.md"),
@@ -759,85 +761,89 @@ pub fn fixture_scaffold_files(id: &str) -> Option<Vec<(&'static str, &'static st
                 ".gitignore",
                 "# Verification byproducts stay out of a cell's changed files.\n.oxagent/\n",
             ),
+        ])),
+        CLOCKWORK_CASCADE_ID => Some(showcase_scaffold(vec![
             (
-                "vendor/three.module.js",
-                include_str!("../../../fixtures/jade-pagoda-garden/vendor/three.module.js"),
+                "README.md",
+                include_str!("../../../fixtures/clockwork-cascade/README.md"),
             ),
             (
-                "vendor/three.core.js",
-                include_str!("../../../fixtures/jade-pagoda-garden/vendor/three.core.js"),
+                ".gitignore",
+                include_str!("../../../fixtures/clockwork-cascade/.gitignore"),
+            ),
+        ])),
+        ABYSSAL_BLOOM_ID => Some(showcase_scaffold(vec![
+            (
+                "README.md",
+                include_str!("../../../fixtures/abyssal-bloom/README.md"),
             ),
             (
-                "vendor/OrbitControls.js",
-                include_str!("../../../fixtures/jade-pagoda-garden/vendor/OrbitControls.js"),
+                ".gitignore",
+                include_str!("../../../fixtures/abyssal-bloom/.gitignore"),
+            ),
+        ])),
+        HARMONIC_WONDERLAND_ID => Some(showcase_scaffold(vec![
+            (
+                "README.md",
+                include_str!("../../../fixtures/harmonic-wonderland/README.md"),
             ),
             (
-                "vendor/LICENSE-three.txt",
-                include_str!("../../../fixtures/jade-pagoda-garden/vendor/LICENSE-three.txt"),
+                ".gitignore",
+                include_str!("../../../fixtures/harmonic-wonderland/.gitignore"),
+            ),
+        ])),
+        "harmonic-wonderland-v2" => Some(showcase_scaffold(vec![
+            (
+                "README.md",
+                include_str!("../../../fixtures/harmonic-wonderland-v2/README.md"),
             ),
             (
-                "vendor/LICENSE-earcut.txt",
-                include_str!("../../../fixtures/jade-pagoda-garden/vendor/LICENSE-earcut.txt"),
+                ".gitignore",
+                include_str!("../../../fixtures/harmonic-wonderland-v2/.gitignore"),
             ),
-        ]),
-        CLOCKWORK_CASCADE_ID => Some(vec![
-            ("README.md", include_str!("../../../fixtures/clockwork-cascade/README.md")),
-            (".gitignore", include_str!("../../../fixtures/clockwork-cascade/.gitignore")),
-            ("vendor/three.module.js", include_str!("../../../fixtures/clockwork-cascade/vendor/three.module.js")),
-            ("vendor/three.core.js", include_str!("../../../fixtures/clockwork-cascade/vendor/three.core.js")),
-            ("vendor/OrbitControls.js", include_str!("../../../fixtures/clockwork-cascade/vendor/OrbitControls.js")),
-            ("vendor/LICENSE-three.txt", include_str!("../../../fixtures/clockwork-cascade/vendor/LICENSE-three.txt")),
-            ("vendor/LICENSE-earcut.txt", include_str!("../../../fixtures/clockwork-cascade/vendor/LICENSE-earcut.txt")),
-        ]),
-        ABYSSAL_BLOOM_ID => Some(vec![
-            ("README.md", include_str!("../../../fixtures/abyssal-bloom/README.md")),
-            (".gitignore", include_str!("../../../fixtures/abyssal-bloom/.gitignore")),
-            ("vendor/three.module.js", include_str!("../../../fixtures/abyssal-bloom/vendor/three.module.js")),
-            ("vendor/three.core.js", include_str!("../../../fixtures/abyssal-bloom/vendor/three.core.js")),
-            ("vendor/OrbitControls.js", include_str!("../../../fixtures/abyssal-bloom/vendor/OrbitControls.js")),
-            ("vendor/LICENSE-three.txt", include_str!("../../../fixtures/abyssal-bloom/vendor/LICENSE-three.txt")),
-            ("vendor/LICENSE-earcut.txt", include_str!("../../../fixtures/abyssal-bloom/vendor/LICENSE-earcut.txt")),
-        ]),
-        HARMONIC_WONDERLAND_ID => Some(vec![
-            ("README.md", include_str!("../../../fixtures/harmonic-wonderland/README.md")),
-            (".gitignore", include_str!("../../../fixtures/harmonic-wonderland/.gitignore")),
-            ("vendor/three.module.js", include_str!("../../../fixtures/harmonic-wonderland/vendor/three.module.js")),
-            ("vendor/three.core.js", include_str!("../../../fixtures/harmonic-wonderland/vendor/three.core.js")),
-            ("vendor/OrbitControls.js", include_str!("../../../fixtures/harmonic-wonderland/vendor/OrbitControls.js")),
-            ("vendor/LICENSE-three.txt", include_str!("../../../fixtures/harmonic-wonderland/vendor/LICENSE-three.txt")),
-            ("vendor/LICENSE-earcut.txt", include_str!("../../../fixtures/harmonic-wonderland/vendor/LICENSE-earcut.txt")),
-        ]),
-        "harmonic-wonderland-v2" => Some(vec![
-            ("README.md", include_str!("../../../fixtures/harmonic-wonderland-v2/README.md")),
-            ("figurine.mjs", include_str!("../../../fixtures/harmonic-wonderland-v2/figurine.mjs")),
-            (".gitignore", include_str!("../../../fixtures/harmonic-wonderland-v2/.gitignore")),
-            ("vendor/three.module.js", include_str!("../../../fixtures/harmonic-wonderland-v2/vendor/three.module.js")),
-            ("vendor/three.core.js", include_str!("../../../fixtures/harmonic-wonderland-v2/vendor/three.core.js")),
-            ("vendor/OrbitControls.js", include_str!("../../../fixtures/harmonic-wonderland-v2/vendor/OrbitControls.js")),
-            ("vendor/LICENSE-three.txt", include_str!("../../../fixtures/harmonic-wonderland-v2/vendor/LICENSE-three.txt")),
-            ("vendor/LICENSE-earcut.txt", include_str!("../../../fixtures/harmonic-wonderland-v2/vendor/LICENSE-earcut.txt")),
-        ]),
-        "harmonic-wonderland-v3" => Some(vec![
-            (".gitignore", include_str!("../../../fixtures/harmonic-wonderland-v3/.gitignore")),
-            ("README.md", include_str!("../../../fixtures/harmonic-wonderland-v3/README.md")),
-            ("avatar/CREDITS.md", include_str!("../../../fixtures/harmonic-wonderland-v3/avatar/CREDITS.md")),
-            ("avatar/vita-1.mjs", include_str!("../../../fixtures/harmonic-wonderland-v3/avatar/vita-1.mjs")),
-            ("avatar/vita-2.mjs", include_str!("../../../fixtures/harmonic-wonderland-v3/avatar/vita-2.mjs")),
-            ("avatar/vita-3.mjs", include_str!("../../../fixtures/harmonic-wonderland-v3/avatar/vita-3.mjs")),
-            ("avatar/vita.mjs", include_str!("../../../fixtures/harmonic-wonderland-v3/avatar/vita.mjs")),
-            ("vendor/BufferGeometryUtils.js", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/BufferGeometryUtils.js")),
-            ("vendor/GLTFLoader.js", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/GLTFLoader.js")),
-            ("vendor/LICENSE-earcut.txt", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/LICENSE-earcut.txt")),
-            ("vendor/LICENSE-three-vrm.txt", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/LICENSE-three-vrm.txt")),
-            ("vendor/LICENSE-three.txt", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/LICENSE-three.txt")),
-            ("vendor/OrbitControls.js", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/OrbitControls.js")),
-            ("vendor/SkeletonUtils.js", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/SkeletonUtils.js")),
-            ("vendor/three-vrm.module.min.js", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/three-vrm.module.min.js")),
-            ("vendor/three.core.js", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/three.core.js")),
-            ("vendor/three.module.js", include_str!("../../../fixtures/harmonic-wonderland-v3/vendor/three.module.js")),
-        ]),
+            (
+                "figurine.mjs",
+                include_str!("../../../fixtures/harmonic-wonderland-v2/figurine.mjs"),
+            ),
+        ])),
         _ => None,
     }
+}
+
+/// A showcase scaffold: the filename/body pairs unique to that show's fixture,
+/// plus the shared pinned three.js build.
+fn showcase_scaffold(
+    files: Vec<(&'static str, &'static str)>,
+) -> Vec<(&'static str, &'static str)> {
+    files.into_iter().chain(vendored_three_js_files()).collect()
+}
+
+/// The pinned three.js r187 build every showcase cell receives in `vendor/`:
+/// `three.module.js` re-exports `three.core.js`, so a page that ships one
+/// without the other renders nothing.
+fn vendored_three_js_files() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "vendor/three.module.js",
+            include_str!("../../../fixtures/vendor/three-r187/three.module.js"),
+        ),
+        (
+            "vendor/three.core.js",
+            include_str!("../../../fixtures/vendor/three-r187/three.core.js"),
+        ),
+        (
+            "vendor/OrbitControls.js",
+            include_str!("../../../fixtures/vendor/three-r187/OrbitControls.js"),
+        ),
+        (
+            "vendor/LICENSE-three.txt",
+            include_str!("../../../fixtures/vendor/three-r187/LICENSE-three.txt"),
+        ),
+        (
+            "vendor/LICENSE-earcut.txt",
+            include_str!("../../../fixtures/vendor/three-r187/LICENSE-earcut.txt"),
+        ),
+    ]
 }
 
 /// Why [`materialize_fixture`] failed. Callers map the variants onto their own

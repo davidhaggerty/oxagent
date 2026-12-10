@@ -1166,8 +1166,8 @@ pub fn harmonic_wonderland_benchmark() -> BenchmarkDefinition {
     BenchmarkDefinition {
         benchmark_id: HARMONIC_WONDERLAND_ID.to_string(),
         name: NAME.to_string(),
-        description: Some("Build an original musical exploration game around Vita; human review assesses creative identity, responsive movement, and how player choices shape sound and visuals.".to_string()),
-        version: 4,
+        description: Some("Build an original musical exploration game around a lead character the model authors itself; human review assesses creative identity, responsive movement, and how player choices shape sound and visuals.".to_string()),
+        version: 5,
         cell_concurrency: None,
         created_at: now,
         updated_at: now,
@@ -1179,7 +1179,7 @@ pub fn harmonic_wonderland_benchmark() -> BenchmarkDefinition {
             description: Some("Build a playable musical exploration game in harmonic-wonderland.html.".to_string()),
             prompt: include_str!("../../../prompts/harmonic-wonderland.md").trim_end().to_string(),
             fixture_kind: "workspace".to_string(),
-            fixture_ref: Some("fixtures/harmonic-wonderland-v3".to_string()),
+            fixture_ref: Some("fixtures/harmonic-wonderland".to_string()),
             allowed_tools: ["read", "grep", "glob", "edit", "write", "todo", "process_exec", "render_check", "view_image"]
                 .map(str::to_string)
                 .to_vec(),
@@ -1188,7 +1188,7 @@ pub fn harmonic_wonderland_benchmark() -> BenchmarkDefinition {
             scoring_rules: json!({ HUMAN_REVIEW_RULE: true }),
             max_iterations: Some(280),
             timeout_seconds: Some(5400),
-            protected_paths: vec![".git".to_string(), "vendor".to_string(), "avatar".to_string()],
+            protected_paths: vec![".git".to_string(), "vendor".to_string()],
             command_policy: visual_showcase_command_policy(),
             network_policy: NetworkPolicy { enabled: false },
             additional_write_roots: Vec::new(),

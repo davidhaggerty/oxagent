@@ -4847,26 +4847,15 @@ fn check_offline_showcase(id: &str) {
     let source = tempfile::tempdir().unwrap();
     let workspaces = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
-    let fixture_id = if id == HARMONIC_WONDERLAND_ID {
-        assert_eq!(benchmark.version, 4);
-        for requirement in [
-            "WASD to move Vita",
-            "./avatar/vita.mjs",
-            "two player choices",
-        ] {
+    if id == HARMONIC_WONDERLAND_ID {
+        assert_eq!(benchmark.version, 5);
+        for requirement in ["WASD", "A lead you build yourself", "two player choices"] {
             assert!(task.prompt.contains(requirement));
         }
-        assert!(task.protected_paths.iter().any(|p| p == "avatar"));
-        // Earlier fixtures must not shadow the idol or be modified.
-        materialize_fixture(id, None, source.path()).unwrap();
-        materialize_fixture("harmonic-wonderland-v2", None, source.path()).unwrap();
-        "harmonic-wonderland-v3"
-    } else {
-        id
-    };
+    }
     assert_eq!(
         materialize_absent_fixtures(&benchmark, source.path()).unwrap(),
-        [fixture_id]
+        [id]
     );
     let fixture = resolve_fixture_root(
         source.path(),
@@ -4881,7 +4870,7 @@ fn check_offline_showcase(id: &str) {
     let first = std::path::Path::new(&first.workspace_path);
     let second = std::path::Path::new(&second.workspace_path);
     let fixtures = artifacts::fixture_file_list(first, task.fixture_ref.as_deref());
-    let mut expected = vec![
+    let expected = vec![
         "README.md",
         "vendor/LICENSE-earcut.txt",
         "vendor/LICENSE-three.txt",
@@ -4889,29 +4878,6 @@ fn check_offline_showcase(id: &str) {
         "vendor/three.core.js",
         "vendor/three.module.js",
     ];
-    if id == HARMONIC_WONDERLAND_ID {
-        assert!(!source
-            .path()
-            .join("fixtures/harmonic-wonderland/figurine.mjs")
-            .exists());
-        assert!(source
-            .path()
-            .join("fixtures/harmonic-wonderland-v2/figurine.mjs")
-            .is_file());
-        expected.extend([
-            "avatar/CREDITS.md",
-            "avatar/vita-1.mjs",
-            "avatar/vita-2.mjs",
-            "avatar/vita-3.mjs",
-            "avatar/vita.mjs",
-            "vendor/BufferGeometryUtils.js",
-            "vendor/GLTFLoader.js",
-            "vendor/LICENSE-three-vrm.txt",
-            "vendor/SkeletonUtils.js",
-            "vendor/three-vrm.module.min.js",
-        ]);
-        expected.sort_unstable();
-    }
     assert_eq!(fixtures, expected);
     for path in &fixtures {
         assert_eq!(
@@ -4942,21 +4908,13 @@ fn check_offline_showcase(id: &str) {
     )
     .unwrap();
     assert!(capture.skipped.is_empty(), "{:?}", capture.skipped);
-    let mut expected = vec![
+    let expected = vec![
         (entry.as_str(), false),
         ("src/main.js", false),
         ("vendor/three.module.js", true),
         ("vendor/three.core.js", true),
         ("vendor/OrbitControls.js", true),
     ];
-    if id == HARMONIC_WONDERLAND_ID {
-        expected.extend(
-            fixtures
-                .iter()
-                .filter(|p| p.starts_with("avatar/"))
-                .map(|p| (p.as_str(), true)),
-        );
-    }
     for (path, fixture) in expected {
         assert!(capture
             .files
@@ -4983,7 +4941,6 @@ fn offline_showcase_ships_the_two_file_build_its_brief_names() {
         ABYSSAL_BLOOM_ID,
         HARMONIC_WONDERLAND_ID,
         "harmonic-wonderland-v2",
-        "harmonic-wonderland-v3",
     ] {
         let files = crate::fixture_scaffold_files(id).expect("a scaffold ships this fixture");
         let vendored = |name: &str| {

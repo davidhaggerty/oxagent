@@ -183,7 +183,7 @@ what the installed build supports.
 | `jade-pagoda-garden` | 1 | Building an interactive garden, judged by a person |
 | `clockwork-cascade` | 1 | Building an animated Three.js marble machine; see the [task guide](clockwork-cascade-benchmark.md) |
 | `abyssal-bloom` | 1 | Building a living, explorable Three.js reef; see the [task guide](abyssal-bloom-benchmark.md) |
-| `harmonic-wonderland` | 1 | Building an original musical game with WASD exploration and the supplied Vita rig; see the [task guide](harmonic-wonderland-benchmark.md) |
+| `harmonic-wonderland` | 1 | Building an original musical game with WASD exploration around a character the model authors itself; see the [task guide](harmonic-wonderland-benchmark.md) |
 
 Each run keeps a copy of its suite definition and works in separate task
 folders. One sample per task and model is the default. Repeated samples give a

@@ -1,13 +1,13 @@
 # Harmonic Wonderland benchmark
 
-The public OxMark template for building an original musical exploration game starring Vita. See the [candidate brief](../prompts/harmonic-wonderland.md) and [offline fixture](../fixtures/harmonic-wonderland-v3/README.md).
+The public OxMark template for building an original musical exploration game around a lead character the model authors itself. See the [candidate brief](../prompts/harmonic-wonderland.md) and [offline fixture](../fixtures/harmonic-wonderland/README.md).
 
 | Contract | Value |
 |---|---|
-| Template / version | `harmonic-wonderland` / 4 |
+| Template / version | `harmonic-wonderland` / 5 |
 | Task | `harmonic-wonderland:musical_fantasy_world` |
 | Entry point | `harmonic-wonderland.html` at the cell root |
-| Dependencies | Vendored Three.js r187, optional OrbitControls, and the supplied Vita virtual idol rig; no network |
+| Dependencies | Vendored Three.js r187 and optional OrbitControls; the lead, art and motion are authored in code; no network |
 | Verdict | Human review only; one render-check nudge, no automated score |
 
 Create and run the public template:
@@ -18,14 +18,15 @@ oxagent benchmark run harmonic-wonderland --in-process --samples 1 --cell-concur
   --agent LOCAL_PROFILE --agent CLOUD_PROFILE
 ```
 
-Saved definitions with runs are immutable. If the canonical ID is already in use locally, create a local copy of the same template with `--new-id harmonic-wonderland-v4` and run that ID instead. This does not add another public template. Keep historical variants separate when comparing results.
+Saved definitions with runs are immutable. If the canonical ID is already in use locally, create a local copy of the same template with `--new-id harmonic-wonderland-v5` and run that ID instead. This does not add another public template. Keep historical variants separate when comparing results.
 
-Revision 4 fixes Vita and WASD movement but leaves the setting, camera, traversal details, musical language, and signature mechanic to the candidate. It reuses the offline fixture from revision 3: [Vita](../fixtures/harmonic-wonderland-v3/avatar/CREDITS.md) is a CC0 virtual idol from the VRoid Project. The fixture contains no world, soundtrack, or game loop. The garden below is only one reference, not the target to reproduce.
+Revision 5 fixes WASD movement, the pinned three.js build, and the demand that the playable lead be authored in code; the setting, character, camera, traversal details, musical language, and signature mechanic stay with the candidate. The fixture ships the vendored library and nothing else — no model, rig, or textures — so a supplied cast cannot carry a cell. The garden below is only one reference, not the target to reproduce.
 
 Review at a common viewport and comparable volume:
 
-- **Creative identity:** Is there a distinct premise and a coherent visual and musical language? Judge how Vita is framed and animated, not the supplied model.
-- **Exploration:** Does WASD give responsive control over Vita? Does moving through the space change what the player can discover or do?
+- **Creative identity:** Is there a distinct premise and a coherent visual and musical language? Judge the character the model built and how it is framed and animated.
+- **Exploration:** Does WASD give responsive control over the lead? Does moving through the space change what the player can discover or do?
+- **The lead:** Does the character read as anime-styled and deliberate — silhouette, face, costume, hair and cloth — with walk, run, jump and idle poses that hold up, or does it read as a placeholder capsule?
 - **Expressive play:** Try two deliberate choices. Are their audible and visible outcomes meaningfully different? Can you make the payoff happen yourself? More regions, pickups, or effects are not points on their own.
 - **Usability:** Does audio unlock reliably? Can you take over the demo and reset for a comparable replay? Does the game stay playable while muted?
 
@@ -39,7 +40,7 @@ The [reference implementation](../examples/harmonic-wonderland/harmonic-wonderla
 python3 -m http.server 4173 --bind 127.0.0.1
 ```
 
-Open `http://127.0.0.1:4173/examples/harmonic-wonderland/harmonic-wonderland.html` in a WebGL 2 browser. Click **Enable audio**, then use WASD or arrow keys to walk, Shift to run, Space to jump, and E to resonate near an instrument. Drag to orbit and scroll to zoom. Vita is the playable lead; the regional guardian figurines remain part of the scenery. Follow the path from the Petal Overture through the Tideglass Pools and Prism Conservatory; collect the three motifs by interacting, then approach the Crown. **Play tour** resets the simulation and takes the same route with cinematic camera cues. Movement, jump, interact, or camera input gives control back to you. **Reset** returns to the garden entrance and preserves audio preferences.
+Open `http://127.0.0.1:4173/examples/harmonic-wonderland/harmonic-wonderland.html` in a WebGL 2 browser. Click **Enable audio**, then use WASD or arrow keys to walk, Shift to run, Space to jump, and E to resonate near an instrument. Drag to orbit and scroll to zoom. The playable lead is authored by the reference build itself, in [character.mjs](../examples/harmonic-wonderland/character.mjs). Follow the path from the Petal Overture through the Tideglass Pools and Prism Conservatory; collect the three motifs by interacting, then approach the Crown. **Play tour** resets the simulation and takes the same route with cinematic camera cues. Movement, jump, interact, or camera input gives control back to you. **Reset** returns to the garden entrance and preserves audio preferences.
 
 ### How the reference makes music
 

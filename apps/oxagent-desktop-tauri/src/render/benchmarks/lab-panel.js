@@ -170,7 +170,7 @@ export function benchmarkWelcome() {
     <div class="benchmark-welcome-actions">
       <button type="button" data-action="create-example"><strong>Starter suite</strong><small>A compact general evaluation</small></button>
       <button type="button" data-action="create-template-benchmark" data-template="jade-pagoda-garden"><strong>Jade pagoda</strong><small>One art brief, several models — build an orbitable voxel diorama, then compare</small></button>
-      <button type="button" data-action="create-template-benchmark" data-template="harmonic-wonderland"><strong>Harmonic wonderland</strong><small>A playable musical world — third-person heroine, procedural score, human review</small></button>
+      <button type="button" data-action="create-template-benchmark" data-template="harmonic-wonderland"><strong>Harmonic wonderland</strong><small>A playable musical world — a lead you build in code, procedural score, human review</small></button>
       <button type="button" data-action="create-template-benchmark" data-template="abyssal-bloom"><strong>Abyssal bloom</strong><small>A living reef — procedural ecology, interaction, and observation</small></button>
       <button type="button" data-action="create-template-benchmark" data-template="clockwork-cascade"><strong>Clockwork cascade</strong><small>An animated marble machine — motion, mechanics, and spatial coherence</small></button>
       <button type="button" data-action="create-python-benchmark"><strong>Python coding</strong><small>Implementation and verification tasks</small></button>

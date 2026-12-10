@@ -1,6 +1,6 @@
-import * as T from '../../fixtures/harmonic-wonderland-v3/vendor/three.module.js';
+import * as T from '../../fixtures/vendor/three-r187/three.module.js';
 import {sin,cos,PI,TAU,abs,hypot,clamp,group,mesh,seeded} from './geometry.mjs';
-import {loadVita} from '../../fixtures/harmonic-wonderland-v3/avatar/vita.mjs';
+import {createHero} from './character.mjs';
 import {height,wetAt,regions,regionAt,scenery,crownPosition} from './scenery.mjs';
 import {Score} from './score.mjs';
 import {arrangements,beatAt} from './harmony.mjs';
@@ -15,7 +15,7 @@ const scene=new T.Scene(), camera=new T.PerspectiveCamera(51,1,.075,205);
 scene.fog=new T.FogExp2('#776984',.027);
 const hemi=new T.HemisphereLight('#ffe3cf','#515175',1.87), sun=new T.DirectionalLight('#ffdfb8',2.4), rim=new T.DirectionalLight('#9edcda',.84);
 sun.position.set(-26,31,-22);rim.position.set(14,9,18);scene.add(hemi,sun,rim);
-const player=await loadVita(scene);
+const player=createHero(scene);
 const world=scenery(scene), score=new Score();
 const shadowMat=new T.ShaderMaterial({transparent:true,depthWrite:false,uniforms:{strength:{value:.48}},
  vertexShader:'varying vec2 v;void main(){v=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',

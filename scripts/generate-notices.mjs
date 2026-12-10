@@ -97,7 +97,9 @@ try {
     harvest(path.join(app, "src-tauri/Cargo.toml"), path.join(temporary, "desktop.json"), false),
   ];
   const frontend = readFileSync(path.join(app, "src/frontend-notices.txt"), "utf8");
-  const fixtureVendor = path.join(root, "fixtures/jade-pagoda-garden/vendor");
+  // Every showcase scaffold's vendor files come from this one shared copy; a
+  // per-showcase tree would let each fixture ship its own revision.
+  const fixtureVendor = path.join(root, "fixtures/vendor/three-r187");
   const rule = "─".repeat(72);
   const fixtureNotices = [
     ["Three.js r187 — https://github.com/mrdoob/three.js", "LICENSE-three.txt"],

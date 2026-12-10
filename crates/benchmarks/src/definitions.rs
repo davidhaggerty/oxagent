@@ -866,9 +866,9 @@ fn visual_showcase_command_policy() -> CommandPolicy {
 /// rather than graded.
 ///
 /// The deliverable is ONE `pagoda.html` — a procedurally built voxel diorama,
-/// orbitable in the page, importing three.js from the vendored copy the task's
-/// fixture puts in the cell (`fixtures/jade-pagoda-garden/vendor/`), so neither
-/// the cell nor the render check ever needs the network. There is no grader and
+/// orbitable in the page, importing three.js from the vendored r187 build every
+/// showcase scaffold writes into the cell, so neither the cell nor the render
+/// check ever needs the network. There is no grader and
 /// no verification command:
 /// the cell runs to completion and the operator rates it on `human_review`
 /// (schema v92's review columns), because "is this beautiful, legible voxel

@@ -1,5 +1,5 @@
 import * as T from 'three';
-import {OrbitControls} from '../../fixtures/abyssal-bloom/vendor/OrbitControls.js';
+import {OrbitControls} from '../../fixtures/vendor/three-r187/OrbitControls.js';
 
 const $ = (s) => document.querySelector(s);
 const V = (x=0,y=0,z=0) => new T.Vector3(x,y,z);

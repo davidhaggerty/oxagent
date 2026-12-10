@@ -15,6 +15,7 @@ pub mod failover;
 pub mod fd;
 pub mod features;
 pub mod goal;
+pub mod instructions;
 pub mod local_provider;
 pub mod model_catalog;
 pub mod output_guard;

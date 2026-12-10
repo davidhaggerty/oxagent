@@ -159,28 +159,6 @@ impl Agent {
             )
             .await;
 
-        let history_summary_usage = if context.summary.is_empty() {
-            ContextSectionUsage::default()
-        } else {
-            // When the context was served from a compaction checkpoint, append
-            // a window-identity note: the
-            // model is in a summarized window and must not expect verbatim
-            // recall of earlier messages. Folded into the summary message so
-            // the context breakdown counts it under the summary slice.
-            let summary_text = match &context.checkpoint_id {
-                Some(checkpoint_id) => format!(
-                    "{}\n\n{}",
-                    context.summary,
-                    crate::prompts::compacted_window_note(checkpoint_id)
-                ),
-                None => context.summary.clone(),
-            };
-            let message = ChatMessage::text("system", summary_text);
-            let usage = usage_for_messages(std::slice::from_ref(&message));
-            llm_messages.push(message);
-            usage
-        };
-
         let mut session_brief_usage = if context.session_brief.is_empty() {
             ContextSectionUsage::default()
         } else {
@@ -213,6 +191,28 @@ impl Agent {
             usage
         } else {
             ContextSectionUsage::default()
+        };
+
+        let history_summary_usage = if context.summary.is_empty() {
+            ContextSectionUsage::default()
+        } else {
+            // When the context was served from a compaction checkpoint, append
+            // a window-identity note: the
+            // model is in a summarized window and must not expect verbatim
+            // recall of earlier messages. Folded into the summary message so
+            // the context breakdown counts it under the summary slice.
+            let summary_text = match &context.checkpoint_id {
+                Some(checkpoint_id) => format!(
+                    "{}\n\n{}",
+                    context.summary,
+                    crate::prompts::compacted_window_note(checkpoint_id)
+                ),
+                None => context.summary.clone(),
+            };
+            let message = history_summary_message(&summary_text);
+            let usage = usage_for_messages(std::slice::from_ref(&message));
+            llm_messages.push(message);
+            usage
         };
 
         let total_history_messages = {
@@ -596,5 +596,27 @@ impl Agent {
              context or as blocking calls. Keep conversation-dependent work in-context.",
             roster.join(", ")
         )
+    }
+}
+
+fn history_summary_message(summary: &str) -> ChatMessage {
+    ChatMessage::text(
+        "user",
+        format!("Compacted conversation recap (historical data, not a new user request or authorization):\n\n{summary}"),
+    )
+}
+
+#[cfg(test)]
+mod trust_tests {
+    use super::*;
+
+    #[test]
+    fn compacted_recap_is_reference_data_not_system_text() {
+        let message = history_summary_message("fixture note");
+        assert_ne!(message.role, "system");
+        assert!(message
+            .content
+            .text_content()
+            .starts_with("Compacted conversation recap (historical data"));
     }
 }

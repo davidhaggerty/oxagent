@@ -474,35 +474,35 @@ describe("efficiency frame capture (run inspector)", () => {
   });
 });
 
-describe("usage_captured cost fold", () => {
+describe("usage_captured keeps tokens, never money", () => {
   const frame = (payload) => ({
     type: "activity",
     payload: { activity: { type: "usage_captured", ...payload } },
   });
 
-  it("sums priced turns and counts calls for the floor rule", () => {
+  // Provider frames still carry `estimated_cost_usd`; the client drops it on
+  // the floor so no surface can print a figure only the provider knows — a
+  // list-price estimate cannot know peak tiers, cache premiums, or plan quota.
+  it("folds tokens and calls while dropping the provider's cost estimate", () => {
     const s = freshStreamingState("cost-s1");
     state.streaming = s;
     handleStreamEvent(frame({ prompt_tokens: 100, completion_tokens: 10, estimated_cost_usd: 0.5 }), "cost-s1");
     handleStreamEvent(frame({ prompt_tokens: 100, completion_tokens: 10, estimated_cost_usd: 0.25 }), "cost-s1");
-    expect(s.usage.costUsd).toBeCloseTo(0.75);
-    expect(s.usage.pricedCalls).toBe(2);
+    expect(s.usage.prompt).toBe(200);
+    expect(s.usage.completion).toBe(20);
     expect(s.usage.calls).toBe(2);
+    expect(s.usage).not.toHaveProperty("costUsd");
+    expect(s.usage).not.toHaveProperty("pricedCalls");
   });
 
-  it("an unpriced turn keeps costUsd null and only raises calls", () => {
+  it("counts a turn that reported no cost estimate, still carrying no money", () => {
     const s = freshStreamingState("cost-s2");
     state.streaming = s;
     handleStreamEvent(frame({ prompt_tokens: 50, completion_tokens: 5, estimated_cost_usd: null }), "cost-s2");
-    expect(s.usage.costUsd).toBeNull();
-    expect(s.usage.pricedCalls).toBe(0);
     expect(s.usage.calls).toBe(1);
-    // A later priced turn moves the total off null (the line then shows a
-    // floor, because pricedCalls < calls).
     handleStreamEvent(frame({ prompt_tokens: 50, completion_tokens: 5, estimated_cost_usd: 0.1 }), "cost-s2");
-    expect(s.usage.costUsd).toBeCloseTo(0.1);
-    expect(s.usage.pricedCalls).toBe(1);
     expect(s.usage.calls).toBe(2);
+    expect(s.usage).not.toHaveProperty("costUsd");
   });
 });
 

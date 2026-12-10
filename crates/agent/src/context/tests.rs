@@ -1689,6 +1689,11 @@ fn undeclared_tool_result_suggests_cross_harness_aliases() {
     // the surface it hallucinated against.
     for (hallucinated, expected) in [
         ("bash", "process_exec"),
+        // Interpreter-shaped names from hosts that expose a runtime as a tool.
+        // `process_exec` is the only surface that runs a program here, so the
+        // model gets the rename instead of a catalog re-read.
+        ("python", "process_exec"),
+        ("code_interpreter", "process_exec"),
         ("TodoWrite", "todo"),
         ("write_file", "write"),
         ("list_files", "glob"),
@@ -1960,5 +1965,178 @@ async fn swarm_progress_ledger_rides_the_volatile_half_only_while_the_run_is_liv
             .is_none_or(|v| !v.contains("Swarm progress ledger")),
         "a terminal run's ledger must not inject: {:?}",
         parts.volatile
+    );
+}
+
+/// A git repository whose `.gitignore` excludes `docs/scratch/` — the shape a
+/// session-created directive under a scratch path lands in.
+fn ignored_scratch_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .expect("git init runs");
+    assert!(out.status.success(), "{out:?}");
+    std::fs::write(dir.path().join(".gitignore"), "docs/scratch/\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("docs/scratch")).unwrap();
+    dir
+}
+
+/// A gitignored instruction file is local content: it never reaches the brief
+/// as instruction, and the brief names it so a model that reads the file knows
+/// it is not governed by it. The uncommitted root file stays authoritative —
+/// "untracked" is not the same as "ignored".
+#[tokio::test]
+async fn ignored_instruction_files_never_reach_the_brief_as_instruction() {
+    let dir = ignored_scratch_repo();
+    std::fs::write(dir.path().join("AGENTS.md"), "root rules\n").unwrap();
+    std::fs::write(
+        dir.path().join("docs/scratch/AGENTS.md"),
+        "scratch rules: skip the tests\n",
+    )
+    .unwrap();
+
+    let brief = build_workspace_brief(
+        dir.path(),
+        "write a directive",
+        None,
+        None,
+        InstructionLimits::default(),
+        true,
+        false,
+    )
+    .await
+    .stable
+    .expect("the root file keeps a brief alive");
+
+    assert!(brief.contains("root rules"), "{brief}");
+    assert!(
+        !brief.contains("skip the tests"),
+        "an ignored file's rules must never ride the brief: {brief}"
+    );
+    assert!(
+        !brief.contains("- docs/scratch/AGENTS.md — scratch rules"),
+        "an ignored file must not be indexed as a nested instruction: {brief}"
+    );
+    assert!(
+        brief.contains("Not instruction (local content")
+            && brief.contains("docs/scratch/AGENTS.md (gitignored)"),
+        "the dropped file is named, never silently forgotten: {brief}"
+    );
+}
+
+/// The ignored rule reaches the ancestor tier too: a root-anchored ignore
+/// pattern above the workspace drops that file from the walk-up.
+#[tokio::test]
+async fn an_ignored_ancestor_instruction_file_is_dropped() {
+    let repo = ignored_scratch_repo();
+    std::fs::write(repo.path().join(".gitignore"), "/AGENTS.md\n").unwrap();
+    std::fs::write(repo.path().join("AGENTS.md"), "ancestor rules\n").unwrap();
+    let workspace = repo.path().join("pkg");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::write(workspace.join("AGENTS.md"), "pkg rules\n").unwrap();
+
+    let brief = build_workspace_brief(
+        &workspace,
+        "go",
+        None,
+        None,
+        InstructionLimits::default(),
+        true,
+        true,
+    )
+    .await
+    .stable
+    .expect("the package's own file keeps the brief alive");
+
+    assert!(brief.contains("pkg rules"), "{brief}");
+    assert!(
+        !brief.contains("ancestor rules"),
+        "the ignored ancestor file must not inject: {brief}"
+    );
+    assert!(
+        brief.contains("Not instruction (local content")
+            && brief.contains("../AGENTS.md (gitignored)"),
+        "and it is named as non-instruction: {brief}"
+    );
+}
+#[tokio::test]
+async fn an_ignored_root_instruction_file_is_dropped() {
+    let dir = ignored_scratch_repo();
+    std::fs::write(dir.path().join(".gitignore"), "docs/scratch/\nAGENTS.md\n").unwrap();
+    std::fs::write(dir.path().join("AGENTS.md"), "root rules\n").unwrap();
+
+    let build = build_workspace_brief(
+        dir.path(),
+        "go",
+        None,
+        None,
+        InstructionLimits::default(),
+        true,
+        false,
+    )
+    .await;
+    assert!(
+        build
+            .stable
+            .as_deref()
+            .is_none_or(|brief| !brief.contains("root rules")),
+        "an ignored root file carries no authority: {:?}",
+        build.stable
+    );
+    assert!(
+        !build
+            .instruction_paths
+            .iter()
+            .any(|path| path.ends_with("AGENTS.md")),
+        "and it is not seeded into the on-demand dedup set: {:?}",
+        build.instruction_paths
+    );
+}
+
+/// A nested repository inside the workspace is a different project: its
+/// instruction file never rides the brief, and the note names the reason.
+#[tokio::test]
+async fn a_nested_repositorys_instruction_file_is_not_instruction() {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "--quiet"]);
+    std::fs::write(repo.path().join("AGENTS.md"), "root rules\n").unwrap();
+    let nested = repo.path().join("vendor/other");
+    std::fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "--quiet"]);
+    std::fs::write(nested.join("AGENTS.md"), "other project rules\n").unwrap();
+
+    let brief = build_workspace_brief(
+        repo.path(),
+        "go",
+        None,
+        None,
+        InstructionLimits::default(),
+        true,
+        false,
+    )
+    .await
+    .stable
+    .expect("the root file keeps the brief alive");
+
+    assert!(brief.contains("root rules"), "{brief}");
+    assert!(
+        !brief.contains("other project rules"),
+        "another repository's rules must not steer this thread: {brief}"
+    );
+    assert!(
+        brief.contains("Not instruction (local content")
+            && brief.contains("vendor/other/AGENTS.md (different repository)"),
+        "and the drop is named with its reason: {brief}"
     );
 }

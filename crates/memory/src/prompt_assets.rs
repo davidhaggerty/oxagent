@@ -335,7 +335,7 @@ pub const BUILTIN_PROMPT_ASSETS: &[BuiltinPromptAsset] = &[
         id: "runtime/swarm-worker",
         kind: "runtime",
         name: "Swarm worker persona",
-        description: "Role contract prepended to every Grug child's task message: execute the bounded task, treat the task text as a binding contract, own the implementation inside it.",
+        description: "Role contract prepended to every Grug child's task message: execute the bounded task, treat the task text as a binding contract, own the implementation inside it. The `{seat_contract}` placeholder is filled per seat at composition — a worktree child, a read-only child, and a direct-write child are told the workspace each one actually has.",
         source_path: "prompts/swarm-worker.md",
         body: include_str!("../../../prompts/swarm-worker.md"),
     },

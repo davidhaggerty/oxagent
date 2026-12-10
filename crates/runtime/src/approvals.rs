@@ -41,13 +41,14 @@ use shared::types::{prefix_matches_command, AgentCommandApproval, AgentCommandAp
 /// ran unattended; the approval surface (`GET …/approvals`, run receipts)
 /// reads it like any operator approval.
 ///
-/// `question` rows are the one exception: they are resolved **Denied** with
+/// `question` rows are not auto-approved: they are resolved **Denied** with
 /// [`shared::types::UNATTENDED_QUESTION_RESOLVED_BY`] instead of Approved. The
 /// question tool reads the operator's answer from `resolved_by`, so an
 /// auto-approve would hand the model a fabricated reply ("Operator answered:
 /// cli --yes"). Under a bypass mode whose premise is that nobody is watching,
 /// the model must be told nobody is watching — the denial marker routes to
 /// "state your assumption and proceed" guidance rather than an error.
+/// Explicit one-time operator approvals are refused without parking.
 #[derive(Debug)]
 pub struct AutoApproveBroker {
     store: std::sync::Arc<memory::Store>,
@@ -92,6 +93,16 @@ impl tools::ToolApprovalBroker for AutoApproveBroker {
         approval: AgentCommandApproval,
     ) -> Result<AgentCommandApproval> {
         self.approve(approval).await
+    }
+
+    async fn request_operator_approval(
+        &self,
+        _approval: AgentCommandApproval,
+    ) -> Result<AgentCommandApproval> {
+        Err(Error::Tool(
+            "This action needs one-time operator approval; --yes/--full-access cannot approve it. Use an interactive approval session."
+                .to_string(),
+        ))
     }
 
     async fn request_command_approvals(
@@ -294,6 +305,30 @@ mod tests {
         assert_eq!(arity_prefix("git commit -m"), "git commit -m *");
         assert_eq!(arity_prefix("npm run build"), "npm run build *");
         assert_eq!(arity_prefix("rg pattern"), "rg pattern *");
+    }
+
+    #[tokio::test]
+    async fn cli_auto_approval_cannot_supply_a_one_time_operator_decision() {
+        use tools::ToolApprovalBroker;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = memory::Store::open_sqlite(dir.path().join("memory.db"))
+            .await
+            .unwrap();
+        let broker = AutoApproveBroker::new(store);
+        let approval = AgentCommandApproval::pending(
+            "fixture",
+            "run",
+            "call",
+            "project_memory",
+            "fixture instruction",
+            "durable instruction write",
+        );
+        let error = broker
+            .request_operator_approval(approval)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("one-time operator approval"));
     }
 
     #[tokio::test]

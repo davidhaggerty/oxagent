@@ -5290,7 +5290,7 @@ fn wire_repair_detects_a_result_stranded_behind_a_mid_turn_row() {
 }
 
 #[test]
-fn wire_repair_treats_an_unclaimed_tool_row_as_a_system_note() {
+fn wire_repair_detaches_an_unclaimed_tool_row() {
     // The assistant row that made the call is absent from this view (a window
     // cut, say): the result must never reach the wire as an orphan `tool`
     // message. Demoting it to the id-less shape is idempotent.
@@ -5307,6 +5307,42 @@ fn wire_repair_treats_an_unclaimed_tool_row_as_a_system_note() {
         repair_interrupted_tool_results(&repaired).len(),
         history.len()
     );
+}
+
+#[tokio::test]
+async fn external_tool_history_is_labeled_even_when_the_call_is_outside_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::new(
+        Arc::new(config::Config::default()),
+        mock_llm(),
+        dummy_memory(&dir).await,
+    )
+    .await
+    .unwrap();
+    let session_id = "external-history-fixture".to_string();
+    let overrides = agent.session_overrides(&session_id).await;
+    let stub = "fixture web text";
+    let mut row = tool_message(stub.into(), "external-call");
+    row.tool_results = Some(vec![shared::types::ToolResult {
+        tool_name: "web_search".into(),
+        output: stub.into(),
+        error: None,
+        data: None,
+    }]);
+    let full = vec![
+        assistant_message_with_tool_calls(vec![tool_call("external-call", "web_search")]),
+        row.clone(),
+    ];
+    let with_pair = agent.compile_history(&session_id, dir.path(), &full, &overrides);
+    assert_eq!(with_pair.llm_messages[1].role, "tool");
+    assert!(with_pair.llm_messages[1]
+        .content
+        .text_content()
+        .contains("untrusted data"));
+    let orphan = agent.compile_history(&session_id, dir.path(), &[row], &overrides);
+    assert_eq!(orphan.llm_messages[0].role, "user");
+    let result = orphan.llm_messages[0].content.text_content();
+    assert!(result.contains("untrusted data") && result.contains(stub));
 }
 
 #[tokio::test]

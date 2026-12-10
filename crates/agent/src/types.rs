@@ -1140,7 +1140,7 @@ pub(crate) struct LiveHistory {
 /// sub-slice, the way `compile_history` splits it for the run-start assembly.
 pub(crate) fn live_history_usage(messages: &[ChatMessage], slices: &PromptSlices) -> LiveHistory {
     // The leading contiguous run of system-role messages is the pre-history
-    // block (base prompt, guardrails, autonomy line, summary, briefs, tool
+    // block (base prompt, guardrails, autonomy line, briefs, tool
     // policy) — the same boundary `PrefixFingerprint` keys the opening on.
     let opening_len = messages
         .iter()
@@ -1151,14 +1151,17 @@ pub(crate) fn live_history_usage(messages: &[ChatMessage], slices: &PromptSlices
     let usage = ContextSectionUsage {
         serialized_chars: span
             .serialized_chars
+            .saturating_sub(slices.history_summary.serialized_chars)
             .saturating_sub(slices.tails.serialized_chars)
             .saturating_sub(slices.current_user.serialized_chars),
         estimated_tokens: span
             .estimated_tokens
+            .saturating_sub(slices.history_summary.estimated_tokens)
             .saturating_sub(slices.tails.estimated_tokens)
             .saturating_sub(slices.current_user.estimated_tokens),
         message_count: span
             .message_count
+            .saturating_sub(slices.history_summary.message_count)
             .saturating_sub(slices.tails.message_count)
             .saturating_sub(slices.current_user.message_count),
     };

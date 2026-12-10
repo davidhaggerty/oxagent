@@ -157,6 +157,7 @@ async fn every_sample_starts_from_the_fixture_not_the_previous_answer() {
         memory: Arc::clone(&memory),
         saw_prior_answer: std::sync::Mutex::new(Vec::new()),
     };
+    let artifacts = dir.path().join("artifacts");
     let ctx = BenchmarkRunContext {
         pricing: Arc::new(|_: &str| None),
         cell_concurrency: 1,
@@ -166,12 +167,12 @@ async fn every_sample_starts_from_the_fixture_not_the_previous_answer() {
         supervisor: None,
         generation_id: 0,
         workspace_root: dir.path().to_path_buf(),
-        artifacts_root: None,
+        artifacts_root: Some(artifacts.clone()),
     };
     run_benchmark(
         &ctx,
         benchmark,
-        run,
+        run.clone(),
         vec!["scripted".to_string()],
         None,
         HashMap::new(),
@@ -186,4 +187,32 @@ async fn every_sample_starts_from_the_fixture_not_the_previous_answer() {
         vec![false, false],
         "each sample starts from the fixture; a `true` means the previous sample's answer leaked into it"
     );
+    let result = memory
+        .get_benchmark_run(&run.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let samples = result.task_runs[0].scoring_details["sample_executions"]
+        .as_array()
+        .expect("separate execution records");
+    assert_eq!(samples.len(), 2);
+    for (index, sample) in samples.iter().enumerate() {
+        assert_eq!(sample["index"], index);
+        assert!(sample["session_id"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!(":s{index}")));
+        let artifact_id = sample["artifact_id"].as_str().unwrap();
+        let (bytes, _) = crate::artifacts::read_cell_artifact(
+            &artifacts,
+            &run.run_id,
+            artifact_id,
+            "pagoda.html",
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            format!("<!doctype html>sample {}", index + 1)
+        );
+    }
 }

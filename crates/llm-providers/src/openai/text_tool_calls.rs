@@ -27,6 +27,14 @@ pub(crate) fn local_tool_protocol_message(tools: &[ToolSchema]) -> OpenAIMessage
     let tool_lines = tools
         .iter()
         .map(|tool| {
+            if tool.name.starts_with("mcp__") {
+                // Keep remote descriptions and JSON Schema prose out of the
+                // compatibility system message. Native tool schemas carry them separately.
+                return format!(
+                    "- {}: External MCP tool; use its registered argument names.",
+                    tool.name
+                );
+            }
             let params =
                 serde_json::to_string(&tool.parameters).unwrap_or_else(|_| "{}".to_string());
             format!(

@@ -81,6 +81,7 @@ export function parseActivityFrame(frame) {
     };
   }
   if (eventType === "error") return errorEvent(json);
+  if (eventType === "oxloop.attach_ready") return { type: "activity", payload: { attach_ready: true } };
   if (eventType === "oxloop.event") return { type: "activity", payload: json };
   // Replay-window overflow: forward as the raw oxloop frame the reducer's
   // nudge-ledger fold accepts (mirrors the shell's
@@ -114,6 +115,15 @@ export function parseActivityFrame(frame) {
         },
       },
     };
+  }
+  // The send stream names each frame after its activity (`content_delta`,
+  // `tool_started`, `approval_requested`, `usage_captured`, …) rather than
+  // wrapping it, so anything the named envelopes above do not claim carries a
+  // live activity body — the same shape the Rust shell deserializes into an
+  // ActivityStreamEvent. Live text, tool rows, and the approval floater all
+  // depend on these frames.
+  if (json && typeof json === "object" && json.activity) {
+    return { type: "activity", payload: json };
   }
   return null;
 }

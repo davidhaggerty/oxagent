@@ -2080,6 +2080,7 @@ mod tests {
     /// not a child; session + run = the parent session and the swarm run).
     fn parent_activity_envelope(session: &str, run: &str, activity: serde_json::Value) -> Vec<u8> {
         serde_json::to_vec(&shared::activity::AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 1,
             session_id: session.into(),
@@ -2104,6 +2105,7 @@ mod tests {
         activity: serde_json::Value,
     ) -> Vec<u8> {
         serde_json::to_vec(&shared::activity::AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 7,
             session_id: child_session.into(),

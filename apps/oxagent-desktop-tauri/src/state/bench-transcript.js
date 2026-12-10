@@ -20,6 +20,7 @@ import { state } from "./core.js";
 import { fetchSessionHistory, getActiveRun } from "../api.js";
 import { attachRunStream, clearAttachFailure, clearStream, streamFor } from "./streaming.js";
 import { requestRender } from "./render-scheduling.js";
+import { notifyPanelScopeChanged } from "./panel-session.js";
 
 /// A watching pane polls the run's own liveness. 3 s matches the background
 /// refresh cadence the rest of the shell uses for run state; the poll only runs
@@ -39,14 +40,17 @@ const LIVE_START_MISSES = 20;
 let watchTimer = null;
 let watchSessionId = null;
 let watchMisses = 0;
+let transcriptGeneration = 0;
 
 /// Open a cell's transcript in the Bench pane and start reading it. `title` and
 /// `meta` come from the row that opened it (the task and the model), so the pane
 /// names the cell before any fetch lands.
 /// `runLive` is the opening row's own claim that this cell is running right now.
-export function openBenchmarkTranscript({ sessionId, title = "", meta = "", runLive = false } = {}) {
+export function openBenchmarkTranscript({ sessionId, title = "", meta = "", runLive = false, samples = 1 } = {}) {
   if (!sessionId) return;
   stopBenchTranscriptWatch();
+  watchMisses = 0;
+  transcriptGeneration += 1;
   // Opening a cell IS the retry: a subscribe that failed earlier in this
   // session (a bridge hiccup, a gateway restart mid-run) must not leave the
   // pane permanently feedless — the operator asking for the transcript again
@@ -54,6 +58,7 @@ export function openBenchmarkTranscript({ sessionId, title = "", meta = "", runL
   clearAttachFailure(sessionId);
   state.benchTranscript = {
     sessionId,
+    samples: /:s\d+$/.test(sessionId) && Number.isInteger(samples) ? Math.max(1, Math.min(8, samples)) : 1,
     title,
     meta,
     messages: [],
@@ -71,6 +76,10 @@ export function openBenchmarkTranscript({ sessionId, title = "", meta = "", runL
     // row's claim is enough to start looking.
     runLive,
   };
+  // Opening a cell moves the dock's Explorer onto THAT cell's workspace
+  // (state/panel-session.js): its tree, viewer, and diff scopes belong to the
+  // cell's fixture copy now, not the thread's repo.
+  notifyPanelScopeChanged();
   requestRender();
   if (runLive) startBenchTranscriptWatch(sessionId);
   void readBenchmarkTranscript(sessionId);
@@ -79,6 +88,9 @@ export function openBenchmarkTranscript({ sessionId, title = "", meta = "", runL
 /// Re-read a cell's history, then attach its live run if it still has one.
 export async function readBenchmarkTranscript(sessionId) {
   if (!sessionId) return;
+  const generation = transcriptGeneration;
+  const stream = streamFor(sessionId);
+  if (stream) stream.historyDirty = false;
   try {
     const [messages, activeRun] = await Promise.all([
       fetchSessionHistory(sessionId, CELL_TRANSCRIPT_LIMIT),
@@ -88,7 +100,7 @@ export async function readBenchmarkTranscript(sessionId) {
     ]);
     // A superseded open (the operator clicked another cell meanwhile) must not
     // overwrite the pane that replaced it.
-    if (state.benchTranscript?.sessionId !== sessionId) return;
+    if (generation !== transcriptGeneration || state.benchTranscript?.sessionId !== sessionId) return;
     const runId = activeRun?.run_id || activeRun?.runId || null;
     state.benchTranscript = {
       ...state.benchTranscript,
@@ -97,14 +109,17 @@ export async function readBenchmarkTranscript(sessionId) {
       pending: false,
       error: null,
       runId,
+      finalStream: runId ? state.benchTranscript.finalStream : null,
     };
     requestRender();
     if (runId) {
       attachRunStream(sessionId, runId);
       startBenchTranscriptWatch(sessionId);
     }
+    return true;
   } catch (error) {
-    if (state.benchTranscript?.sessionId !== sessionId) return;
+    if (generation !== transcriptGeneration || state.benchTranscript?.sessionId !== sessionId) return;
+    if (stream) stream.historyDirty = true;
     const text = error?.message || String(error);
     // The gateway answers 404 for a session that has no row yet, and a cell's
     // row appears only when the runner reaches it. That is "not started", not a
@@ -131,7 +146,7 @@ export async function readBenchmarkTranscript(sessionId) {
 /// from a remembered run id.
 export function benchTranscriptStream() {
   const sessionId = state.benchTranscript?.sessionId;
-  return sessionId ? streamFor(sessionId) : null;
+  return sessionId ? streamFor(sessionId) || state.benchTranscript.finalStream || null : null;
 }
 
 function startBenchTranscriptWatch(sessionId) {
@@ -161,6 +176,7 @@ function armWatch(sessionId) {
 
 async function watchTick(sessionId) {
   watchTimer = null;
+  const generation = transcriptGeneration;
   if (watchSessionId !== sessionId) return;
   // The pane closed or moved on: nothing to watch.
   if (state.benchTranscript?.sessionId !== sessionId) {
@@ -174,7 +190,7 @@ async function watchTick(sessionId) {
     // A transient read failure is not the run ending — keep watching.
     activeRun = state.benchTranscript?.runId ? { run_id: state.benchTranscript.runId } : null;
   }
-  if (watchSessionId !== sessionId) return;
+  if (generation !== transcriptGeneration || watchSessionId !== sessionId) return;
   if (activeRun) {
     // A cell that starts while the pane is already waiting on it: attach its
     // stream (guarded per session, so a repeat call is a no-op) and take the
@@ -197,6 +213,7 @@ async function watchTick(sessionId) {
       state.benchTranscript?.pending
       || !state.benchTranscript?.messages.length
       || !streamFor(sessionId)
+      || streamFor(sessionId)?.historyDirty
     ) {
       // read() re-arms the watch on its own success paths.
       await readBenchmarkTranscript(sessionId);
@@ -217,7 +234,7 @@ async function watchTick(sessionId) {
   if (state.benchTranscript?.runLive && watchMisses < LIVE_START_MISSES) {
     watchMisses += 1;
     await readBenchmarkTranscript(sessionId);
-    if (watchSessionId !== sessionId) return;
+    if (generation !== transcriptGeneration || watchSessionId !== sessionId) return;
     if (!state.benchTranscript?.runId && !state.benchTranscript?.pending) {
       startBenchTranscriptWatch(sessionId);
     }
@@ -229,8 +246,15 @@ async function watchTick(sessionId) {
   // refresh again. The row's liveness claim dies with it, so the header pill
   // stops promising a feed.
   if (state.benchTranscript) state.benchTranscript.runLive = false;
+  const installed = await readBenchmarkTranscript(sessionId);
+  if (generation !== transcriptGeneration || watchSessionId !== sessionId) return;
+  if (!installed) {
+    armWatch(sessionId);
+    return;
+  }
+  if (state.benchTranscript?.runId) return;
   stopBenchTranscriptWatch();
-  await readBenchmarkTranscript(sessionId);
+  requestRender();
 }
 
 /// Stop polling and drop the cell's stream. Called when the pane closes, when
@@ -250,6 +274,9 @@ export function stopBenchTranscriptWatch() {
 export function closeBenchmarkTranscript() {
   stopBenchTranscriptWatch();
   state.benchTranscript = null;
+  // The dock's Explorer falls back to the selected thread's workspace — a
+  // cell's tree and file bytes cannot be served under the thread's paths.
+  notifyPanelScopeChanged();
 }
 
 /// True while this pane is polling a live run — the renderer uses it to say

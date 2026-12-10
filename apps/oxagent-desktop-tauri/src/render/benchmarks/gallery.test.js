@@ -155,7 +155,7 @@ describe("renderArtifactGallery", () => {
       ],
     };
     renderArtifactGallery();
-    expect(chat.textContent).toContain("This run predates artifact capture");
+    expect(chat.textContent).toContain("No artifact captured for this cell");
     expect(chat.querySelector("img.artifact-preview")).toBeNull();
   });
 

@@ -53,8 +53,9 @@ describe("benchmarkLiveSummary", () => {
     expect(live.meanCellMs).toBe(30_000);
     expect(live.eta).toContain("left");
     expect(live.tokens).toEqual({ prompt: 300, completion: 150, total: 450 });
-    expect(live.costUsd).toBeCloseTo(0.03, 6);
     expect(live.cacheHitRate).toBeCloseTo(0.3, 6);
+    // The cells still carry `estimated_cost_usd`; the summary mints no money.
+    expect(live).not.toHaveProperty("costUsd");
   });
 
   it("summarizes the cells × models matrix the surfaces draw", () => {
@@ -98,7 +99,6 @@ describe("benchmarkLiveSummary", () => {
     expect(live.total).toBe(0);
     expect(live.percent).toBeNull();
     expect(live.tokens).toBeNull();
-    expect(live.costUsd).toBeNull();
     expect(live.cacheHitRate).toBeNull();
   });
 

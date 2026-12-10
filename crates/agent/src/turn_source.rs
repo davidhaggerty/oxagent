@@ -163,16 +163,24 @@ pub(super) trait TurnSource: Send + Sync {
     ) -> Result<ModelTurn>;
 }
 
-/// A total-turn wall-clock deadline (`[agent.loop] max_turn_seconds`).
+/// The turn's output-silence deadline (`[agent.loop] max_turn_seconds`).
 /// Covers request open and drain, including the provider's retry ladder.
-/// Local streams re-arm the timer only on model output, not heartbeats.
-/// `None` (deadline unset) never fires.
+/// The streaming drain slides the deadline to one interval past the last
+/// chunk carrying model output, so a stream that keeps producing — slowly,
+/// or for far longer than the interval — is never cut, while heartbeats alone
+/// never move it. `None` (deadline unset) never fires.
 struct TurnDeadline {
     sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
 }
 
+/// A decoder on this host answers at a fraction of a hosted endpoint's rate
+/// and pays a long prefill before its first token, so a local stream's base
+/// silence budget is tripled. Output slides either budget forward; this only
+/// widens the window a genuinely silent local stream may take.
 const LOCAL_TURN_TIMEOUT_MULTIPLIER: u32 = 3;
 
+/// The base silence budget for this turn: `[agent.loop] max_turn_seconds`,
+/// scaled for a local provider.
 fn effective_turn_timeout(
     configured: Option<std::time::Duration>,
     provider_type: ProviderType,
@@ -217,14 +225,15 @@ impl TurnDeadline {
     }
 }
 
-/// The per-attempt wall-clock abort. The runner reads it through
+/// The per-attempt silence abort. The runner reads it through
 /// [`Error::is_turn_watchdog`] and re-prompts: the watchdog ends the attempt,
 /// never the run.
 fn turn_watchdog_error(seconds: u64) -> Error {
     Error::Llm(format!(
-        "{}: model turn exceeded {seconds}s \
-         (agent.loop.max_turn_seconds) — the provider's retry ladder never \
-         returned; ending this attempt and re-prompting instead of hanging",
+        "{}: no model output for {seconds}s \
+         (agent.loop.max_turn_seconds) — the provider stopped producing tokens \
+         mid-turn and never resumed; ending this attempt and re-prompting instead \
+         of hanging",
         Error::TURN_WATCHDOG_MARKER
     ))
 }
@@ -371,8 +380,9 @@ pub(super) struct StreamingTurn {
     pub cancellation: Arc<AtomicBool>,
     pub binding_cancellation: Option<CancellationToken>,
     pub emitter: ActivityEmitter,
-    /// Base watchdog interval. Local streams get a longer interval and
-    /// extend it on model output; other streams bound the whole fetch.
+    /// Base watchdog interval: the longest this stream may go without model
+    /// output. Local streams get a longer base interval; every stream slides
+    /// the deadline forward on output, so only silence is bounded.
     pub turn_deadline: Option<std::time::Duration>,
     /// Cadence for `StreamWaiting` announcements during output silence.
     pub stream_waiting: StreamWaitingPolicy,
@@ -480,7 +490,10 @@ impl TurnSource for StreamingTurn {
         // deltas, synthesized keep-alive stand-ins) drive the announcements.
         let mut last_output_at = std::time::Instant::now();
         let mut waiting_emitted_at: Option<std::time::Instant> = None;
-        let mut last_local_output_at = None;
+        // Watchdog silence clock: every chunk that carries model output
+        // re-arms the turn deadline, so a long generation is bounded by
+        // silence rather than by its total wall clock.
+        let mut last_watchdog_output_at: Option<tokio::time::Instant> = None;
 
         if cancellation_requested(&self.cancellation, self.binding_cancellation.as_ref()) {
             return Ok(ModelTurn {
@@ -514,7 +527,12 @@ impl TurnSource for StreamingTurn {
                 let Some(seconds) = timeout.map(|d| d.as_secs()) else {
                     unreachable!("unset deadline never fires");
                 };
-                if let (Some(last_output_at), Some(timeout)) = (last_local_output_at, timeout) {
+                // The budget is silence, not wall clock: a turn that is still
+                // producing output is alive at whatever rate the endpoint
+                // delivers, so the deadline slides to one budget past the last
+                // output. Only a stream that has said nothing for a whole
+                // budget fails here.
+                if let (Some(last_output_at), Some(timeout)) = (last_watchdog_output_at, timeout) {
                     if turn_deadline.extend_past_output(last_output_at, timeout) {
                         continue 'drain;
                     }
@@ -533,11 +551,11 @@ impl TurnSource for StreamingTurn {
                     // say "waiting on the model" instead of reading the pause
                     // as a hang. `emit` is a no-op without a sink.
                     if chunk.carries_output() {
-                        // A local decoder making progress is not stuck. The
-                        // watchdog still bounds silence and Stop stays armed.
-                        if provider_type == ProviderType::Local {
-                            last_local_output_at = Some(tokio::time::Instant::now());
-                        }
+                        // Output proves the turn is alive at whatever rate the
+                        // endpoint delivers: re-arm the watchdog's silence
+                        // clock. The deadline still bounds true silence, and
+                        // Stop stays armed.
+                        last_watchdog_output_at = Some(tokio::time::Instant::now());
                         let now = std::time::Instant::now();
                         first_output_at.get_or_insert(now);
                         last_output_at = now;

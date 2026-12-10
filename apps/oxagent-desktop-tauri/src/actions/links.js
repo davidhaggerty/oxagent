@@ -20,7 +20,8 @@
 
 import { state, openUrlInCanvas, selectedSession } from "../state.js";
 import { invoke } from "@tauri-apps/api/core";
-import { loadProjectFile, loadProjectFileIndex, loadProjectTree } from "../api.js";
+import { loadProjectFile, loadProjectFileIndex, loadProjectTree, sessionProjectRoot } from "../api.js";
+import { panelSessionId } from "../state/panel-session.js";
 import { renderContextMenu, showToast } from "../render/_internal.js";
 
 /// Only absolute http(s) is a web link. `mailto:`, a `#fragment`, or a relative
@@ -91,11 +92,23 @@ export function absoluteWorkspacePath(root, rawPath) {
 /// it then simply fails as it did before.
 async function workspaceFileIndex() {
   const cached = state.projectFileIndex;
-  if (cached && cached.sessionId === state.selectedSessionId) {
+  if (cached && cached.sessionId === panelSessionId()) {
     return Array.isArray(cached.entries) ? cached.entries : [];
   }
   const loaded = await loadProjectFileIndex().catch(() => null);
   return Array.isArray(loaded?.entries) ? loaded.entries : [];
+}
+
+/// The workspace the panel's paths belong to: the selected thread's declared
+/// root, or — while a benchmark cell's transcript is on screen — that cell's
+/// own root, which no thread-level root can spell. A cell's paths are relative
+/// to its fixture copy, so resolving them against the thread would refuse
+/// every one of them.
+async function panelRoot() {
+  const threadRoot = selectedSession()?.project_root;
+  const scope = panelSessionId();
+  if (!scope || scope === state.selectedSessionId) return threadRoot;
+  return (await sessionProjectRoot(scope)) || threadRoot;
 }
 
 /// Match a path named in prose against the file index when the literal join
@@ -227,7 +240,7 @@ function openLinkMenu(anchor, href) {
 /// root (`agent/src/x.rs` for `crates/agent/src/x.rs`) falls back to the
 /// `@`-mention file index, the same miss the prose-path reveal answers.
 async function openWorkspaceLink(href) {
-  const root = selectedSession()?.project_root;
+  const root = await panelRoot();
   const path = workspaceLinkPath(root, href);
   if (!path) {
     showToast(`That link isn't a file in this workspace: ${href}`, "info");
@@ -249,7 +262,7 @@ async function openWorkspaceLink(href) {
 /// A ⌘/Ctrl-click on a workspace link reveals the file in the platform file
 /// manager — the prose-path surface's answer, for a link that named a file.
 async function revealWorkspaceLink(href) {
-  const root = selectedSession()?.project_root;
+  const root = await panelRoot();
   const path = workspaceLinkPath(root, href);
   if (!path) {
     showToast(`That link isn't a file in this workspace: ${href}`, "info");
@@ -338,7 +351,7 @@ export const clicks = {
   /// contents — this one answers "where is that file".
   async "reveal-file-path"({ event, target }) {
     const raw = target.dataset.path || "";
-    const root = selectedSession()?.project_root;
+    const root = await panelRoot();
     if (event?.metaKey || event?.ctrlKey) {
       const copyable = copyablePath(root, raw);
       if (!copyable) {

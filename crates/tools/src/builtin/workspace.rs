@@ -280,6 +280,7 @@ pub(super) struct WorkspaceSearchMatch {
 
 struct PreparedMutation {
     path: PathBuf,
+    requested_path: PathBuf,
     relative_path: String,
     original: Option<Vec<u8>>,
     replacement: Option<Vec<u8>>,
@@ -926,6 +927,7 @@ fn prepare_patch(
             | WorkspacePatchOperation::Overwrite { path, .. }
             | WorkspacePatchOperation::Delete { path } => path,
         };
+        let requested_path = requested_path.clone();
         let must_exist = !matches!(
             operation,
             WorkspacePatchOperation::Create { .. } | WorkspacePatchOperation::Overwrite { .. }
@@ -933,7 +935,7 @@ fn prepare_patch(
         let path = sandbox_write_path(
             workspace,
             additional_roots,
-            requested_path,
+            &requested_path,
             must_exist,
             allow_outside,
         )?;
@@ -984,6 +986,7 @@ fn prepare_patch(
                 }
                 PreparedMutation {
                     path,
+                    requested_path: workspace.join(&requested_path),
                     relative_path: relative_path.clone(),
                     original: current.content,
                     replacement: Some(content.into_bytes()),
@@ -1172,6 +1175,7 @@ fn prepare_patch(
                 }
                 PreparedMutation {
                     path,
+                    requested_path: workspace.join(&requested_path),
                     relative_path: relative_path.clone(),
                     original: Some(original),
                     replacement: Some(replacement.into_bytes()),
@@ -1212,6 +1216,7 @@ fn prepare_patch(
                 };
                 PreparedMutation {
                     path,
+                    requested_path: workspace.join(&requested_path),
                     relative_path: relative_path.clone(),
                     original,
                     replacement: Some(content.into_bytes()),
@@ -1233,6 +1238,7 @@ fn prepare_patch(
                 };
                 PreparedMutation {
                     path,
+                    requested_path: workspace.join(&requested_path),
                     relative_path: relative_path.clone(),
                     original: Some(original),
                     replacement: None,
@@ -2000,6 +2006,80 @@ impl Tool for WorkspacePatchTool {
     }
 }
 
+/// Whether a prepared mutation changes durable standing instructions.
+///
+/// The name sets live in [`shared::instructions`] so the injector and this
+/// guard cannot disagree about what an instruction file is. A README is
+/// documentation even when it is the workspace's root tier, so ordinary docs
+/// edits stay free.
+fn is_durable_write_path(path: &Path, ctx: &ToolContext) -> bool {
+    shared::instructions::is_durable_instruction_path(
+        path,
+        ctx.config
+            .agent
+            .loop_config
+            .user_instructions_file
+            .as_deref(),
+    )
+}
+
+/// Where a durable instruction write lands, which is what gates it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DurableWriteVenue {
+    /// A linked git worktree: the change rides a branch whose pull request is
+    /// the review, so no extra decision is charged at the write.
+    WorktreeBranch,
+    /// A repository's primary checkout: the file is operator-owned, and the
+    /// call is refused with the worktree-and-PR way forward.
+    PrimaryCheckout,
+    /// Outside any repository — project memory, the configured user tier, a
+    /// plain workspace directory. A pull request cannot carry the change, so
+    /// the one-time operator decision is the gate.
+    OperatorDecision,
+}
+
+/// Classify one durable write target by the checkout it lands in.
+///
+/// `.git` is read directly rather than through the `git` crate so the gate
+/// stays inside `tools`'s documented dependency spine. A linked worktree's
+/// `.git` is a file pointing at the source repo's `worktrees/` admin entry; a
+/// primary checkout's `.git` is a directory; any other `.git` file (a
+/// submodule pointer) reads as the stricter primary-checkout case.
+pub(super) fn durable_write_venue(
+    target: &Path,
+    user_instructions_file: Option<&Path>,
+) -> DurableWriteVenue {
+    // The user tier and the model-curated project memory are never pull-request
+    // material — the first lives outside the workspace by configuration, the
+    // second is the agent's own working notes behind a dedicated tool — so both
+    // keep the one-time operator decision wherever they sit.
+    let personal = user_instructions_file.is_some_and(|tier| target == tier)
+        || shared::instructions::is_project_memory_path(target);
+    if personal {
+        return DurableWriteVenue::OperatorDecision;
+    }
+    for dir in target.ancestors() {
+        let dot_git = dir.join(".git");
+        let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
+            continue;
+        };
+        if meta.is_dir() {
+            return DurableWriteVenue::PrimaryCheckout;
+        }
+        let pointer = std::fs::read_to_string(&dot_git).unwrap_or_default();
+        let admin = pointer.strip_prefix("gitdir:").map(str::trim).unwrap_or("");
+        let linked_worktree = Path::new(admin)
+            .components()
+            .any(|component| component.as_os_str() == "worktrees");
+        return if linked_worktree {
+            DurableWriteVenue::WorktreeBranch
+        } else {
+            DurableWriteVenue::PrimaryCheckout
+        };
+    }
+    DurableWriteVenue::OperatorDecision
+}
+
 impl WorkspacePatchTool {
     pub(super) async fn execute_with_match_policy(
         &self,
@@ -2055,13 +2135,87 @@ impl WorkspacePatchTool {
             .iter()
             .map(|mutation| mutation.relative_path.clone())
             .collect::<Vec<_>>();
+        // Durable-instruction writes this call changes, workspace-relative and
+        // deduped. Collected before the approval gate (which keys on it) and
+        // stamped into the result data afterwards, so the run's receipt can
+        // report a change to standing instructions even when no human answered
+        // a prompt for it.
+        let mut durable_instruction_paths: Vec<String> = Vec::new();
         if !dry_run {
             // Approval gate for file writes. Skipped on dry runs (nothing is
             // actually written). Preview is the joined mutation summaries so
             // the approver sees what files change; the raw params ride along
             // so the approval surface can also show the actual content.
             let preview = summaries.join("; ");
-            super::enforce_patch_approval(&ctx, self.name(), &preview, arguments_json).await?;
+            durable_instruction_paths = prepared
+                .iter()
+                .filter(|mutation| {
+                    is_durable_write_path(&mutation.path, &ctx)
+                        || is_durable_write_path(&mutation.requested_path, &ctx)
+                })
+                .map(|mutation| mutation.relative_path.clone())
+                .collect();
+            durable_instruction_paths.sort();
+            durable_instruction_paths.dedup();
+            if !durable_instruction_paths.is_empty() {
+                // Standing instruction files inside a git repository are
+                // pull-request material: the primary checkout's copies are
+                // operator-owned, a linked worktree's copies ride a branch
+                // whose PR is the review, and anything outside a repository
+                // keeps the one-time operator decision.
+                let user_tier = ctx
+                    .config
+                    .agent
+                    .loop_config
+                    .user_instructions_file
+                    .as_deref();
+                let primary_checkout: Vec<String> = prepared
+                    .iter()
+                    .filter(|mutation| {
+                        (is_durable_write_path(&mutation.path, &ctx)
+                            || is_durable_write_path(&mutation.requested_path, &ctx))
+                            && durable_write_venue(&mutation.path, user_tier)
+                                == DurableWriteVenue::PrimaryCheckout
+                    })
+                    .map(|mutation| mutation.relative_path.clone())
+                    .collect();
+                if !primary_checkout.is_empty() {
+                    return Err(Error::Tool(format!(
+                        "standing instruction files ({}) are operator-owned in a \
+                         repository's primary checkout. Make the change on a linked \
+                         worktree branch instead — git worktree add \
+                         .oxagent/worktrees/<name> -b <branch> origin/main — edit the \
+                         files there, and open a pull request: the PR review is the \
+                         approval, and its Co-Authored-By: OxAgent trailer marks the PR \
+                         as agent work.",
+                        primary_checkout.join(", ")
+                    )));
+                }
+                let operator_decision = prepared.iter().any(|mutation| {
+                    (is_durable_write_path(&mutation.path, &ctx)
+                        || is_durable_write_path(&mutation.requested_path, &ctx))
+                        && durable_write_venue(&mutation.path, user_tier)
+                            == DurableWriteVenue::OperatorDecision
+                });
+                if operator_decision {
+                    super::require_operator_approval(
+                        &ctx,
+                        self.name(),
+                        &preview,
+                        "changing persistent instructions",
+                        arguments_json,
+                    )
+                    .await?;
+                } else {
+                    // Every durable target rides a linked-worktree branch: the
+                    // ordinary patch approval applies, and the pull request that
+                    // carries the branch is what makes the change standing truth.
+                    super::enforce_patch_approval(&ctx, self.name(), &preview, arguments_json)
+                        .await?;
+                }
+            } else {
+                super::enforce_patch_approval(&ctx, self.name(), &preview, arguments_json).await?;
+            }
             let to_apply = std::sync::Arc::clone(&prepared);
             spawn_blocking(move || apply_patch(&to_apply))
                 .await
@@ -2094,6 +2248,14 @@ impl WorkspacePatchTool {
             // runner folds these into the run's files_changed signal.
             "changed_paths": changed_paths,
         });
+        if !durable_instruction_paths.is_empty() {
+            // Standing-instruction writes ride the same machine-readable slot
+            // `changed_paths` uses: the flight receipt folds them into its audit
+            // trail (`memory::FlightReceipt::from_agent_run`), so a run that
+            // rewrote what later runs are told is visible after the fact even
+            // when no human answered a prompt for it.
+            data["durable_instruction_paths"] = serde_json::json!(durable_instruction_paths);
+        }
         // The diff rides `data` — the model-invisible half of the result no
         // provider request carries — because it is evidence for the operator's
         // transcript, not context for the model.

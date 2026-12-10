@@ -5,8 +5,10 @@ verification byproducts), and the vendored modules and licenses below. There
 is no starter scene or application. The fixture directory becomes the cell's
 workspace root; place `clockwork-cascade.html` at that root.
 
-- `vendor/three.module.js`: Three.js r169 (MIT).
-- `vendor/OrbitControls.js`: matching r169 addon (MIT), optional.
+- `vendor/three.module.js`: Three.js r187 (MIT).
+- `vendor/three.core.js`: the core module `three.module.js` re-exports; both
+  files stay in `vendor/` (MIT).
+- `vendor/OrbitControls.js`: matching r187 addon (MIT), optional.
 - `vendor/LICENSE-three.txt` and `vendor/LICENSE-earcut.txt`: notices for
   Three.js and its port of Earcut v2.2.4 (ISC).
 

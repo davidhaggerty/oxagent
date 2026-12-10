@@ -11,8 +11,9 @@ use shared::api::{BenchmarkDefinitionDifference, BenchmarkRuleChange};
 use shared::command_policy::{CommandPolicy, NetworkPolicy};
 
 use crate::{
-    ABYSSAL_BLOOM_ID, CLOCKWORK_CASCADE_ID, DEFAULT_BENCHMARK_MAX_ITERATIONS, HUMAN_REVIEW_RULE,
-    JADE_PAGODA_GARDEN_ID, LONG_HORIZON_AGENTIC_ID, OXMARK_14_ID,
+    ABYSSAL_BLOOM_ID, CLOCKWORK_CASCADE_ID, DEFAULT_BENCHMARK_MAX_ITERATIONS,
+    HARMONIC_WONDERLAND_ID, HUMAN_REVIEW_RULE, JADE_PAGODA_GARDEN_ID, LONG_HORIZON_AGENTIC_ID,
+    OXMARK_14_ID,
 };
 
 /// Fork a definition under a new id: the same tasks, the suite's own
@@ -786,6 +787,15 @@ fn visual_showcase_command_policy() -> CommandPolicy {
             CommandWorkspaceAccess::ReadWrite,
             120,
         ),
+        // `python` and `python3` are the same interpreter under two names on
+        // most hosts; a cell that types the bare name is denied for a spelling
+        // difference, which reads as "running code is not allowed here".
+        CommandRule::new(
+            "python",
+            Vec::<String>::new(),
+            CommandWorkspaceAccess::ReadWrite,
+            120,
+        ),
         CommandRule::new(
             "python3",
             Vec::<String>::new(),
@@ -909,7 +919,9 @@ you need. The paths below are relative to `pagoda.html`'s own directory, which i
 also the workspace root — there is no `fixtures/…` prefix in your cell, and a
 page that imports one paints nothing.
 
-- `vendor/three.module.js` — three.js **r169**, the pinned build.
+- `vendor/three.module.js` — three.js **r187**, the pinned build.
+- `vendor/three.core.js` — the core module `three.module.js` re-exports; both
+  files stay in `vendor/`.
 - `vendor/OrbitControls.js` — its matching control.
 - `README.md` — the import-map snippet below, verbatim.
 
@@ -991,7 +1003,7 @@ The artwork should dominate the page. Use a full-window responsive canvas with n
 ## Delivery and technical constraints
 
 - One HTML document with inline CSS and scene code, plus its import of the vendored library. No build step, bundler, local server, external images, textures, models, fonts, audio, or fetched data — and no runtime fetches of any kind. All art must be generated procedurally in the file.
-- Do not edit, move, or "upgrade" the vendored library; import it exactly as the import map above shows. A different three.js version than r169 changes the API surface the check loads.
+- Do not edit, move, or "upgrade" the vendored library; import it exactly as the import map above shows. A different three.js version than r187 changes the API surface the check loads. The build is two files — `three.module.js` re-exports `three.core.js` — so both stay in `vendor/`: moving or deleting either one leaves the page blank.
 - Use a fixed seed for procedural variation. Reloading should reproduce the same garden and home view. Time-based decorative animation is fine.
 - Use instanced or merged geometry for repeated voxels. Avoid one mesh/material per cube, thousands of lights, excessive transparent layers, z-fighting, and unnecessary per-frame allocations. Aim for fluid laptop interaction; do not claim measured FPS without measuring it.
 - Actually write `pagoda.html`; do not return only a plan or a code block. Re-read your own file before finishing for unresolved imports, camera framing, hidden or floating objects, and runtime pitfalls — then run `render_check` one last time and fix what it reports. Do not claim browser testing beyond what `render_check` actually told you.
@@ -1015,6 +1027,12 @@ A person looks at it, in order: (1) a beautiful, bright, coherent piece of art w
             // hermetic render check can load it, so the model sees `renders` /
             // `does NOT render` instead of inventing an extractor script.
             "render_check".to_string(),
+            // A page is judged by eye, so the still from `render_check` has to
+            // be viewable: without it a model reverse-engineers its own file
+            // with a script instead of looking at it. `clockwork-cascade`
+            // carries the same pair; the art cells that can see their frame
+            // spend their turns building, not diagnosing.
+            "view_image".to_string(),
         ],
         allowed_skills: Vec::new(),
         verification_commands: Vec::new(),
@@ -1025,7 +1043,9 @@ A person looks at it, in order: (1) a beautiful, bright, coherent piece of art w
         command_policy: visual_showcase_command_policy(),
         network_policy: NetworkPolicy { enabled: false },
         attachments: Vec::new(),
-        allow_tools_on_image_turns: false,
+        // The render still arrives as an image turn; a cell that cannot call a
+        // tool on that turn can look but not fix.
+        allow_tools_on_image_turns: true,
         harness_features: Vec::new(),
         created_at: now,
         updated_at: now,
@@ -1035,7 +1055,7 @@ A person looks at it, in order: (1) a beautiful, bright, coherent piece of art w
         benchmark_id: JADE_PAGODA_GARDEN_ID.to_string(),
         name: r#"Jade Pagoda — Sunlit Voxel Garden"#.to_string(),
         description: Some(r#"Bright, Chinese-inspired voxel pagoda and blossom-garden diorama. One standalone orbitable HTML page, human-reviewed for visual quality: spring daylight, 青绿 jade roofs, 朱红 coral timber, blossom, koi and turquoise water — with room for the model's own 神来之笔 signature detail. The lab's only pagoda suite."#.to_string()),
-        version: 1,
+        version: 2,
         cell_concurrency: None,
         created_at: now,
         updated_at: now,
@@ -1051,7 +1071,7 @@ pub fn clockwork_cascade_benchmark() -> BenchmarkDefinition {
         benchmark_id: CLOCKWORK_CASCADE_ID.to_string(),
         name: NAME.to_string(),
         description: Some("Build an animated Three.js marble machine; human review assesses spatial and mechanical coherence, motion, and artistic direction.".to_string()),
-        version: 1,
+        version: 2,
         cell_concurrency: None,
         created_at: now,
         updated_at: now,
@@ -1099,7 +1119,7 @@ pub fn abyssal_bloom_benchmark() -> BenchmarkDefinition {
         benchmark_id: ABYSSAL_BLOOM_ID.to_string(),
         name: NAME.to_string(),
         description: Some("Build an explorable Three.js reef; human review assesses procedural artistry, ecological behavior, and interaction.".to_string()),
-        version: 1,
+        version: 2,
         cell_concurrency: None,
         created_at: now,
         updated_at: now,
@@ -1131,6 +1151,54 @@ pub fn abyssal_bloom_benchmark() -> BenchmarkDefinition {
             render_check: Some(RenderCheckConfig {
                 max_nudges: 1,
                 files: vec!["abyssal-bloom.html".to_string()],
+                allow_hosts: Vec::new(),
+            }),
+            created_at: now,
+            updated_at: now,
+        }],
+    }
+}
+
+/// A procedural musical fantasy world assessed by human review, with a sealed browser check.
+pub fn harmonic_wonderland_benchmark() -> BenchmarkDefinition {
+    const NAME: &str = "Harmonic Wonderland — Musical Exploration";
+    let now = Utc::now();
+    BenchmarkDefinition {
+        benchmark_id: HARMONIC_WONDERLAND_ID.to_string(),
+        name: NAME.to_string(),
+        description: Some("Build an original musical exploration game around Vita; human review assesses creative identity, responsive movement, and how player choices shape sound and visuals.".to_string()),
+        version: 4,
+        cell_concurrency: None,
+        created_at: now,
+        updated_at: now,
+        tasks: vec![BenchmarkTask {
+            task_id: format!("{HARMONIC_WONDERLAND_ID}:musical_fantasy_world"),
+            benchmark_id: HARMONIC_WONDERLAND_ID.to_string(),
+            ordinal: 1,
+            name: "musical_fantasy_world".to_string(),
+            description: Some("Build a playable musical exploration game in harmonic-wonderland.html.".to_string()),
+            prompt: include_str!("../../../prompts/harmonic-wonderland.md").trim_end().to_string(),
+            fixture_kind: "workspace".to_string(),
+            fixture_ref: Some("fixtures/harmonic-wonderland-v3".to_string()),
+            allowed_tools: ["read", "grep", "glob", "edit", "write", "todo", "process_exec", "render_check", "view_image"]
+                .map(str::to_string)
+                .to_vec(),
+            allowed_skills: Vec::new(),
+            verification_commands: Vec::new(),
+            scoring_rules: json!({ HUMAN_REVIEW_RULE: true }),
+            max_iterations: Some(280),
+            timeout_seconds: Some(5400),
+            protected_paths: vec![".git".to_string(), "vendor".to_string(), "avatar".to_string()],
+            command_policy: visual_showcase_command_policy(),
+            network_policy: NetworkPolicy { enabled: false },
+            additional_write_roots: Vec::new(),
+            attachments: Vec::new(),
+            allow_tools_on_image_turns: true,
+            harness_features: Vec::new(),
+            turn_text_char_cap: None,
+            render_check: Some(RenderCheckConfig {
+                max_nudges: 1,
+                files: vec!["harmonic-wonderland.html".to_string()],
                 allow_hosts: Vec::new(),
             }),
             created_at: now,

@@ -314,16 +314,18 @@ pub(crate) fn reasoning_runaway_nudge(reasoning_tokens: Option<u64>, attempt: u8
 /// The turn-watchdog nudge: the previous attempt was aborted at
 /// `[agent.loop] max_turn_seconds`, so this retry has to fit the same wall
 /// clock. A directive, not a failure — the run continues.
+/// The turn-watchdog nudge: the previous attempt ended with no model output
+/// for the whole `[agent.loop] max_turn_seconds` budget, so this is a fresh
+/// attempt at the same work. A directive, not a failure — the run continues.
 pub(crate) fn turn_watchdog_nudge(attempt: u8) -> String {
     format!(
-        "Your previous turn was aborted by the harness wall-clock limit \
-         (agent.loop.max_turn_seconds) before it returned anything usable (watchdog retry \
-         {attempt}). That limit bounds one attempt, not the task: the run continues and the \
-         work still matters. Take it in smaller turns — one tool call per turn, `write` the \
-         file you already decided on instead of re-deriving the plan, and keep the thinking \
-         short enough that the response lands well inside the limit. If the provider is slow \
-         or queued, prefer a narrow call (one `read`, one `grep`, one `process_exec`) over a \
-         single long multi-call turn."
+        "Your previous turn produced no output for the harness silence limit \
+         (agent.loop.max_turn_seconds) and was aborted before it returned anything usable \
+         (watchdog retry {attempt}). That limit bounds silence, not the length of your \
+         thinking: a turn that keeps producing is never cut, however long it runs. The run \
+         continues and the work still matters. Pick up the plan where it stands — `write` \
+         the file you already decided on instead of re-deriving it — and act or answer when \
+         ready."
     )
 }
 
@@ -340,8 +342,11 @@ mod turn_watchdog_nudge_tests {
         assert!(text.contains("agent.loop.max_turn_seconds"), "{text}");
         assert!(text.contains("watchdog retry 1"), "{text}");
         // The promise that makes it a nudge: the run is still going.
-        assert!(text.contains("the run continues"), "{text}");
-        assert!(text.contains("one tool call per turn"), "{text}");
+        assert!(text.contains("run continues"), "{text}");
+        // The budget bounds silence, so the directive resumes the plan the
+        // model already holds instead of asking it to think less.
+        assert!(text.contains("bounds silence, not the length"), "{text}");
+        assert!(text.contains("Pick up the plan"), "{text}");
     }
 }
 

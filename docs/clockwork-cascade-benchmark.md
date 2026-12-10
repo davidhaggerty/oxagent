@@ -11,11 +11,11 @@ and tool allowlist.
 |---|---|
 | Template / version | `clockwork-cascade` / 1 |
 | Task | `clockwork-cascade:procedural_kinetic_sculpture` |
-| Workspace fixture | [`fixtures/clockwork-cascade`](../fixtures/clockwork-cascade/README.md): Three.js r169 and matching OrbitControls, locally vendored |
+| Workspace fixture | [`fixtures/clockwork-cascade`](../fixtures/clockwork-cascade/README.md): Three.js r187 and matching OrbitControls, locally vendored |
 | Deliverable | `clockwork-cascade.html` at the cell root, plus any needed relative HTML/JS/CSS files |
 | Budget | 280 iterations; 5,400 seconds per task |
 | Tools | `read`, `grep`, `glob`, `edit`, `write`, `todo`, `process_exec`, `render_check`, `view_image` |
-| Command policy | `node` and `python3` at workspace read/write; `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `diff` at read-only; no network |
+| Command policy | `node`, `python`, and `python3` at workspace read/write; `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `grep`, `find`, `diff` at read-only; no network |
 | Browser check | `clockwork-cascade.html`; no external hosts; one fix-it nudge |
 | Scoring | Human review only; no grader or verification command |
 

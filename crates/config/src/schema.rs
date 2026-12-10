@@ -507,14 +507,17 @@ pub struct AgentLoopConfig {
     /// compaction keep long runs healthy, so the cap only exists to stop a
     /// degenerate loop, not to size normal work.
     pub max_turns: usize,
-    /// Wall-clock ceiling (seconds) on a single model turn, across the
-    /// provider's whole internal retry ladder. The per-request stream
-    /// deadlines (headers, first body byte, byte-idle, no-output stall) each
-    /// bound one attempt, but a stalled upstream retried four times can
-    /// still park a chat turn for the better part of an hour with no signal
-    /// (observed live: three runs frozen while attempts quietly cycled).
-    /// On expiry the turn fails loudly as an LLM error naming the watchdog.
-    /// Grug workers do not inherit this watchdog. Defaults to 1800 seconds.
+    /// Output-silence ceiling (seconds) on a single model turn, across the
+    /// provider's whole internal retry ladder. A streaming turn slides the
+    /// deadline to one interval past its last output chunk, so a turn that
+    /// keeps generating is never cut however long it runs — only silence
+    /// reaches the ceiling. The per-request stream deadlines (headers, first
+    /// body byte, byte-idle, no-output stall) each bound one attempt, but a
+    /// stalled upstream retried four times can still park a chat turn for the
+    /// better part of an hour with no signal (observed live: three runs frozen
+    /// while attempts quietly cycled). On expiry the turn fails loudly as an
+    /// LLM error naming the watchdog. Grug workers do not inherit this
+    /// watchdog. Defaults to 1800 seconds.
     #[serde(default = "default_loop_max_turn_seconds")]
     pub max_turn_seconds: Option<u64>,
     /// Retained UTF-8 bytes per model output field (answer and reasoning).
@@ -1729,6 +1732,10 @@ pub(crate) fn default_operator_command_policy() -> CommandPolicy {
         // Python project commands use uv so the project's dependencies and
         // virtual environment are respected (`uv run python`, `uv run pytest`).
         CommandRule::new("uv", ["run"], ReadWrite, 300),
+        // The bare name is what models type, and on a host whose only
+        // interpreter is `python3` the call fails on the spelling either way.
+        // The `--version` row above stays more specific, so probes remain reads.
+        CommandRule::new("python", Vec::<String>::new(), ReadWrite, 120),
         CommandRule::new("python3", Vec::<String>::new(), ReadWrite, 120),
         CommandRule::new("pytest", Vec::<String>::new(), ReadWrite, 120),
         CommandRule::new("node", Vec::<String>::new(), ReadWrite, 120),

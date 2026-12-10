@@ -100,7 +100,7 @@ try {
   const fixtureVendor = path.join(root, "fixtures/jade-pagoda-garden/vendor");
   const rule = "─".repeat(72);
   const fixtureNotices = [
-    ["Three.js r169 — https://github.com/mrdoob/three.js", "LICENSE-three.txt"],
+    ["Three.js r187 — https://github.com/mrdoob/three.js", "LICENSE-three.txt"],
     ["Earcut v2.2.4 — https://github.com/mapbox/earcut (ported in Three.js)", "LICENSE-earcut.txt"],
   ].map(([title, file]) => `${rule}\n${title}\n${rule}\n${readFileSync(path.join(fixtureVendor, file), "utf8").trim()}`)
     .join("\n\n");

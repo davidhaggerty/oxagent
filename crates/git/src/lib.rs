@@ -29,6 +29,7 @@ mod artifact;
 mod branch;
 mod checkpoint;
 mod cherry_pick;
+mod ignore;
 mod status;
 mod worktree;
 
@@ -39,6 +40,7 @@ pub use artifact::{
 pub use branch::{create_branch_at, current_branch, has_remote, push_branch};
 pub use checkpoint::{DiffOutcome, RestoreOutcome, ShadowRepo, Snapshot};
 pub use cherry_pick::{cherry_pick, CherryPickResult};
+pub use ignore::{ignored_paths, is_ignored, is_tracked, repo_identity};
 pub use status::{
     current_head, diff_head_material, dirty_files, repo_is_clean, repo_status, repo_toplevel,
     RepoStatus,

@@ -150,7 +150,7 @@ describe("compression toast — per-run, not per-session", () => {
   });
 });
 
-describe("usage_captured — per-run cost accumulation", () => {
+describe("usage_captured — per-run usage accumulation", () => {
   it("accumulates totals across turns onto the streaming state", async () => {
     const { streamSend } = await import("../state/streaming.js");
     const sendPromise = streamSend("Hi");
@@ -160,10 +160,11 @@ describe("usage_captured — per-run cost accumulation", () => {
     emitActivity({ type: "usage_captured", prompt_tokens: 1200, completion_tokens: 300, total_tokens: 1500, reasoning_tokens: 80, cached_input_tokens: 900, cache_write_tokens: 300, provider_retry_count: 2 });
     emitActivity({ type: "usage_captured", prompt_tokens: 2000, completion_tokens: 500, total_tokens: 2500, reasoning_tokens: 120, cached_input_tokens: 1500, cache_write_tokens: 500, provider_retry_count: 1 });
 
-    // The run cost reflects the whole run (sums), not the last turn.
+    // The line reflects the whole run (sums), not the last turn — and it
+    // carries no cost field: this app meters tokens, never money.
     expect(state.streaming.usage).toEqual({
       prompt: 3200, completion: 800, total: 4000, cached: 2400, writes: 800, reasoning: 200, retries: 3,
-      costUsd: null, pricedCalls: 0, calls: 2,
+      calls: 2,
       decodeMs: 0, reasoningMs: 0, contentMs: 0, firstTokenMs: null,
       decodeTokens: 0, decodeCalls: 0, phaseReasoningTokens: 0, phaseContentTokens: 0,
       latencySumMs: 0, connectSumMs: 0, firstTokenSumMs: 0, latencyCalls: 0,
@@ -182,7 +183,7 @@ describe("usage_captured — per-run cost accumulation", () => {
     emitActivity({ type: "usage_captured", prompt_tokens: 500, completion_tokens: 100, total_tokens: 600 });
     expect(state.streaming.usage).toEqual({
       prompt: 500, completion: 100, total: 600, cached: 0, writes: 0, reasoning: 0, retries: 0,
-      costUsd: null, pricedCalls: 0, calls: 1,
+      calls: 1,
       decodeMs: 0, reasoningMs: 0, contentMs: 0, firstTokenMs: null,
       decodeTokens: 0, decodeCalls: 0, phaseReasoningTokens: 0, phaseContentTokens: 0,
       latencySumMs: 0, connectSumMs: 0, firstTokenSumMs: 0, latencyCalls: 0,

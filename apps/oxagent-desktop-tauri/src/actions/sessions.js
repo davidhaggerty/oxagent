@@ -17,6 +17,7 @@ import { canvasSessionChanged } from "../state/canvas.js";
 import { dismissRun } from "../state/run-dismissals.js";
 import { OPERATOR_ACCEPTANCE_NOTE, setGoalPendingAction, subscribeGoalEvents, isLiveGoalStatus } from "../state/goal.js";
 import { retireRecoveredApproval } from "../state/streaming.js";
+import { registerPanelScopeChange } from "../state/panel-session.js";
 import { reconcileContextFrame, compactionState, noteCompactionStarted, noteCompactionSettled } from "../state/context-usage.js";
 import { maybeFireRecycle } from "../state/webview-recycle.js";
 import { toggleContextWindow, refreshContextWindow } from "../render/context-window.js";
@@ -206,6 +207,10 @@ export function resetExplorerState() {
   // The per-call diff view names a call id in THIS session's transcript; held
   // across a switch it would render another session's call as the new one.
   state.reviewCallDiff = null;
+  // The panel's scope stamp belongs to the caches just dropped; the next
+  // Explorer read re-stamps it against the session on screen
+  // (state/panel-session.js).
+  state.explorerScopeId = null;
   closeSidePanel();
   // Canvas tabs are per-session: drop the previous session's strip (the
   // content nodes are pruned when the new snapshot lands).
@@ -220,6 +225,18 @@ export function resetExplorerState() {
 export function reloadProjectTreeIfOpen() {
   if (sidePanelTabByType("explorer")) loadProjectTree();
 }
+
+// The Explorer reads ONE session at a time (state/panel-session.js): the
+// benchmark cell whose transcript is on screen, else the selected thread. When
+// that scope moves — a cell drill-in opens or closes — the panel's tree, viewer,
+// media and diff caches belong to another workspace and are dropped by the
+// notifier; this repaints the dock and re-reads the tree under the new scope.
+// `resetExplorerState` is deliberately not the tool here: it closes the panel
+// and drops canvas tabs, which a scope change inside the dock must not do.
+registerPanelScopeChange(() => {
+  requestRender();
+  reloadProjectTreeIfOpen();
+});
 
 // An expanded spool read holds the FULL tool output as resident text, and a
 // long session can stack dozens of them. The map is capped, evicting the

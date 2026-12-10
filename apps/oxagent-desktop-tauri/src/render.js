@@ -52,8 +52,8 @@ export { chatSubagentsStrip } from "./render/swarm.js";
 // click-through, pause/resume/cancel controls). See render/command-center.js.
 export { commandCenterWindow, commandCenterPanel } from "./render/command-center.js";
 
-// The per-run cost drill-down (Analytics → Recent runs → a run): its identity,
-// the transcript's own durable cost line, and the per-call rows behind it. See
+// The per-run usage drill-down (Analytics → Recent runs → a run): its identity,
+// the transcript's own durable usage line, and the per-call rows behind it. See
 // render/run-cost.js.
 export { runCostModal, runCostLoading, runCostError } from "./render/run-cost.js";
 

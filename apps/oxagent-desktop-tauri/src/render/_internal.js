@@ -1042,26 +1042,15 @@ export function threadMenuItems(sessionId) {
     isActive ? { action: "session-settings", label: "Session Settings…", dataset: s } : null,
     {
       group: "Conversation",
-      items: filter([
-        // Raw prompt surgery on the session — same class as Full
-        // Access/Compact in the overflow menu.
+      items: [
+        // Raw prompt surgery on the session — the preset/override editor the
+        // composer has no pill for.
         { action: "open-system-prompt-modal", label: "System Prompt…", dataset: s },
-        // Bench Mode's alternate path: the composer's Agents footer carries
-        // no Bench pill anymore, so this menu item is the toggle's home —
-        // reachable from non-selected rows too. The armed state still shows
-        // as the bench hint bar above the composer.
-        { action: "toggle-benchmark-mode", label: "Bench Mode", dataset: s },
-        // Operator-driven context compaction (POST /sessions/:id/compact) —
-        // context-janitor territory, not a conversation action. Fires
-        // directly with a live toast — no confirm dialog — so the label
-        // carries no ellipsis (the "…" belongs to the confirm-gated sentence
-        // buttons: Clear Conversation…, Purge now…, Clear…).
-        isActive ? { action: "compact-session", label: "Compact Conversation", dataset: s } : null,
         // Truncate the transcript only (the `/clear` slash command's desktop
         // sibling — goal, settings, and work state survive). Destructive-lite:
         // confirmed before it fires, unlike the hard Delete below.
         { action: "clear-conversation", label: "Clear Conversation…", dataset: s },
-      ]),
+      ],
     },
     {
       group: "Workspace & Access",

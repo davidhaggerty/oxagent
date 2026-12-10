@@ -6,7 +6,7 @@ use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::fs;
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::Receiver;
@@ -497,6 +497,7 @@ fn is_blocked_host_name(host: &str) -> bool {
 }
 
 fn is_blocked_ip(ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
     match ip {
         IpAddr::V4(ip) => {
             let octets = ip.octets();
@@ -506,6 +507,8 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
                 || ip.is_broadcast()
                 || ip.is_documentation()
                 || ip.is_unspecified()
+                || ip.is_multicast()
+                || octets[0] >= 240
                 || octets[0] == 0
                 || (octets[0] == 100 && (64..=127).contains(&octets[1]))
                 || (octets[0] == 198 && (18..=19).contains(&octets[1]))
@@ -514,79 +517,69 @@ fn is_blocked_ip(ip: IpAddr) -> bool {
             let segments = ip.segments();
             ip.is_loopback()
                 || ip.is_unspecified()
-                || (segments[0] & 0xfe00) == 0xfc00
-                || (segments[0] & 0xffc0) == 0xfe80
-                || ip.is_multicast()
-                || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+                || (segments[0] & 0xe000) != 0x2000
+                || segments[0] == 0x2002
+                || (segments[0] == 0x2001 && (segments[1] < 0x0200 || segments[1] == 0x0db8))
         }
     }
 }
 
-fn validate_public_host(host: &str, port: u16) -> Result<()> {
-    if is_blocked_host_name(host) {
-        return Err(Error::Tool(format!(
-            "Refusing to access private or local host '{}'",
-            host
-        )));
-    }
-
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_blocked_ip(ip) {
-            return Err(Error::Tool(format!(
-                "Refusing to access private or local address '{}'",
-                ip
-            )));
-        }
-        return Ok(());
-    }
-
-    let mut resolved_any = false;
-    for addr in (host, port)
-        .to_socket_addrs()
-        .map_err(|e| Error::Tool(format!("Failed to resolve '{}': {}", host, e)))?
-    {
-        resolved_any = true;
-        if is_blocked_ip(addr.ip()) {
-            return Err(Error::Tool(format!(
-                "Refusing to access '{}' because it resolves to {}",
-                host,
-                addr.ip()
-            )));
-        }
-    }
-
-    if !resolved_any {
-        return Err(Error::Tool(format!("Host '{}' did not resolve", host)));
-    }
-
-    Ok(())
-}
-
-fn validate_remote_url(ctx: &ToolContext, tool_name: &str, url: &Url) -> Result<()> {
-    validate_fetch_url(tool_allows_private_hosts(ctx, tool_name), tool_name, url)
-}
-
-/// The fetch-target rule, over its one input that is not the URL: whether the
-/// operator opened private addresses for this tool. Shared by the first request
-/// and by every redirect hop, so a `302` cannot reach an address the caller was
-/// never allowed to name.
 fn validate_fetch_url(allow_private: bool, tool_name: &str, url: &Url) -> Result<()> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(Error::Tool(format!(
-            "{} requires an http or https URL",
-            tool_name
+            "{tool_name} requires an http or https URL"
         )));
     }
-
-    if allow_private {
-        return Ok(());
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(Error::Tool(format!(
+            "{tool_name} does not accept credentials in URLs"
+        )));
     }
-
     let host = url
-        .host_str()
-        .ok_or_else(|| Error::Tool(format!("{} requires a host name", tool_name)))?;
-    let port = url.port_or_known_default().unwrap_or(80);
-    validate_public_host(host, port)
+        .host()
+        .ok_or_else(|| Error::Tool(format!("{tool_name} requires a host name")))?;
+    if !allow_private {
+        let blocked = match host {
+            url::Host::Domain(host) => is_blocked_host_name(host),
+            url::Host::Ipv4(ip) => is_blocked_ip(ip.into()),
+            url::Host::Ipv6(ip) => is_blocked_ip(ip.into()),
+        };
+        if blocked {
+            return Err(Error::Tool(format!(
+                "{tool_name} refuses private or local destinations"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct PublicFetchDns;
+
+impl reqwest::dns::Resolve for PublicFetchDns {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addresses = tokio::net::lookup_host((name.as_str(), 0))
+                .await?
+                .collect::<Vec<_>>();
+            Ok(
+                Box::new(validate_public_fetch_addresses(addresses)?.into_iter())
+                    as reqwest::dns::Addrs,
+            )
+        })
+    }
+}
+
+fn validate_public_fetch_addresses(
+    addresses: Vec<std::net::SocketAddr>,
+) -> std::io::Result<Vec<std::net::SocketAddr>> {
+    if addresses.is_empty() || addresses.iter().any(|address| is_blocked_ip(address.ip())) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "web_fetch DNS returned no addresses or a non-public address",
+        ));
+    }
+    Ok(addresses)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2514,46 +2507,81 @@ fn build_landlock_command(
 }
 
 /// Ceiling on redirect hops for a fetch. reqwest's default is ten; the cap is
-/// explicit here because every hop is re-validated (and may cost a DNS lookup).
+/// explicit here because every hop is re-validated (origin, scheme, host rule),
+/// and a redirect chain is the cheapest way to walk a caller somewhere it never
+/// named.
 const MAX_FETCH_REDIRECTS: usize = 5;
 
-/// Build the HTTP client a fetch tool uses.
-///
-/// The redirect policy re-runs [`validate_fetch_url`] on every hop. reqwest
-/// follows redirects by default, so a public URL answering
-/// `302 Location: http://169.254.169.254/…` (or `http://127.0.0.1:<port>/…`)
-/// would otherwise reach an address the first-URL check refused, and the body
-/// comes back into the model's context. A refused hop ends the request with an
-/// error naming the target instead of silently following it.
-fn http_client_allowing(tool_name: &str, allow_private: bool) -> Result<Client> {
+fn http_client_allowing(
+    tool_name: &str,
+    allow_private: bool,
+    same_origin_only: bool,
+    allowed_hosts: Option<Vec<String>>,
+) -> Result<Client> {
     let policy_tool = tool_name.to_string();
     let policy = reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= MAX_FETCH_REDIRECTS {
+        if attempt.previous().last().is_some_and(|previous| {
+            previous.scheme() == "https" && attempt.url().scheme() != "https"
+        }) {
+            return attempt.error(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "web_fetch refused HTTPS downgrade",
+            ));
+        }
+        if attempt.previous().len() > MAX_FETCH_REDIRECTS {
             return attempt.error(std::io::Error::other(format!(
                 "{policy_tool} followed {MAX_FETCH_REDIRECTS} redirects"
             )));
         }
-        match validate_fetch_url(allow_private, &policy_tool, attempt.url()) {
-            Ok(()) => attempt.follow(),
-            Err(error) => attempt.error(std::io::Error::new(
+        if let Err(error) = validate_fetch_url(allow_private, &policy_tool, attempt.url()) {
+            return attempt.error(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 error.to_string(),
-            )),
+            ));
         }
+        if (same_origin_only
+            && attempt
+                .previous()
+                .first()
+                .is_some_and(|first| first.origin() != attempt.url().origin()))
+            || !fetch_host_allowed(attempt.url(), allowed_hosts.as_deref())
+        {
+            return attempt.error(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "web_fetch refused redirect outside the authorized destination",
+            ));
+        }
+        attempt.follow()
     });
-    Client::builder()
+    let mut builder = Client::builder()
         .timeout(Duration::from_secs(30))
         .no_proxy()
+        .referer(false)
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .cookie_store(true)
-        .redirect(policy)
+        .redirect(policy);
+    if !allow_private {
+        // The connector uses these exact validated DNS answers for the socket.
+        builder = builder.dns_resolver(Arc::new(PublicFetchDns));
+    }
+    builder
         .build()
-        .map_err(|e| Error::Tool(format!("Failed to build HTTP client: {}", e)))
+        .map_err(|error| Error::Tool(format!("Failed to build HTTP client: {error}")))
+}
+
+fn fetch_host_allowed(url: &Url, hosts: Option<&[String]>) -> bool {
+    hosts.is_none_or(|hosts| {
+        url.host_str().is_some_and(|host| {
+            hosts
+                .iter()
+                .any(|allowed| normalize_host(host) == normalize_host(allowed))
+        })
+    })
 }
 
 #[cfg(test)]
 mod fetch_redirect_policy_tests {
-    use super::validate_fetch_url;
+    use super::{fetch_host_allowed, validate_fetch_url, validate_public_fetch_addresses};
     use url::Url;
 
     fn url(raw: &str) -> Url {
@@ -2562,6 +2590,32 @@ mod fetch_redirect_policy_tests {
 
     /// The hop rule is the finding: a public page that answers `302` toward a
     /// private address must be refused exactly like a first-URL request to it.
+    #[test]
+    fn public_dns_filters_the_addresses_used_by_the_connector() {
+        let public = "93.184.216.34:0".parse().unwrap();
+        let private = "127.0.0.1:0".parse().unwrap();
+        assert_eq!(
+            validate_public_fetch_addresses(vec![public]).unwrap(),
+            vec![public]
+        );
+        assert!(validate_public_fetch_addresses(vec![public, private]).is_err());
+        assert!(validate_public_fetch_addresses(vec![]).is_err());
+    }
+
+    #[test]
+    fn fetch_destinations_have_exact_host_rules_and_no_embedded_credentials() {
+        let hosts = ["Docs.Example.test.".to_string()];
+        assert!(fetch_host_allowed(
+            &url("https://docs.example.test/reference"),
+            Some(&hosts)
+        ));
+        assert!(!fetch_host_allowed(
+            &url("https://other.docs.example.test/reference"),
+            Some(&hosts)
+        ));
+        assert!(validate_fetch_url(true, "web_fetch", &url("https://user@example.test/")).is_err());
+    }
+
     #[test]
     fn a_private_redirect_target_is_refused() {
         for target in [
@@ -2890,6 +2944,56 @@ pub async fn enforce_external_mutation_approval(
         config::ApprovalPolicy::Prompt | config::ApprovalPolicy::Workspace => {
             request_broker_approval(ctx, tool_name, preview, "external mutation", None, None).await
         }
+    }
+}
+
+/// Resolve the project memory file inside its own workspace, without Full Access grants.
+pub fn checked_project_memory_path(ctx: &ToolContext, path: &Path) -> Result<PathBuf> {
+    sandbox_write_path(&ctx.workspace, &[], path, false, false)
+}
+
+/// Whether the operator configured per-call approval for this web tool.
+pub fn web_approval_configured(ctx: &ToolContext, tool_name: &str) -> bool {
+    // If the key is present but malformed, do not silently disable the gate.
+    tool_config_map(ctx, tool_name)
+        .and_then(|options| options.get("require_approval"))
+        .is_some_and(|value| value.as_bool() != Some(false))
+}
+
+/// Gate actions that can affect later runs or cross a trust boundary.
+/// Saved command prefixes, unattended policy, and Full Access do not grant consent.
+pub async fn require_operator_approval(
+    ctx: &ToolContext,
+    tool_name: &str,
+    preview: &str,
+    action: &str,
+    arguments_json: Option<String>,
+) -> Result<()> {
+    let broker = ctx.approval_broker.as_ref().ok_or_else(|| {
+        Error::Tool(format!(
+            "{tool_name} requires one-time operator approval before {action}"
+        ))
+    })?;
+    let mut approval = shared::types::AgentCommandApproval::pending(
+        ctx.session_id.clone(),
+        ctx.run_id.clone().unwrap_or_else(|| "unknown".to_string()),
+        ctx.tool_call_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        tool_name.to_string(),
+        preview.to_string(),
+        format!("{tool_name} requires one-time operator approval for {action}"),
+    );
+    if let Some(arguments) = arguments_json {
+        approval = approval.with_arguments_json(arguments);
+    }
+    let resolved = broker.request_operator_approval(approval).await?;
+    if resolved.status == shared::types::AgentCommandApprovalStatus::Approved {
+        Ok(())
+    } else {
+        Err(Error::Tool(format!(
+            "{tool_name}: operator approval for {action} was not granted"
+        )))
     }
 }
 

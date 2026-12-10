@@ -51,7 +51,7 @@ or per-tool disabling can remove the tools. If unavailable, use bounded
 `glob`/`grep`/`read`. `scripts/install-mcp-config.sh` exposes the index to MCP clients.
 
 Rust 2021, Tokio, Axum, reqwest/rustls, rusqlite/SQLite WAL, serde/TOML,
-and `tracing`. Workspace version 0.5.1; see `Cargo.toml` for the Rust floor.
+and `tracing`. Workspace version 0.5.2; see `Cargo.toml` for the Rust floor.
 
 Dependency edges are enforced by `scripts/check-architecture.sh --enforce all`.
 In particular, `bench_query` must not depend on `runtime`; gateway delegates
@@ -75,7 +75,7 @@ bash scripts/bump-version.sh --check
 ```
 
 - Code changes require the full Rust pipeline, plus relevant client checks below.
-  `scripts/test-affected.sh` is a fast inner loop, not a replacement for that gate.
+  `scripts/test-affected.sh` is an inner loop, not the gate.
 - Docs-only changes are exempt from Rust builds/tests; still check diff whitespace,
   links/paths, instruction budgets, and version consistency when applicable.
 - Rust behavior changes need tests, usually inline `#[cfg(test)]` with `tempfile`;
@@ -145,8 +145,8 @@ before changing these areas. Keep this summary short; mechanisms belong there.
 ### Execution and context
 
 - OxLoop uses an immutable `ToolCatalog`, `AgentApprovalBroker`, and SQLite turn
-  persistence. `max_turn_seconds` bounds ordinary model turns, including
-  provider retries. Grug children use their own `[swarm] child_wall_clock_seconds`
+  persistence. `max_turn_seconds` bounds a model turn's silence — output
+  re-arms it. Grug children use their own `[swarm] child_wall_clock_seconds`
   deadline (60 minutes per execution attempt), not the parent watchdog. Explicit
   Stop remains available.
 - Posture (`handholding|balanced|trusted`, default balanced) affects registered
@@ -157,11 +157,11 @@ before changing these areas. Keep this summary short; mechanisms belong there.
   micro-compaction share that basis; context-limit refusals remain watermarked
   until history shrinks. Preserve configured window/ratio bounds.
 - Instruction precedence is user < ancestors < root < nested; scored cells strip
-  the user tier, the persona, and the ancestor tier always (fixture cells keep
-  the fixture's own root/nested files). Total-budget trimming drops broader
-  tiers whole before optional per-file structure-preserving caps; `0` is
-  unbounded. Controls live in Settings → Advanced. Repo-map extraction excludes
-  test symbols.
+  the user, persona, and ancestor tiers always (fixture cells keep their own
+  root/nested files). Budget trimming drops broader tiers whole before per-file
+  caps; `0` unbounded. Controls: Settings → Advanced. Repo-map skips test
+  symbols. Gitignored instruction files carry no authority — see runtime
+  contracts.
 - Keep tool schemas stable within a run and preserve wire budgets. Core tools
   are default; domain admission uses keywords/operator stamps. Persisted tool
   results equal the truncated wire view; spool full output with bounded retention.

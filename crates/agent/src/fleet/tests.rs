@@ -2492,10 +2492,11 @@ async fn a_benchmark_cell_publishes_its_activity_on_the_fleet_sink() {
     .await
     .unwrap();
 
-    let observed: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+    let observed: Arc<StdMutex<Vec<shared::activity::AgentActivityEvent>>> =
+        Arc::new(StdMutex::new(Vec::new()));
     let sink = Arc::clone(&observed);
     pool.set_activity_sink(Some(Arc::new(move |event| {
-        sink.lock().unwrap().push(format!("{:?}", event.activity));
+        sink.lock().unwrap().push(event);
     })))
     .await;
 
@@ -2527,8 +2528,28 @@ async fn a_benchmark_cell_publishes_its_activity_on_the_fleet_sink() {
     .expect("the cell runs");
 
     let frames = observed.lock().unwrap().clone();
-    assert!(
-        frames.iter().any(|frame| frame.starts_with("ContentDelta")),
-        "a cell must forward its streamed text to the activity sink, got {frames:?}"
-    );
+    let delta = frames
+        .iter()
+        .find(|event| matches!(event.activity, AgentActivity::ContentDelta { .. }))
+        .expect("cell publishes streamed text");
+    let (committed, message_id) = frames
+        .iter()
+        .find_map(|event| match event.activity {
+            AgentActivity::TranscriptCommitted {
+                message_id,
+                tool_call_id: None,
+            } => Some((event, message_id)),
+            _ => None,
+        })
+        .expect("cell publishes committed transcript identity");
+    assert!(delta.transcript_attempt.is_some());
+    assert_eq!(delta.transcript_attempt, committed.transcript_attempt);
+    assert!(delta.sequence < committed.sequence);
+    let history = memory
+        .read_messages(&"benchmark-task:cell-activity-run:0:0".to_string())
+        .await
+        .unwrap();
+    assert!(history
+        .iter()
+        .any(|message| message.id == Some(message_id) && message.role == MessageRole::Assistant));
 }

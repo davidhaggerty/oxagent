@@ -13,6 +13,14 @@ pub trait ToolApprovalBroker: Send + Sync + std::fmt::Debug {
         approval: AgentCommandApproval,
     ) -> Result<AgentCommandApproval>;
 
+    /// Request a one-time human decision, never an unattended auto-approval.
+    async fn request_operator_approval(
+        &self,
+        approval: AgentCommandApproval,
+    ) -> Result<AgentCommandApproval> {
+        self.request_command_approval(approval).await
+    }
+
     /// Request several approvals at once (one per batched question).
     /// The default impl requests and awaits them one at a time —
     /// correct for every broker. The DB-poll broker overrides this so all

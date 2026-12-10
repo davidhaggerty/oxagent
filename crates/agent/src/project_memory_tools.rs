@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use shared::error::{Error, Result};
 use shared::types::ToolResult;
+use std::path::Path;
 use std::sync::Arc;
 use tools::{Tool, ToolContext, ToolSchema};
 
@@ -128,16 +129,12 @@ impl Tool for ProjectMemoryTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             self.name(),
-            // A tool description is a per-request tax on every turn, so what
-            // belongs here is only what the model cannot learn from a call:
-            // the file's role, that `update` REPLACES rather than appends (the
-            // failure mode the schema cannot express), the action split, and
-            // the fact that a cut is reported. The retention facts — how much
-            // of the file reaches a build, which sections the budget dropped —
-            // ride `Retention::summary()` on every read and update result and
-            // the over-cap refusal, so repeating them here bought nothing and
-            // cost the core wire surface its headroom.
-            "Maintain the project's durable memory file (.oxagent/project-memory.md), injected into every future context build and durable across compaction and session deletion. Use action \"update\" to REPLACE the whole memory with a curated Markdown list of decisions, constraints, and conventions (e.g. 'Tests: run with uv run') — replacing rather than appending is what prunes stale entries, and headings and bullets survive injection verbatim. Action \"read\" returns the current content with a retention line saying how much of it reaches a build. Use action \"save_machine\" for facts about THIS MACHINE's toolchain (env quirks, install paths, simulator IDs) that any future project would otherwise rediscover; they are filed into the user-level instruction tier. Project knowledge goes to \"update\"; machine knowledge to \"save_machine\".",
+            // A tool description is a per-request tax on every turn, so only
+            // what the model cannot learn from a call belongs here: the file's
+            // role, that `update` REPLACES rather than appends, the action
+            // split, and the one-time approval both writes take. Retention
+            // numbers ride `Retention::summary()` on every result instead.
+            "Maintain the project's durable memory at .oxagent/project-memory.md, injected into every future context build and durable across compaction and session deletion. \"update\" REPLACES the whole file with a curated Markdown list of decisions, constraints, and conventions (e.g. 'Tests: run with uv run') — replacing, not appending, is what prunes stale entries, and headings and bullets survive injection verbatim. \"read\" returns the current content with a retention line. \"save_machine\" files THIS MACHINE's toolchain facts (env quirks, install paths, simulator IDs) into the user instruction tier. Both writes require one-time operator approval.",
             json!({
                 "type": "object",
                 "properties": {
@@ -166,9 +163,14 @@ impl Tool for ProjectMemoryTool {
             .get("action")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default();
-        let path = ctx.workspace.join(PROJECT_MEMORY_REL);
+        if ctx.plan_mode && action != "read" {
+            return Err(Error::Tool(
+                "Plan mode is active: project memory is read-only".into(),
+            ));
+        }
         match action {
             "read" => {
+                let path = tools::checked_project_memory_path(&ctx, Path::new(PROJECT_MEMORY_REL))?;
                 let content = std::fs::read_to_string(&path).unwrap_or_default();
                 if content.trim().is_empty() {
                     return Ok(ToolResult {
@@ -216,6 +218,15 @@ impl Tool for ProjectMemoryTool {
                          characters."
                     )));
                 }
+                tools::require_operator_approval(
+                    &ctx,
+                    self.name(),
+                    PROJECT_MEMORY_REL,
+                    "updating persistent project memory",
+                    Some(params.to_string()),
+                )
+                .await?;
+                let path = tools::checked_project_memory_path(&ctx, Path::new(PROJECT_MEMORY_REL))?;
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).map_err(|error| {
                         Error::Tool(format!(
@@ -238,6 +249,10 @@ impl Tool for ProjectMemoryTool {
                     data: Some(json!({
                         "path": PROJECT_MEMORY_REL,
                         "retention": retention.to_json(),
+                        // The receipt's standing-instruction trail reads this
+                        // key off any successful result; project memory is the
+                        // one durable write that bypasses the patch engine.
+                        "durable_instruction_paths": [PROJECT_MEMORY_REL],
                     })),
                 })
             }
@@ -265,6 +280,14 @@ impl Tool for ProjectMemoryTool {
                     ));
                 }
                 let target = machine_notes_path(&ctx)?;
+                tools::require_operator_approval(
+                    &ctx,
+                    self.name(),
+                    &target.display().to_string(),
+                    "updating persistent user instructions",
+                    Some(params.to_string()),
+                )
+                .await?;
                 let written = append_machine_note(&target, content)?;
                 Ok(ToolResult {
                     tool_name: self.name().to_string(),
@@ -279,6 +302,11 @@ impl Tool for ProjectMemoryTool {
                     data: Some(json!({
                         "path": target.display().to_string(),
                         "section": MACHINE_NOTES_HEADING,
+                        // A user-tier instruction write is the highest-reach
+                        // durable change a run can make; it lands on the
+                        // receipt for the same reason the patch engine's
+                        // instruction writes do.
+                        "durable_instruction_paths": [target.display().to_string()],
                     })),
                 })
             }
@@ -466,8 +494,22 @@ pub fn project_memory_tools() -> Vec<Arc<dyn Tool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use tools::ToolContext;
+
+    #[derive(Debug)]
+    struct ApproveFixture;
+
+    #[async_trait]
+    impl tools::ToolApprovalBroker for ApproveFixture {
+        async fn request_command_approval(
+            &self,
+            mut approval: shared::types::AgentCommandApproval,
+        ) -> Result<shared::types::AgentCommandApproval> {
+            assert!(approval.reason.contains("one-time operator approval"));
+            approval.status = shared::types::AgentCommandApprovalStatus::Approved;
+            Ok(approval)
+        }
+    }
 
     fn ctx_for(workspace: &Path) -> ToolContext {
         let mut config = config::Config::default();
@@ -480,7 +522,7 @@ mod tests {
             config: Arc::new(config),
             run_id: None,
             tool_call_id: Some("call-1".to_string()),
-            approval_broker: None,
+            approval_broker: Some(Arc::new(ApproveFixture)),
             approved_command_prefixes: Vec::new(),
             command_policy: None,
             orchestrator: None,
@@ -500,6 +542,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unattended_without_operator_approval_cannot_change_durable_memory() {
+        let workspace = tempfile::tempdir().unwrap();
+        let tier = tempfile::tempdir().unwrap();
+        let tier_file = tier.path().join("AGENTS.md");
+        let mut ctx = ctx_with_user_tier(workspace.path(), &tier_file);
+        ctx.approval_broker = None;
+        ctx.approval_policy_override = Some(config::ApprovalPolicy::Unattended);
+        ctx.sandbox_mode_override = Some(config::SandboxMode::FullAccess);
+        for action in ["update", "save_machine"] {
+            let error = ProjectMemoryTool
+                .execute(
+                    ctx.clone(),
+                    json!({ "action": action, "content": "fixture note" }),
+                )
+                .await
+                .expect_err("durable memory changes need one-time approval");
+            assert!(error.to_string().contains("approval"), "{error}");
+        }
+        assert!(!workspace.path().join(PROJECT_MEMORY_REL).exists());
+        assert!(!tier_file.exists());
+    }
+
+    #[tokio::test]
     async fn update_then_read_round_trips_the_memory_file() {
         let workspace = tempfile::tempdir().unwrap();
         let ctx = ctx_for(workspace.path());
@@ -514,6 +579,12 @@ mod tests {
             .await
             .unwrap();
         assert!(result.error.is_none(), "{}", result.output);
+        // The receipt's standing-instruction trail reads this key off the
+        // result, so a project-memory write is reviewable like a patch call.
+        assert_eq!(
+            result.data.as_ref().unwrap()["durable_instruction_paths"],
+            json!([PROJECT_MEMORY_REL])
+        );
 
         let read = ProjectMemoryTool
             .execute(ctx, json!({ "action": "read" }))

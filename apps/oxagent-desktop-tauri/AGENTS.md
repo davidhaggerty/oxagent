@@ -110,8 +110,8 @@ Detailed surface ownership: `docs/runtime-contracts.md` § Desktop surface owner
   (`agent/src/x.rs` for `crates/agent/src/x.rs`) then falls back to the
   `@`-mention file index (`GET /project/files`), shallowest suffix match wins. An
   absolute path outside the workspace is refused with a toast; `..` never tags.
-- **Benchmark compare stage** (`actions/compare.js`): one run, N finished cells,
-  N live artifact panels in a full-screen stage — mounts OUTSIDE the patch cycle
+- **Benchmark compare stage** (`actions/compare.js`): one run, one live artifact panel per
+  captured HTML sample in a full-screen stage — mounts OUTSIDE the patch cycle
   (iframes must not re-mount); ⤢ opens one panel larger, ↗ Canvas docks it. The
   panels ride per-tab ticket routes via `pushBenchmarkArtifactTab` (quiet push:
   tab + ticket, no dock open, no canvasEnabled gate — the stage renders its own

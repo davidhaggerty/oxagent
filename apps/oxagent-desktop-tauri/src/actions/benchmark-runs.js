@@ -6,7 +6,9 @@
 // receives { event, form, data, id }.
 
 import { state, esc, persistHiddenRuns, openBenchmarkDetail, openBenchmarkDefinition, openComparison, openArtifactGallery, openBenchmarkCell, exitDetailView, setCenterTab, selectedBenchmarkRun, benchmarkTaskComparisonRuns, runModel, runIdentity, dateTimeText } from "../state.js";
-import { mutate, gateway, loadReceipt, benchmarkTaskArtifacts, loadAnalyticsRuns, fetchBenchmarkRun, refreshAll, purgeBenchmarkRuns, retryBenchmarkTask } from "../api.js";
+import { mutate, gateway, loadReceipt, loadRunCost, benchmarkTaskArtifacts, loadAnalyticsRuns, fetchBenchmarkRun, refreshAll, purgeBenchmarkRuns, retryBenchmarkTask } from "../api.js";
+import { openBenchmarkTranscript } from "../state/bench-transcript.js";
+import { benchmarkCellExecutions } from "../state/benchmarks.js";
 import { artifactPreview } from "../lib/voxel-view.js";
 import { openBenchmarkArtifactInCanvas } from "../state/canvas.js";
 import { openStorageModal, setStorageState, lastStorageState } from "../render/benchmarks/storage.js";
@@ -55,7 +57,9 @@ export async function loadTaskArtifacts(runId, taskRunId, { force = false } = {}
 // and the whole comparison a dead end.
 async function fillGalleryColumn(column) {
   try {
-    const result = await benchmarkTaskArtifacts(column.runId, column.taskRunId);
+    const result = column.artifactId
+      ? await benchmarkTaskArtifacts(column.runId, column.artifactId)
+      : { captured: false, artifacts: [] };
     const artifacts = (result.artifacts || []).map((artifact) => ({
       ...artifact,
       preview: artifactPreview(artifact),
@@ -100,11 +104,8 @@ async function loadColumnAnswer(column) {
 // Open "same task, every model" for one benchmark: the side-by-side.
 // Columns come from the ONE shared list of runs carrying the task, so the
 // row's compare affordance and this view can never disagree about what
-// there is to compare. A column is a MODEL CELL, not a run: a run with
-// several model lanes (one suite, N models in flight together) carries one
-// task_run per model, and reading only the first silently compared one
-// model against other runs while its own remaining lanes never appeared.
-// Columns are seeded synchronously so the first paint shows every cell
+// there is to compare. A column is a sample (or the shared capture for an older cell),
+// not a run. Columns are seeded synchronously so the first paint shows every output
 // being compared (loading), then each fetch fills its own column and
 // repaints.
 //
@@ -124,7 +125,9 @@ function openArtifactCompare(benchmarkId, taskId, { runId = "", scope = "run" } 
   const allRuns = benchmarkTaskComparisonRuns(benchmarkId, taskId, current);
   const runs = onlyRunId ? allRuns.filter((run) => run.run_id === onlyRunId) : allRuns;
   const cap = onlyRunId ? GALLERY_MAX_RUN_COLUMNS : GALLERY_MAX_COLUMNS;
-  const cellsOf = (run) => (run.task_runs || []).filter((task) => task.task_id === taskId && task.task_run_id);
+  const cellsOf = (run) => (run.task_runs || [])
+    .filter((task) => task.task_id === taskId && task.task_run_id)
+    .flatMap(benchmarkCellExecutions);
   const lanes = runs.map((run) => ({ run, cells: cellsOf(run) }));
   const totalColumns = lanes.reduce((sum, lane) => sum + lane.cells.length, 0);
   // The other scope's size, so the chip that switches to it can say what it
@@ -139,12 +142,17 @@ function openArtifactCompare(benchmarkId, taskId, { runId = "", scope = "run" } 
     // visible) holds by moving it to the companion slot, not dropping it.
     const byModel = cells.length > 1;
     const identity = runIdentity(run);
-    for (const cell of cells) {
+    for (const { cell, index, artifactId, sessionId } of cells) {
       if (columns.length >= cap) break;
       columns.push({
         runId: run.run_id,
         taskRunId: cell.task_run_id,
-        label: byModel && cell.model ? cell.model : identity.label,
+        artifactId,
+        sessionId,
+        samples: run.metadata?.samples,
+        transcriptTitle: cell.model || cell.target_agent || identity.label,
+        label: [byModel && cell.model ? cell.model : identity.label,
+          index == null ? "" : `Sample ${index + 1}`].filter(Boolean).join(" · "),
         model: byModel && cell.model ? identity.label : (cell.model || identity.model),
         tooltip: identity.tooltip,
         loading: true,
@@ -195,6 +203,23 @@ export function reviewScoreError(score) {
   return null;
 }
 
+// Only expanded cells need decode timing. Keep the summary, not the per-call
+// payload, and use the receipt's execution id rather than the parent run id.
+async function loadBenchmarkCellUsage(receiptId, receipt) {
+  if (!receipt?.run_id || state.loadingBenchmarkCellUsage.has(receiptId)) return;
+  if (state.benchmarkCellUsage[receiptId] && !state.benchmarkCellUsage[receiptId].error) return;
+  state.loadingBenchmarkCellUsage.add(receiptId);
+  try {
+    const detail = await loadRunCost(receipt.run_id);
+    state.benchmarkCellUsage[receiptId] = { usage: detail.usage, started_at: detail.started_at };
+  } catch (error) {
+    state.benchmarkCellUsage[receiptId] = { error: error.message || String(error) };
+  } finally {
+    state.loadingBenchmarkCellUsage.delete(receiptId);
+    renderChat();
+  }
+}
+
 // Expand a task row and load the evidence behind it: the model's output
 // (the receipt) and the artifacts the cell built. Shared by the row's own
 // toggle and the comparison cell's way onward, so a jump lands on exactly
@@ -204,7 +229,12 @@ function expandTaskRow(key, { receiptId = "", runId = "" } = {}) {
   state.expandedTaskRuns.add(key);
   // The artifact panel rides the same expansion: fetch what the cell built
   // (keyed by task_run_id) so the row shows the picture beside the verdict.
-  if (runId) void loadTaskArtifacts(runId, key);
+  if (runId) {
+    const run = selectedBenchmarkRun();
+    const cell = run?.run_id === runId ? run.task_runs?.find((item) => item.task_run_id === key) : null;
+    const ids = cell ? benchmarkCellExecutions(cell).map((sample) => sample.artifactId) : [key];
+    for (const id of ids) if (id) void loadTaskArtifacts(runId, id);
+  }
   // Lazy-load the model output once per receipt. If it's already cached (or
   // no receipt is linked), just re-render to show the panel immediately.
   if (receiptId && !state.receiptCache[receiptId] && !state.loadingReceipts.has(receiptId)) {
@@ -215,6 +245,7 @@ function expandTaskRow(key, { receiptId = "", runId = "" } = {}) {
       try {
         const result = await loadReceipt(receiptId);
         state.receiptCache[receiptId] = result.receipt || {};
+        void loadBenchmarkCellUsage(receiptId, result.receipt);
         delete state.receiptErrors[receiptId];
       } catch (error) {
         // Keep the row expanded and render an inline error with Retry in the
@@ -227,6 +258,7 @@ function expandTaskRow(key, { receiptId = "", runId = "" } = {}) {
       }
     })();
   } else {
+    void loadBenchmarkCellUsage(receiptId, state.receiptCache[receiptId]);
     renderChat();
   }
 }
@@ -351,11 +383,21 @@ export const clicks = {
   // never touched). The title names the cell — the task you came to read, with
   // the model beside it — because the row that opens this is a lane slice, where
   // the model is the context.
+  "switch-benchmark-sample"({ target }) {
+    const transcript = state.benchTranscript;
+    const index = Number(target.dataset.index);
+    if (!transcript || !Number.isInteger(index) || index < 0 || index >= transcript.samples) return;
+    const sessionId = transcript.sessionId.replace(/:s\d+$/, `:s${index}`);
+    if (sessionId !== transcript.sessionId) {
+      openBenchmarkTranscript({ ...transcript, sessionId, runLive: false });
+    }
+  },
   "open-benchmark-cell"({ target }) {
     const sessionId = target.dataset.session;
     if (!sessionId) return;
     openBenchmarkCell({
       sessionId,
+      samples: Number(target.dataset.samples),
       title: target.dataset.title || "Cell transcript",
       meta: target.dataset.meta || "",
       // The launching row knows whether the cell is running: its run can
@@ -411,6 +453,7 @@ export const clicks = {
       try {
         const result = await loadReceipt(receiptId);
         state.receiptCache[receiptId] = result.receipt || {};
+        void loadBenchmarkCellUsage(receiptId, result.receipt);
         delete state.receiptErrors[receiptId];
       } catch (error) {
         state.receiptErrors[receiptId] = error.message || String(error);
@@ -447,6 +490,7 @@ export const clicks = {
       runId: target.dataset.run,
       taskRunId: target.dataset.taskRun,
       path: target.dataset.path,
+      title: target.dataset.artifactTitle || undefined,
     });
   },
   "review-benchmark-task"({ target }) {

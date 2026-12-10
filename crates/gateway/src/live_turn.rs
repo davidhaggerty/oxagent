@@ -8,14 +8,19 @@
 //! only the agent's bounded snapshot prefix, so the text appears to start
 //! mid-stream.
 //!
-//! This registry keeps a capped copy of the current turn's text per session, in
-//! the rows the live bubble paints — one per emitting phase, in arrival order —
-//! folded from the same bus frames every live surface already consumes, so an
-//! attaching client can seed its bubble from
+//! This registry keeps a capped copy of the current turn per session, in the
+//! rows the live bubble paints — one per emitting phase and one per tool call,
+//! in arrival order — folded from the same bus frames every live surface
+//! already consumes, so an attaching client can seed its bubble from
 //! `GET /api/v1/sessions/:id/oxloop/live` instead of waiting for a token. The
 //! turn is what a re-attaching pane has to reproduce: a long think crosses
-//! reasoning, prose, and tool phases, so every phase's row has to survive the
-//! flip — the open phase alone starts a transcript mid-thought.
+//! reasoning, prose, and tool phases, so every row has to survive the flip — the
+//! open phase alone starts a transcript mid-thought, and text rows alone leave
+//! one thought stacked on the next with nothing showing what each one did.
+//!
+//! Every row reports its own span (`span_ms`) beside its age (`elapsed_ms`): a
+//! seeded row's settled `thought for Ns` is that row's thinking time, which is
+//! not its age once the turn has moved on.
 //!
 //! Deliberately best-effort and gateway-memory only: nothing is written to the
 //! database, a gateway restart empties it, and a tail older than [`STALE_AFTER`]
@@ -42,6 +47,11 @@ const MAX_LIVE_TEXT_CHARS: usize = 64 * 1024;
 /// think) keep its earlier rows. Older rows are dropped whole when a turn
 /// exceeds it, and the snapshot reports what went.
 const MAX_LIVE_TURN_CHARS: usize = 2 * MAX_LIVE_TEXT_CHARS;
+
+/// Rows retained for a whole turn. A tool-heavy loop emits two rows per
+/// iteration, so the character bound alone would never evict a run of tiny tool
+/// rows; this caps the row list outright.
+const MAX_LIVE_ROWS: usize = 512;
 
 /// A turn whose newest frame is older than this is not live any more: the run's
 /// terminal frame is the ordinary close, and this covers the terminal this
@@ -80,11 +90,19 @@ impl Phase {
 /// what the cap kept, so `*_truncated` is honest about the difference.
 #[derive(Default)]
 struct Segment {
+    attempt: Option<u64>,
+    message_id: Option<i64>,
     text: String,
     chars: usize,
     stored: usize,
     truncated: bool,
+    /// First delta of this phase — where the row's think clock starts.
     started_at: Option<Instant>,
+    /// Newest delta. A row's own span is `last_at - started_at`; measuring to
+    /// the read instead would report how long ago the phase *began*, so a turn
+    /// that thought for 90 s eight minutes ago would read as an eight-minute
+    /// thought.
+    last_at: Option<Instant>,
 }
 
 impl Segment {
@@ -103,6 +121,16 @@ impl Segment {
         }
         self.text.push_str(delta);
         self.stored += delta_chars;
+    }
+
+    /// The phase's own span: first delta to last. `None` before the first delta.
+    fn span_ms(&self) -> Option<u64> {
+        match (self.started_at, self.last_at) {
+            (Some(start), Some(last)) => {
+                Some(last.saturating_duration_since(start).as_millis() as u64)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -130,26 +158,74 @@ impl RowKind {
     }
 }
 
-/// One chronological row of the in-flight turn: a single emitting phase's text.
-struct LiveRow {
-    kind: RowKind,
-    segment: Segment,
+/// One tool call of the turn: announced by `tool_started`, closed by
+/// `tool_completed`. A live bubble paints these as the cells between its text
+/// rows, so a re-attaching pane shows what each thought actually did instead of
+/// a wall of consecutive thoughts.
+struct ToolRow {
+    attempt: Option<u64>,
+    assistant_message_id: Option<i64>,
+    message_id: Option<i64>,
+    tool_call_id: String,
+    tool_name: String,
+    summary: String,
+    done: bool,
+    success: Option<bool>,
+    duration_ms: Option<u64>,
+    started_at: Option<Instant>,
+    ended_at: Option<Instant>,
+}
+
+impl ToolRow {
+    /// The call's own wall time once it is closed. A running call has no span
+    /// yet: the client clocks it live from its start.
+    fn span_ms(&self) -> Option<u64> {
+        if let Some(duration) = self.duration_ms {
+            return Some(duration);
+        }
+        match (self.started_at, self.ended_at) {
+            (Some(start), Some(end)) => {
+                Some(end.saturating_duration_since(start).as_millis() as u64)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// One chronological row of the in-flight turn: an emitting phase's text, or a
+/// tool call, in arrival order.
+enum LiveRow {
+    Text { kind: RowKind, segment: Segment },
+    Tool(ToolRow),
+}
+
+impl LiveRow {
+    /// The text this row holds, or `None` for a tool row (which carries no
+    /// text toward the turn's character bound).
+    fn segment(&self) -> Option<&Segment> {
+        match self {
+            Self::Text { segment, .. } => Some(segment),
+            Self::Tool(_) => None,
+        }
+    }
 }
 
 struct LiveTurn {
     run_id: String,
     phase: Phase,
-    /// Every text row this turn has emitted, oldest first — one per emitting
-    /// phase, which is the row list a live bubble paints. A re-attaching client
-    /// needs the whole turn, not just the phase that happens to be open: a long
-    /// think crosses several phases (reasoning, prose, a tool call, reasoning
-    /// again), and seeding only the last one is what made a reopened transcript
-    /// start mid-thought.
+    /// Every row this turn has emitted, oldest first — one per emitting phase
+    /// plus one per tool call, which is the row list a live bubble paints. A
+    /// re-attaching client needs the whole turn, not just the phase that happens
+    /// to be open: a long think crosses several phases (reasoning, prose, a tool
+    /// call, reasoning again), and seeding only the last one is what made a
+    /// reopened transcript start mid-thought.
     rows: Vec<LiveRow>,
-    /// Rows evicted from the front to stay inside [`MAX_LIVE_TURN_CHARS`], and
-    /// the characters they held. Reported so a seeding client can say the
-    /// turn's history is partial instead of presenting the newest rows as if
-    /// they were the whole thought.
+    /// Rows evicted from the front to stay inside [`MAX_LIVE_TURN_CHARS`] /
+    /// [`MAX_LIVE_ROWS`], and the characters they held. Reported so a seeding
+    /// client can say the turn's history is partial instead of presenting the
+    /// newest rows as if they were the whole thought.
+    sequence: Option<u64>,
+    assistant_message: Option<(u64, i64)>,
     dropped_rows: usize,
     dropped_chars: usize,
     updated_at: Instant,
@@ -161,6 +237,8 @@ impl LiveTurn {
             run_id,
             phase: Phase::Thinking,
             rows: Vec::new(),
+            sequence: None,
+            assistant_message: None,
             dropped_rows: 0,
             dropped_chars: 0,
             updated_at: Instant::now(),
@@ -170,16 +248,28 @@ impl LiveTurn {
     /// The row a delta of `kind` extends: the open row when the turn is already
     /// in that phase, a fresh row otherwise (reasoning after prose or after a
     /// tool call is a new phase, and the client seals the previous row there).
-    fn open_row(&mut self, kind: RowKind) -> &mut Segment {
-        let reuse =
-            self.phase == kind.phase() && self.rows.last().is_some_and(|row| row.kind == kind);
+    fn open_row(&mut self, kind: RowKind, attempt: Option<u64>) -> &mut Segment {
+        let reuse = self.phase == kind.phase()
+            && matches!(
+                self.rows.last(),
+                Some(LiveRow::Text { kind: open, segment }) if *open == kind && segment.attempt == attempt
+            );
         if !reuse {
-            self.rows.push(LiveRow {
+            self.rows.push(LiveRow::Text {
                 kind,
-                segment: Segment::default(),
+                segment: Segment {
+                    attempt,
+                    ..Segment::default()
+                },
             });
         }
-        &mut self.rows.last_mut().expect("a row is always open").segment
+        self.rows
+            .last_mut()
+            .and_then(|row| match row {
+                LiveRow::Text { segment, .. } => Some(segment),
+                LiveRow::Tool(_) => None,
+            })
+            .expect("the open row is a text row")
     }
 
     /// This phase's own text — `None` while the turn is in another phase, so the
@@ -188,23 +278,128 @@ impl LiveTurn {
         if self.phase != kind.phase() {
             return None;
         }
-        self.rows
-            .iter()
-            .rev()
-            .find(|row| row.kind == kind)
-            .map(|row| &row.segment)
+        self.rows.iter().rev().find_map(|row| match row {
+            LiveRow::Text {
+                kind: row_kind,
+                segment,
+            } if *row_kind == kind => Some(segment),
+            _ => None,
+        })
+    }
+
+    /// The turn's row for `tool_call_id`, newest first. A start and its
+    /// completion are one row, not two.
+    fn tool_row_mut(&mut self, tool_call_id: &str, attempt: Option<u64>) -> Option<&mut ToolRow> {
+        if tool_call_id.is_empty() {
+            return None;
+        }
+        self.rows.iter_mut().rev().find_map(|row| match row {
+            LiveRow::Tool(tool) if tool.tool_call_id == tool_call_id && tool.attempt == attempt => {
+                Some(tool)
+            }
+            _ => None,
+        })
+    }
+
+    /// Fold a `tool_started`: the model call is over, so the next delta opens a
+    /// fresh text row, and the call lands in the row order it was announced in.
+    fn record_tool_started(
+        &mut self,
+        tool_call_id: &str,
+        tool_name: &str,
+        summary: &str,
+        now: Instant,
+        attempt: Option<u64>,
+    ) {
+        if let Some(existing) = self.tool_row_mut(tool_call_id, attempt) {
+            existing.done = false;
+            existing.success = None;
+            existing.duration_ms = None;
+            existing.ended_at = None;
+            existing.summary = summary.to_string();
+            existing.started_at = Some(now);
+            return;
+        }
+        self.rows.push(LiveRow::Tool(ToolRow {
+            attempt,
+            assistant_message_id: self
+                .assistant_message
+                .filter(|(id, _)| Some(*id) == attempt)
+                .map(|(_, id)| id),
+            message_id: None,
+            tool_call_id: tool_call_id.to_string(),
+            tool_name: tool_name.to_string(),
+            summary: summary.to_string(),
+            done: false,
+            success: None,
+            duration_ms: None,
+            started_at: Some(now),
+            ended_at: None,
+        }));
+    }
+
+    /// Fold a `tool_completed`. A completion with no matching start (a refused
+    /// call, a hold) still lands a closed row: the operator asked for that call
+    /// and the transcript has to say how it went.
+    fn record_tool_completed(
+        &mut self,
+        tool_call_id: &str,
+        tool_name: &str,
+        summary: &str,
+        outcome: (bool, u64),
+        now: Instant,
+        attempt: Option<u64>,
+    ) {
+        let (success, duration_ms) = outcome;
+        if let Some(existing) = self.tool_row_mut(tool_call_id, attempt) {
+            existing.done = true;
+            existing.success = Some(success);
+            existing.duration_ms = Some(duration_ms);
+            existing.summary = summary.to_string();
+            existing.ended_at = Some(now);
+            return;
+        }
+        self.rows.push(LiveRow::Tool(ToolRow {
+            attempt,
+            assistant_message_id: self
+                .assistant_message
+                .filter(|(id, _)| Some(*id) == attempt)
+                .map(|(_, id)| id),
+            message_id: None,
+            tool_call_id: tool_call_id.to_string(),
+            tool_name: tool_name.to_string(),
+            summary: summary.to_string(),
+            done: true,
+            success: Some(success),
+            duration_ms: Some(duration_ms),
+            started_at: None,
+            ended_at: Some(now),
+        }));
     }
 
     /// Keep the turn inside its total text bound by dropping whole rows off the
-    /// front. The newest row is never dropped here — its own
-    /// [`MAX_LIVE_TEXT_CHARS`] cap bounds a single phase.
+    /// front, then inside [`MAX_LIVE_ROWS`]. The newest row is never dropped
+    /// here — its own [`MAX_LIVE_TEXT_CHARS`] cap bounds a single phase.
     fn enforce_bound(&mut self) {
-        let mut total: usize = self.rows.iter().map(|row| row.segment.stored).sum();
+        let mut total: usize = self
+            .rows
+            .iter()
+            .filter_map(LiveRow::segment)
+            .map(|segment| segment.stored)
+            .sum();
         while total > MAX_LIVE_TURN_CHARS && self.rows.len() > 1 {
             let dropped = self.rows.remove(0);
-            total = total.saturating_sub(dropped.segment.stored);
+            let stored = dropped.segment().map_or(0, |segment| segment.stored);
+            total = total.saturating_sub(stored);
             self.dropped_rows += 1;
-            self.dropped_chars = self.dropped_chars.saturating_add(dropped.segment.stored);
+            self.dropped_chars = self.dropped_chars.saturating_add(stored);
+        }
+        while self.rows.len() > MAX_LIVE_ROWS {
+            let dropped = self.rows.remove(0);
+            self.dropped_rows += 1;
+            self.dropped_chars = self
+                .dropped_chars
+                .saturating_add(dropped.segment().map_or(0, |segment| segment.stored));
         }
     }
 }
@@ -212,16 +407,86 @@ impl LiveTurn {
 /// One row of the in-flight turn, as the live bubble drew it.
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveRowSnapshot {
-    /// `reasoning` | `content`.
+    /// `reasoning` | `content` | `tool`.
     pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript_attempt: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant_message_id: Option<i64>,
+    /// The row's text. Empty for a tool row, whose content is `tool_*` below.
     pub text: String,
     /// Characters the phase produced — larger than the kept text only when the
     /// per-row cap cut it.
     pub chars: usize,
     pub truncated: bool,
-    /// Age of this row's first delta. The seeded think row's clock reads it, and
-    /// so does the row order a client paints.
+    /// Age of this row's first delta (its start for a tool row). The seeded
+    /// think row's clock reads it, and so does the row order a client paints.
     pub elapsed_ms: Option<u64>,
+    /// This row's own span — first delta to last (a tool row's execution time).
+    /// The settled `thought for Ns` reads THIS, not the age: a closed row's age
+    /// keeps growing for the rest of the turn, so clocking from it reports how
+    /// long ago the phase began.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub span_ms: Option<u64>,
+    /// Set on a tool row: the call it belongs to, so a client can match a
+    /// re-emitted start to the row it already painted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_summary: Option<String>,
+    /// `false` while the call is still running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_done: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_success: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_duration_ms: Option<u64>,
+}
+
+impl LiveRowSnapshot {
+    fn text(kind: RowKind, segment: &Segment, age: Option<u64>) -> Self {
+        Self {
+            kind: kind.as_str(),
+            transcript_attempt: segment.attempt,
+            message_id: segment.message_id,
+            assistant_message_id: None,
+            text: segment.text.clone(),
+            chars: segment.chars,
+            truncated: segment.truncated,
+            elapsed_ms: age,
+            span_ms: segment.span_ms(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_summary: None,
+            tool_done: None,
+            tool_success: None,
+            tool_duration_ms: None,
+        }
+    }
+
+    fn tool(tool: &ToolRow, age: Option<u64>) -> Self {
+        Self {
+            kind: "tool",
+            transcript_attempt: tool.attempt,
+            message_id: tool.message_id,
+            assistant_message_id: tool.assistant_message_id,
+            text: String::new(),
+            chars: 0,
+            truncated: false,
+            elapsed_ms: age,
+            span_ms: tool.span_ms(),
+            tool_call_id: Some(tool.tool_call_id.clone()),
+            tool_name: Some(tool.tool_name.clone()),
+            tool_summary: Some(tool.summary.clone()),
+            tool_done: Some(tool.done),
+            tool_success: tool.success,
+            tool_duration_ms: tool.duration_ms,
+        }
+    }
 }
 
 /// What an attaching client needs to paint the in-flight turn: every text row
@@ -229,6 +494,9 @@ pub struct LiveRowSnapshot {
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveTurnSnapshot {
     pub run_id: String,
+    /// Activity included in this snapshot, for joining the live stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
     /// `thinking` | `reasoning` | `writing` | `executing`.
     pub phase: &'static str,
     pub reasoning: String,
@@ -261,7 +529,10 @@ pub struct LiveTurnSnapshot {
 #[derive(Deserialize)]
 struct WireFrame {
     session_id: Arc<str>,
+    sequence: Option<u64>,
     run_id: Arc<str>,
+    #[serde(default)]
+    transcript_attempt: Option<u64>,
     activity: WireActivity,
 }
 
@@ -279,8 +550,30 @@ enum WireActivity {
         #[serde(default)]
         delta: String,
     },
-    ToolStarted {},
-    ToolCompleted {},
+    ToolStarted {
+        #[serde(default)]
+        tool_call_id: String,
+        #[serde(default)]
+        tool_name: String,
+        #[serde(default)]
+        summary: String,
+    },
+    ToolCompleted {
+        #[serde(default)]
+        tool_call_id: String,
+        #[serde(default)]
+        tool_name: String,
+        #[serde(default)]
+        summary: String,
+        #[serde(default)]
+        success: bool,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
+    TranscriptCommitted {
+        message_id: i64,
+        tool_call_id: Option<String>,
+    },
     ApprovalRequested {},
     RunCompleted {},
     #[serde(other)]
@@ -308,13 +601,21 @@ impl LiveTurnRegistry {
         let run_id = frame.run_id.to_string();
         let now = Instant::now();
         let mut turns = self.turns.lock().expect("live turn registry");
+        if !matches!(frame.activity, WireActivity::RunStarted {})
+            && turns
+                .get(&session)
+                .is_some_and(|turn| turn.run_id != run_id)
+        {
+            return;
+        }
+        let attempt = frame.transcript_attempt;
         match &frame.activity {
             WireActivity::RunStarted {} => {
-                turns.insert(session, LiveTurn::new(run_id));
+                turns.insert(session.clone(), LiveTurn::new(run_id));
             }
             WireActivity::ReasoningDelta { delta, elapsed_ms } => {
                 let turn = turns
-                    .entry(session)
+                    .entry(session.clone())
                     .or_insert_with(|| LiveTurn::new(run_id));
                 // Reasoning after text or a tool is a NEW phase: the client
                 // seals the previous row and starts another, so a fresh row
@@ -326,12 +627,13 @@ impl LiveTurnRegistry {
                 // instead of resetting it.
                 let candidate = now.checked_sub(age).unwrap_or(now);
                 {
-                    let segment = turn.open_row(RowKind::Reasoning);
+                    let segment = turn.open_row(RowKind::Reasoning, attempt);
                     segment.started_at = Some(match segment.started_at {
                         Some(existing) if existing <= candidate => existing,
                         _ => candidate,
                     });
                     segment.push(delta);
+                    segment.last_at = Some(now);
                 }
                 turn.phase = Phase::Reasoning;
                 turn.enforce_bound();
@@ -339,27 +641,79 @@ impl LiveTurnRegistry {
             }
             WireActivity::ContentDelta { delta } => {
                 let turn = turns
-                    .entry(session)
+                    .entry(session.clone())
                     .or_insert_with(|| LiveTurn::new(run_id));
                 {
-                    let segment = turn.open_row(RowKind::Content);
+                    let segment = turn.open_row(RowKind::Content, attempt);
                     segment.started_at.get_or_insert(now);
                     segment.push(delta);
+                    segment.last_at = Some(now);
                 }
                 turn.phase = Phase::Writing;
                 turn.enforce_bound();
                 turn.updated_at = now;
             }
-            WireActivity::ToolStarted {} => {
-                // The model call is over: the next one opens a fresh row, exactly
-                // as the client's chronological rows do. The sealed rows keep
-                // their text — a client that attaches later still paints them.
-                if let Some(turn) = turns.get_mut(&session) {
-                    turn.phase = Phase::Executing;
-                    turn.updated_at = now;
+            WireActivity::ToolStarted {
+                tool_call_id,
+                tool_name,
+                summary,
+            } => {
+                // The model call is over: the next delta opens a fresh row,
+                // exactly as the client's chronological rows do. The sealed rows
+                // keep their text, and the call lands where it was announced so
+                // a client that attaches later paints what each thought did.
+                let turn = turns
+                    .entry(session.clone())
+                    .or_insert_with(|| LiveTurn::new(run_id));
+                turn.phase = Phase::Executing;
+                turn.record_tool_started(tool_call_id, tool_name, summary, now, attempt);
+                turn.enforce_bound();
+                turn.updated_at = now;
+            }
+            WireActivity::ToolCompleted {
+                tool_call_id,
+                tool_name,
+                summary,
+                success,
+                duration_ms,
+            } => {
+                let turn = turns
+                    .entry(session.clone())
+                    .or_insert_with(|| LiveTurn::new(run_id));
+                turn.phase = Phase::Executing;
+                turn.record_tool_completed(
+                    tool_call_id,
+                    tool_name,
+                    summary,
+                    (*success, duration_ms.unwrap_or(0)),
+                    now,
+                    attempt,
+                );
+                turn.enforce_bound();
+                turn.updated_at = now;
+            }
+            WireActivity::TranscriptCommitted {
+                message_id,
+                tool_call_id,
+            } => {
+                if let (Some(turn), Some(attempt)) = (turns.get_mut(&session), attempt) {
+                    if let Some(call_id) = tool_call_id {
+                        if let Some(tool) = turn.tool_row_mut(call_id, Some(attempt)) {
+                            tool.message_id = Some(*message_id);
+                        }
+                    } else {
+                        turn.assistant_message = Some((attempt, *message_id));
+                        for row in &mut turn.rows {
+                            if let LiveRow::Text { segment, .. } = row {
+                                if segment.attempt == Some(attempt) {
+                                    segment.message_id = Some(*message_id);
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            WireActivity::ToolCompleted {} | WireActivity::ApprovalRequested {} => {
+            WireActivity::ApprovalRequested {} => {
                 if let Some(turn) = turns.get_mut(&session) {
                     turn.phase = Phase::Executing;
                     turn.updated_at = now;
@@ -375,6 +729,9 @@ impl LiveTurnRegistry {
             WireActivity::RunCompleted {} => {
                 turns.remove(&session);
             }
+        }
+        if let Some(turn) = turns.get_mut(&session) {
+            turn.sequence = turn.sequence.max(frame.sequence);
         }
         if turns.len() > MAX_TRACKED_SESSIONS {
             turns.retain(|_, turn| now.duration_since(turn.updated_at) <= STALE_AFTER);
@@ -403,6 +760,7 @@ impl LiveTurnRegistry {
         };
         Some(LiveTurnSnapshot {
             run_id: turn.run_id.clone(),
+            sequence: turn.sequence,
             phase: turn.phase.as_str(),
             reasoning: reasoning.map_or_else(String::new, |segment| segment.text.clone()),
             reasoning_chars: reasoning.map_or(0, |segment| segment.chars),
@@ -415,12 +773,11 @@ impl LiveTurnRegistry {
             rows: turn
                 .rows
                 .iter()
-                .map(|row| LiveRowSnapshot {
-                    kind: row.kind.as_str(),
-                    text: row.segment.text.clone(),
-                    chars: row.segment.chars,
-                    truncated: row.segment.truncated,
-                    elapsed_ms: row_age(&row.segment),
+                .map(|row| match row {
+                    LiveRow::Text { kind, segment } => {
+                        LiveRowSnapshot::text(*kind, segment, row_age(segment))
+                    }
+                    LiveRow::Tool(tool) => LiveRowSnapshot::tool(tool, phase_age(tool.started_at)),
                 })
                 .collect(),
             dropped_rows: turn.dropped_rows,
@@ -439,6 +796,7 @@ mod tests {
 
     fn frame(activity: AgentActivity) -> String {
         serde_json::to_string(&AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 1,
             session_id: "s1".into(),
@@ -450,6 +808,63 @@ mod tests {
             durable: true,
         })
         .expect("frame json")
+    }
+
+    #[test]
+    fn committed_ids_link_only_the_matching_attempt_and_result() {
+        let registry = LiveTurnRegistry::new();
+        let observe = |sequence, attempt, activity: serde_json::Value| {
+            registry.observe_frame(
+                &serde_json::json!({
+                    "session_id": "s", "run_id": "r", "sequence": sequence,
+                    "transcript_attempt": attempt, "activity": activity,
+                })
+                .to_string(),
+            );
+        };
+        use serde_json::json;
+        observe(1, 1, json!({"type": "content_delta", "delta": "same"}));
+        observe(
+            2,
+            1,
+            json!({"type": "transcript_committed", "message_id": 11}),
+        );
+        observe(
+            3,
+            1,
+            json!({"type": "tool_started", "tool_call_id": "call_0"}),
+        );
+        let snapshot = registry.snapshot("s").unwrap();
+        assert_eq!(snapshot.rows[0].message_id, Some(11));
+        assert_eq!(snapshot.rows[1].assistant_message_id, Some(11));
+        assert_eq!(snapshot.rows[1].message_id, None);
+        observe(
+            4,
+            1,
+            json!({"type": "tool_completed", "tool_call_id": "call_0"}),
+        );
+        observe(
+            5,
+            1,
+            json!({"type": "transcript_committed", "tool_call_id": "call_0", "message_id": 12}),
+        );
+        observe(6, 2, json!({"type": "content_delta", "delta": "same"}));
+        observe(
+            7,
+            2,
+            json!({"type": "tool_started", "tool_call_id": "call_0"}),
+        );
+        let snapshot = registry.snapshot("s").unwrap();
+        assert_eq!(snapshot.sequence, Some(7));
+        assert_eq!(
+            snapshot
+                .rows
+                .iter()
+                .map(|row| row.message_id)
+                .collect::<Vec<_>>(),
+            vec![Some(11), Some(12), None, None]
+        );
+        assert_eq!(snapshot.rows[3].tool_done, Some(false));
     }
 
     fn reasoning(delta: &str, elapsed_ms: Option<u64>) -> String {
@@ -587,14 +1002,19 @@ mod tests {
             .iter()
             .map(|row| (row.kind, row.text.as_str()))
             .collect();
+        // The call sits between the two thoughts that framed it, so a seeded
+        // bubble shows what each thought did instead of a stack of thoughts.
         assert_eq!(
             rows,
             [
                 ("reasoning", "first thought"),
                 ("content", "partial answer"),
+                ("tool", ""),
                 ("reasoning", "second thought"),
             ]
         );
+        assert_eq!(snapshot.rows[2].tool_name.as_deref(), Some("read"));
+        assert_eq!(snapshot.rows[2].tool_done, Some(false));
         // Each row carries its own start age, so a client can order and clock
         // them without guessing.
         assert!(snapshot.rows[0].elapsed_ms.is_some_and(|ms| ms >= 30_000));
@@ -602,6 +1022,121 @@ mod tests {
         // The current-phase fields still describe only the open phase.
         assert_eq!(snapshot.reasoning, "second thought");
         assert_eq!(snapshot.reasoning_chars, 14);
+    }
+
+    #[test]
+    fn a_closed_phase_reports_its_own_span_beside_its_age() {
+        // The operator's report: a tool-heavy turn seeded 11 `thought for 8m 10s`
+        // rows whose real spans were 90 s or less, because every settled row was
+        // clocked to the read instead of to the phase's last delta.
+        let now = Instant::now();
+        let mut turn = LiveTurn::new("r1".into());
+        turn.phase = Phase::Executing;
+        turn.rows.push(LiveRow::Text {
+            kind: RowKind::Reasoning,
+            segment: Segment {
+                text: "one thought".into(),
+                chars: 11,
+                stored: 11,
+                truncated: false,
+                started_at: Some(now - Duration::from_secs(500)),
+                last_at: Some(now - Duration::from_secs(410)),
+                ..Segment::default()
+            },
+        });
+        let registry = LiveTurnRegistry::new();
+        registry
+            .turns
+            .lock()
+            .expect("registry")
+            .insert("s1".into(), turn);
+        let snapshot = registry.snapshot("s1").expect("live turn");
+        let row = &snapshot.rows[0];
+        assert!(row.elapsed_ms.is_some_and(|ms| ms >= 500_000), "{row:?}");
+        assert_eq!(row.span_ms, Some(90_000));
+    }
+
+    #[test]
+    fn a_tool_call_is_one_row_closed_by_its_completion() {
+        let registry = LiveTurnRegistry::new();
+        registry.observe_frame(&reasoning("look at the tree", Some(0)));
+        registry.observe_frame(&frame(AgentActivity::ToolStarted {
+            tool_call_id: "c1".into(),
+            tool_name: "glob".into(),
+            summary: "Listing files".into(),
+            arguments_json: None,
+        }));
+        registry.observe_frame(&frame(AgentActivity::ToolCompleted {
+            tool_call_id: "c1".into(),
+            tool_name: "glob".into(),
+            summary: "Listed 12 files".into(),
+            success: true,
+            duration_ms: 40,
+            arguments_json: None,
+            error: None,
+            output_preview: None,
+            exit_code: None,
+        }));
+        let snapshot = registry.snapshot("s1").expect("live turn");
+        let kinds: Vec<&str> = snapshot.rows.iter().map(|row| row.kind).collect();
+        assert_eq!(kinds, ["reasoning", "tool"], "one row, not two");
+        let tool = &snapshot.rows[1];
+        assert_eq!(tool.tool_call_id.as_deref(), Some("c1"));
+        assert_eq!(tool.tool_summary.as_deref(), Some("Listed 12 files"));
+        assert_eq!(tool.tool_done, Some(true));
+        assert_eq!(tool.tool_success, Some(true));
+        assert_eq!(tool.span_ms, Some(40));
+    }
+
+    #[test]
+    fn a_completion_without_a_start_still_lands_a_closed_row() {
+        // A refused or held call never emits `tool_started`; the transcript
+        // still owes the operator a row saying how it went.
+        let registry = LiveTurnRegistry::new();
+        registry.observe_frame(&reasoning("try it", Some(0)));
+        registry.observe_frame(&frame(AgentActivity::ToolCompleted {
+            tool_call_id: "c9".into(),
+            tool_name: "process_exec".into(),
+            summary: "Blocked by policy".into(),
+            success: false,
+            duration_ms: 0,
+            arguments_json: None,
+            error: Some("blocked".into()),
+            output_preview: None,
+            exit_code: None,
+        }));
+        let snapshot = registry.snapshot("s1").expect("live turn");
+        let tool = snapshot.rows.last().expect("a tool row");
+        assert_eq!(tool.kind, "tool");
+        assert_eq!(tool.tool_done, Some(true));
+        assert_eq!(tool.tool_success, Some(false));
+        assert_eq!(tool.tool_summary.as_deref(), Some("Blocked by policy"));
+    }
+
+    #[test]
+    fn a_turn_past_its_row_bound_drops_the_oldest_rows() {
+        // Tool rows carry no text, so the character bound can never evict them;
+        // the row bound is what keeps a long tool-heavy loop finite.
+        let registry = LiveTurnRegistry::new();
+        for beat in 0..(MAX_LIVE_ROWS + 8) {
+            registry.observe_frame(&frame(AgentActivity::ToolStarted {
+                tool_call_id: format!("c{beat}"),
+                tool_name: "read".into(),
+                summary: "Reading".into(),
+                arguments_json: None,
+            }));
+        }
+        let snapshot = registry.snapshot("s1").expect("live turn");
+        assert_eq!(snapshot.rows.len(), MAX_LIVE_ROWS);
+        assert_eq!(snapshot.dropped_rows, 8);
+        let newest = format!("c{}", MAX_LIVE_ROWS + 7);
+        assert_eq!(
+            snapshot
+                .rows
+                .last()
+                .and_then(|row| row.tool_call_id.as_deref()),
+            Some(newest.as_str())
+        );
     }
 
     #[test]
@@ -620,8 +1155,17 @@ mod tests {
             registry.observe_frame(&reasoning(&chunk, Some(0)));
         }
         let snapshot = registry.snapshot("s1").expect("live turn");
-        assert_eq!(snapshot.rows.len(), 2, "the newest rows are the ones kept");
+        // Three capped phases overflow the turn bound by one row, so the OLDEST
+        // text row goes and the tool row after it survives.
         assert_eq!(snapshot.dropped_rows, 1);
         assert_eq!(snapshot.dropped_chars, MAX_LIVE_TEXT_CHARS);
+        assert_eq!(
+            snapshot.rows.len(),
+            4,
+            "the newest text rows are the ones kept"
+        );
+        let newest = snapshot.rows.last().expect("the open row");
+        assert_eq!(newest.kind, "reasoning");
+        assert_eq!(newest.chars, MAX_LIVE_TEXT_CHARS);
     }
 }

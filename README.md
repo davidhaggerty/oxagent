@@ -69,6 +69,11 @@ with a built-in suite or make your own. Open a scorecard to see individual task
 results; use **Analytics** for trends across runs. You don't need to run
 benchmarks to use chat or review code.
 
+For a run with multiple samples, open a cell’s **Transcript** and pick a sample.
+Use **Compare this run** to inspect the outputs, or **Compare artifacts side by
+side** in the run menu to view the captured HTML previews together. Each sample
+that captured a preview can open in its own Canvas tab.
+
 ![The Bench tab's built-in benchmark suite picker](assets/screenshots/benchmarks.png)
 
 See [benchmark templates and scoring](docs/advanced-usage.md#built-in-templates).
@@ -94,7 +99,9 @@ The [Clockwork Cascade benchmark](docs/clockwork-cascade-benchmark.md) uses the
 same human-review workflow to compare animated Three.js marble machines,
 without a voxel constraint. The [Abyssal Bloom benchmark](docs/abyssal-bloom-benchmark.md)
 evaluates procedural underwater ecosystems, including observable ecology and
-viewer interaction. Its guide also includes a playable reference app.
+viewer interaction. [Harmonic Wonderland](docs/harmonic-wonderland-benchmark.md)
+challenges models to build a third-person musical fantasy world. Both guides
+include playable reference apps.
 
 ## Platform support
 
@@ -118,6 +125,10 @@ and the [paired browser interface](#browser-access-and-device-pairing).
 Voice dictation in the desktop shell is macOS-only in this preview: the composer
 dims its mic on Linux and Windows, where no verified microphone path ships. The
 paired browser page keeps the browser's own speech recognition instead.
+
+Public web search stays available without an approval prompt by default. For
+private workspaces, see [web tool permissions](docs/config-reference.md#web-tool-permissions)
+and the [Full Access boundaries](docs/runtime-contracts.md#web-and-durable-instruction-boundaries).
 
 ## Get started
 
@@ -206,6 +217,8 @@ for scripting and benchmark commands. See the [CLI guide](docs/cli.md).
   server, command line, and shared storage.
 - [Canvas orbit video](docs/canvas-orbit-video.md): cut one labeled,
   side-by-side orbit clip of HTML artifacts for a model comparison.
+- [Release notes (0.5.2)](docs/release-notes-0.5.2.md): the instruction-authority,
+  live-turn, and benchmark release.
 - [Release notes (0.3.0)](docs/release-notes-0.3.0.md): the runtime
   rearchitecture release, kept as history.
 - [Building from source](CONTRIBUTING.md): packaging and repository checks.

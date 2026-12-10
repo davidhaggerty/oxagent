@@ -1005,6 +1005,23 @@ impl FlightReceipt {
         } else {
             changed_files.len()
         };
+        // Standing-instruction writes, deduped in path order. The guard in
+        // `tools::builtin` stamps these on every applied patch that touched a
+        // durable instruction file; the receipt carries them so the audit trail
+        // answers "did this run change what the next run is told?" without a
+        // join back to the transcript.
+        let mut durable_instruction_writes: Vec<&str> = run
+            .steps
+            .iter()
+            .flat_map(|step| &step.tool_results)
+            .filter(|result| result.error.is_none())
+            .filter_map(|result| result.data.as_ref())
+            .filter_map(|data| data.get("durable_instruction_paths"))
+            .filter_map(|paths| paths.as_array())
+            .flat_map(|paths| paths.iter().filter_map(|path| path.as_str()))
+            .collect();
+        durable_instruction_writes.sort_unstable();
+        durable_instruction_writes.dedup();
 
         let command_approvals = run
             .command_approvals
@@ -1110,6 +1127,10 @@ impl FlightReceipt {
             metadata: serde_json::json!({
                 "thinking_style": run.thinking_style,
                 "reasoning_effort": run.reasoning_effort,
+                // Durable instruction files this run rewrote. Empty for the
+                // overwhelming majority of runs; when it is not, the operator
+                // has standing orders to review.
+                "durable_instruction_writes": durable_instruction_writes,
             }),
             created_at: run.started_at,
             updated_at: run.finished_at.unwrap_or(now),
@@ -1171,6 +1192,26 @@ impl FlightReceipt {
         push_md_optional(&mut out, "Head revision", self.head_revision.as_deref());
         if let Some(duration_ms) = self.duration_ms {
             push_md_line(&mut out, &format!("- Duration: {duration_ms}ms"));
+        }
+        if self
+            .metadata
+            .get("durable_instruction_writes")
+            .and_then(|writes| writes.as_array())
+            .is_some_and(|writes| !writes.is_empty())
+        {
+            // Standing orders changed. Rendered above the timeline because it is
+            // the one receipt fact that outlives this run.
+            push_md_line(&mut out, "");
+            push_md_line(&mut out, "## Standing instruction changes");
+            if let Some(writes) = self
+                .metadata
+                .get("durable_instruction_writes")
+                .and_then(|writes| writes.as_array())
+            {
+                for write in writes.iter().filter_map(|write| write.as_str()) {
+                    push_md_line(&mut out, &format!("- {write}"));
+                }
+            }
         }
         push_md_line(&mut out, "");
         push_md_line(&mut out, "## Timeline");

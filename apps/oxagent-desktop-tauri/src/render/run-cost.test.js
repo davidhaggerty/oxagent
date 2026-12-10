@@ -115,7 +115,7 @@ describe("runCostModal", () => {
     expect(facts).toContain("Tool calls");
     expect(facts).toContain("3");
     // The dialog is titled and named for assistive tech through its heading.
-    expect(node.querySelector("#modalTitle").textContent).toBe("Run cost");
+    expect(node.querySelector("#modalTitle").textContent).toBe("Run usage");
   });
 
   it("renders one row per call, each with its own tokens and windows", () => {
@@ -144,9 +144,11 @@ describe("runCostModal", () => {
     expect(node.textContent).toContain("kept no per-call usage frames");
   });
 
-  it("names what it does not price: spend is not stored per run", () => {
+  it("prints no dollar figure: spend is not stored per run", () => {
     const node = parse(runCostModal(DETAIL));
-    expect(node.textContent).toContain("not dollars");
+    expect(node.textContent).not.toContain("$");
+    // It says why, so the absence reads as a decision and not a bug.
+    expect(node.textContent).toContain("never dollars");
   });
 });
 

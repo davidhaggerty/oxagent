@@ -4,9 +4,11 @@
 import, so a cell never needs the network and the harness's render check
 (hermetic: all DNS blackholed) can load the page exactly as a reviewer would.
 
-- `three.module.js` — Three.js r169 (MIT, © 2010-2024 Three.js Authors), the
+- `three.module.js` — Three.js r187 (MIT, © 2010-2026 Three.js Authors), the
   pinned version the task brief names.
-- `OrbitControls.js` — the matching r169 `examples/jsm` control, imported via
+- `three.core.js` — the build's core module; `three.module.js` re-exports it,
+  so both files stay in `vendor/` (MIT, © 2010-2026 Three.js Authors).
+- `OrbitControls.js` — the matching r187 `examples/jsm` control, imported via
   the `three/addons/controls/OrbitControls.js` import-map key.
 - `LICENSE-three.txt` — Three.js and OrbitControls (MIT).
 - `LICENSE-earcut.txt` — the Earcut v2.2.4 port in Three.js (ISC).
@@ -34,7 +36,7 @@ files, never a CDN:
 
 Nothing in that path touches the network — verified: a page importing the
 vendored copy renders under `file://` with `--allow-file-access-from-files`
-(zero console errors, `THREE.REVISION === '169'`), which is exactly how the
+(zero console errors, `THREE.REVISION === '187'`), which is exactly how the
 hermetic render check loads it. Artifact capture carries these files into the
 artifact store beside `pagoda.html` (marked `fixture: true`), and the Canvas
 document route serves them under the page's own ticket scope, so the artifact

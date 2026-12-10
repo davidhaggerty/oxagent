@@ -423,7 +423,7 @@ describe("rail group-label typography hierarchy", () => {
   });
 
   it("the streaming usage line is styled as a muted caption, not competing with the answer", () => {
-    // The per-run cost line under the live bubble must read as secondary
+    // The per-run usage line under the live bubble must read as secondary
     // (faint ink, small) and keep tabular numerals for aligned counts.
     const { readFileSync } = require("node:fs");
     const { join } = require("node:path");

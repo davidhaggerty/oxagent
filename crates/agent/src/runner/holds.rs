@@ -175,8 +175,9 @@ pub(crate) const HOLD_GATES: &[GateSpec] = &[
         event: "oxloop.empty_response.retry",
         tier: GateTier::Trusted,
     },
-    // A spent per-attempt wall clock: the run is still alive and the retry has
-    // to be told to work in smaller turns, so every posture carries it.
+    // A spent per-attempt silence budget: the run is still alive and the retry
+    // has to be told to resume the plan rather than restart it, so every
+    // posture carries it.
     GateSpec {
         id: "turn_watchdog_nudge",
         event: "oxloop.turn_watchdog.nudge",

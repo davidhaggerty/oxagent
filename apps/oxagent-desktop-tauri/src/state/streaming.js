@@ -237,7 +237,7 @@ export function attachRunStream(sessionId, runId) {
   attachInFlight.add(sessionId);
   // The stream state must exist before the first channel event lands — the
   // reducer reads it on every frame.
-  const installed = { ...freshStreamingState(sessionId), attached: true };
+  const installed = { ...freshStreamingState(sessionId), attached: true, runId };
   state.streams[sessionId] = installed;
   // BG-1: a run joined mid-flight must not be blind to everything emitted
   // before the subscribe. The gateway's cursor-gated replay (`?since_seq=0`,
@@ -249,7 +249,35 @@ export function attachRunStream(sessionId, runId) {
   // for an in-flight call comes from the run-watch summary instead
   // (run-activity.js reads `state.oxloop`'s steps).
   const channel = new Channel();
+  // Keep the snapshot and subscription join atomic for the watched cell.
+  // Buffer only while its best-effort read is outstanding, with a hard cap.
+  const joiningCell = benchWatchedSessionId() === sessionId;
+  let queued = joiningCell ? [] : null;
+  let seedStarted = false;
+  let seedDeadline;
+  const drain = (snapshot = null) => {
+    const events = queued || [];
+    queued = null;
+    if (streamFor(sessionId) !== installed) return;
+    const seeded = snapshot && seedLiveTurn(sessionId, snapshot);
+    if (seeded && snapshot.run_id === runId) installed.seedSequence = snapshot.sequence;
+    for (const event of events) {
+      if (streamFor(sessionId) !== installed) break;
+      handleStreamEvent(event, sessionId);
+    }
+  };
+  const readSeed = () => {
+    if (seedStarted || streamFor(sessionId) !== installed) return;
+    seedStarted = true;
+    void fetchLiveTurn(sessionId).then((snapshot) => drain(snapshot), () => drain())
+      .finally(() => clearTimeout(seedDeadline));
+  };
   channel.onmessage = (event) => {
+    if (streamFor(sessionId) !== installed) return;
+    if (event?.payload?.attach_ready) {
+      readSeed();
+      return;
+    }
     if (event?.type === "error") {
       // Losing the subscription is not the run failing — tear the attached
       // view down quietly (the run-watch poll keeps the busy/Stop state
@@ -263,6 +291,12 @@ export function attachRunStream(sessionId, runId) {
       requestRender();
       return;
     }
+    if (queued && event?.payload?.activity?.type !== "run_completed") {
+      queued.push(event);
+      if (queued.length >= 256) drain();
+      return;
+    }
+    if (queued) drain();
     handleStreamEvent(event, sessionId);
     // The terminal activity cleared the stream through the reducer's
     // finalize path; release the in-flight latch so a later run can attach.
@@ -271,7 +305,7 @@ export function attachRunStream(sessionId, runId) {
   invoke("stream_oxloop_events", {
     onEvent: channel,
     baseUrl: state.baseUrl,
-    path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/oxloop/events?since_seq=0`,
+    path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/oxloop/events?since_seq=0${joiningCell ? "&attach_ready=1" : ""}`,
     token: state.token,
   })
     .catch(() => {
@@ -287,11 +321,13 @@ export function attachRunStream(sessionId, runId) {
       attachInFlight.delete(sessionId);
     });
   // Seed the bubble with what already streamed before this client arrived.
-  void fetchLiveTurn(sessionId)
-    .then((snapshot) => seedLiveTurn(sessionId, snapshot))
-    .catch(() => {
-      // A snapshot read is an enhancement; the live tail still arrives.
-    });
+  if (joiningCell) {
+    // Older gateways don't send readiness. Fall back to the best-effort join
+    // without holding live output beyond the deadline.
+    seedDeadline = setTimeout(() => { drain(); readSeed(); }, 1000);
+  } else {
+    readSeed();
+  }
   scheduleRender();
 }
 
@@ -301,17 +337,18 @@ export function attachRunStream(sessionId, runId) {
 /// replay: without this the bubble stays empty until the next token, and the
 /// first delta that arrives carries only the agent's bounded prefix — the text
 /// then appears to start mid-stream. The seed paints the turn's own rows, oldest
-/// first, each with the age its first delta carried, so a pane reopened after a
-/// long think shows the whole thought instead of only the phase that was open
-/// when it came back. When the gateway had to drop rows to stay inside its
-/// bound, the bubble says so rather than letting a trimmed thought read as one
-/// that began mid-sentence.
+/// first — text phases AND the tool calls between them, so a wall of thoughts
+/// never hides what each one did — with each text row clocked by its own span
+/// and each running call by its age. When the gateway had to drop rows to stay
+/// inside its bound, the bubble says so rather than letting a trimmed thought
+/// read as one that began mid-sentence.
 ///
 /// Never clobbers live text: a delta that beat this read already owns the row.
 export function seedLiveTurn(sessionId, snapshot) {
   if (!snapshot) return;
   const s = streamFor(sessionId);
-  if (!s || (s.events || []).length > 0) return;
+  if (!s || s.terminalSeen || (s.runId && snapshot.run_id && s.runId !== snapshot.run_id)
+    || (s.events || []).length > 0) return false;
   const now = Date.now();
   const phaseAge = Number.isFinite(snapshot.elapsed_ms)
     ? Math.max(0, snapshot.elapsed_ms)
@@ -325,9 +362,17 @@ export function seedLiveTurn(sessionId, snapshot) {
       });
     }
     for (const row of rows) {
-      const age = Number.isFinite(row.elapsed_ms) ? Math.max(0, row.elapsed_ms) : 0;
-      if (row.kind === "content") seedTextRow(s, row.text, now - age);
-      else seedReasoningRow(s, row.text, row.chars, now - age, now);
+      const startedAt = now - (Number.isFinite(row.elapsed_ms) ? Math.max(0, row.elapsed_ms) : 0);
+      if (row.kind === "content") seedTextRow(s, row.text, startedAt);
+      else if (row.kind === "tool") seedToolRow(s, row, startedAt);
+      else seedReasoningRow(s, row.text, row.chars, startedAt, seededReasoningEnd(row, startedAt, now));
+      const assistantId = row.kind === "tool" ? row.assistant_message_id : row.message_id;
+      if (assistantId != null) s.assistantMessage = { attempt: row.transcript_attempt, id: assistantId };
+      Object.assign(s.events.at(-1), {
+        attempt: row.transcript_attempt,
+        messageId: row.message_id,
+        assistantMessageId: row.assistant_message_id,
+      });
     }
   } else {
     // A gateway that carries only the open phase: paint it alone.
@@ -341,6 +386,40 @@ export function seedLiveTurn(sessionId, snapshot) {
   s.rowsStructureDirty = true;
   maybeReparseStreaming(s, true);
   scheduleRender();
+  return true;
+}
+
+/// Where a seeded reasoning row's clock stops. The gateway reports each row's own
+/// span (`span_ms`) beside its age, because a closed row's age keeps growing for
+/// the rest of the turn: clocking a settled `thought for Ns` to the age reports
+/// how long ago the phase BEGAN, so eleven thoughts of 0–90 s read as
+/// 8m → 1m → … → 1s. A row still open, or a gateway that predates the field,
+/// keeps the reading that end: now.
+function seededReasoningEnd(row, startedAt, now) {
+  return Number.isFinite(row.span_ms) ? startedAt + Math.max(0, row.span_ms) : now;
+}
+
+/// One seeded tool row — the cell a re-attaching bubble paints between the
+/// thoughts that produced it. A call the gateway still shows running comes back
+/// live (`done: false`) so the row keeps its spinner instead of claiming a
+/// result no client has seen.
+function seedToolRow(s, row, startedAt) {
+  foldEventRow(s, {
+    kind: "tool",
+    // A seeded row has no arguments and no output: the gateway's bounded
+    // summary is its whole label, so the row says so.
+    seeded: true,
+    toolCallId: row.tool_call_id ?? null,
+    name: row.tool_name || "tool",
+    summary: row.tool_summary || row.tool_name || "tool",
+    argumentsJson: null,
+    error: null,
+    outputPreview: null,
+    success: row.tool_success ?? null,
+    durationMs: Number.isFinite(row.tool_duration_ms) ? row.tool_duration_ms : null,
+    startedAt: Number.isFinite(row.elapsed_ms) ? startedAt : null,
+    done: row.tool_done !== false,
+  });
 }
 
 /// One seeded reasoning row. `startedAt` is the row's own first delta, which is
@@ -1730,6 +1809,10 @@ export function handleStreamEvent(event, sessionId = null) {
 /// delta frames into one event (32 ms hold window), and each merged payload
 /// carries `delta_coalesced` — how many frames were folded — so a gap of
 /// exactly that size is the fold, not a dropped frame.
+const SNAPSHOT_ACTIVITY = new Set([
+  "reasoning_delta", "content_delta", "tool_started", "tool_completed", "transcript_committed",
+]);
+
 export function applyStreamActivityPayload(s, payload) {
   if (!payload || !payload.activity) return;
   // Perf HUD meter: one line per activity event, plus how many frames the
@@ -1741,7 +1824,10 @@ export function applyStreamActivityPayload(s, payload) {
     if (payload.parent_session_id === s.sessionId) applyChatSubagentEnvelope(s.sessionId, payload);
     return;
   }
+  if (s.runId && payload.run_id && payload.run_id !== s.runId) return;
   const seq = payload.sequence;
+  if (seq != null && s.seedSequence != null && seq <= s.seedSequence
+    && SNAPSHOT_ACTIVITY.has(payload.activity.type)) return;
   if (seq != null && s.lastSequence != null) {
     if (seq <= s.lastSequence) return;
     const folded = Number(payload.delta_coalesced) || 0;
@@ -1753,7 +1839,7 @@ export function applyStreamActivityPayload(s, payload) {
     }
   }
   s.lastSequence = seq ?? s.lastSequence;
-  handleActivity(s, payload.activity);
+  handleActivity(s, payload.activity, payload.transcript_attempt);
 }
 
 /// Whether a delta frame's text arrives as an INCREMENT to append rather than
@@ -1797,11 +1883,11 @@ function lastRowOfKind(s, kind) {
 /// phases (the interleaved-thinking shape foldEventRow's exception describes).
 /// -1 when no text row is open, or a tool row sits between them — a tool call
 /// ends the segment, as it always has.
-function openTextRowIndex(s) {
+function openTextRowIndex(s, attempt) {
   const events = s.events || [];
   let index = events.length - 1;
-  while (index >= 0 && events[index].kind === "reasoning") index -= 1;
-  return index >= 0 && events[index].kind === "text" ? index : -1;
+  while (index >= 0 && events[index].kind === "reasoning" && events[index].attempt === attempt) index -= 1;
+  return index >= 0 && events[index].kind === "text" && events[index].attempt === attempt ? index : -1;
 }
 
 function sealLastTextRow(s) {
@@ -1872,7 +1958,24 @@ function sealEventsToFinal(s, content) {
 }
 
 /// Dispatch one typed agent activity variant onto the streaming state.
-function handleActivity(s, activity) {
+function handleActivity(s, activity, attempt) {
+  if (activity.type === "transcript_committed") {
+    if (attempt == null) return;
+    if (activity.tool_call_id == null) s.assistantMessage = { attempt, id: activity.message_id };
+    for (const row of s.events || []) {
+      if (row.attempt !== attempt) continue;
+      if (activity.tool_call_id == null
+        ? row.kind === "reasoning" || row.kind === "text"
+        : row.kind === "tool" && row.toolCallId === activity.tool_call_id) {
+        row.messageId = activity.message_id;
+      }
+    }
+    if (benchWatchedSessionId() === s.sessionId) {
+      s.historyDirty = true;
+      requestBenchTranscriptRender();
+    }
+    return;
+  }
   // Any activity other than the approval lifecycle itself means the run moved
   // past the resolve, so clear the transient "resuming" flag set by the
   // resolve-oxloop action. (approval_requested starts a new prompt; the action
@@ -1916,13 +2019,13 @@ function handleActivity(s, activity) {
       // Chronological fold: a contiguous reasoning phase updates its row in
       // place; a phase after text/tools starts a new row at its position.
       let row = lastRowOfKind(s, "reasoning");
-      if (!row) {
+      if (!row || row.attempt !== attempt) {
         // A text segment preceded this phase — seal it once here (row
         // boundary), never per delta: a seal parses synchronously, so
         // sealing on every append made each delta pay a full-row parse and
         // defeated the throttle below (the choppy-fast-stream freeze).
         sealLastTextRow(s);
-        row = foldEventRow(s, { kind: "reasoning", text: "", parsed: "", stats: null });
+        row = foldEventRow(s, { kind: "reasoning", attempt, text: "", parsed: "", stats: null });
         row.traceKey = `reasoning:live:${s.sessionId}:${s.events.length - 1}`;
       }
       row.text = isIncremental(activity)
@@ -1975,9 +2078,9 @@ function handleActivity(s, activity) {
       // boundary, not on every append (a per-append seal paid a synchronous
       // full-row parse per delta at high token rates).
       let row = lastRowOfKind(s, "text");
-      if (!row) {
+      if (!row || row.attempt !== attempt) {
         sealLastReasoningRow(s);
-        const openAt = openTextRowIndex(s);
+        const openAt = openTextRowIndex(s, attempt);
         if (openAt >= 0) {
           // Prose resumed after a reasoning phase: the open segment goes back
           // to the tail so the sentence stays whole (foldEventRow's single
@@ -1987,7 +2090,7 @@ function handleActivity(s, activity) {
           row = foldEventRow(s, open);
           s.rowsStructureDirty = true;
         } else {
-          row = foldEventRow(s, { kind: "text", text: "", parsedText: "", parsedAt: 0 });
+          row = foldEventRow(s, { kind: "text", attempt, text: "", parsedText: "", parsedAt: 0 });
         }
       }
       row.text = isIncremental(activity)
@@ -2019,7 +2122,7 @@ function handleActivity(s, activity) {
       // start for the same call id updates its existing row.
       if (!s.events) s.events = [];
       const existing = s.events.find(
-        (r) => r.kind === "tool" && r.toolCallId === activity.tool_call_id,
+        (r) => r.kind === "tool" && r.attempt === attempt && r.toolCallId === activity.tool_call_id,
       );
       if (existing) {
         existing.done = false;
@@ -2028,6 +2131,8 @@ function handleActivity(s, activity) {
       } else {
         foldEventRow(s, {
           kind: "tool",
+          attempt,
+          assistantMessageId: s.assistantMessage?.attempt === attempt ? s.assistantMessage?.id : undefined,
           toolCallId: activity.tool_call_id,
           name: activity.tool_name,
           summary: activity.summary,
@@ -2063,7 +2168,7 @@ function handleActivity(s, activity) {
       // plan-mode hold, inspection budget) lands a completed row directly.
       if (!s.events) s.events = [];
       const row = s.events.find(
-        (r) => r.kind === "tool" && r.toolCallId === activity.tool_call_id,
+        (r) => r.kind === "tool" && r.attempt === attempt && r.toolCallId === activity.tool_call_id,
       );
       if (row) {
         row.done = true;
@@ -2077,6 +2182,8 @@ function handleActivity(s, activity) {
       } else {
         foldEventRow(s, {
           kind: "tool",
+          attempt,
+          assistantMessageId: s.assistantMessage?.attempt === attempt ? s.assistantMessage?.id : undefined,
           toolCallId: activity.tool_call_id,
           name: activity.tool_name,
           summary: activity.summary,
@@ -2194,6 +2301,8 @@ function handleActivity(s, activity) {
       s.pendingApproval = null;
       s.resolvingApproval = null;
       const status = activity.status;
+      const benchTail = benchWatchedSessionId() === s.sessionId;
+      if (benchTail) state.benchTranscript.finalStream = s;
       // A replayed terminal is the re-attach stream's catch-up close for a
       // run that already finished — the operator did not watch it end, so it
       // gets no chime and no completion toast. The finalize still runs: the
@@ -2216,7 +2325,7 @@ function handleActivity(s, activity) {
       if (status === "completed") {
         s.status = "done";
         s.content = activity.content || s.content;
-        sealEventsToFinal(s, activity.content);
+        if (!benchTail) sealEventsToFinal(s, activity.content);
         maybeReparseStreaming(s, /*force*/ true);
         finalizeStream(s);
         // A benchmark cell is harness bookkeeping, not a thread the operator
@@ -2249,7 +2358,7 @@ function handleActivity(s, activity) {
         // the segments would otherwise stay split at every phase boundary
         // (a reasoning phase that interrupted a sentence leaves it chopped
         // forever). The note is never adopted.
-        sealEventsToFinal(s, null);
+        if (!benchTail) sealEventsToFinal(s, null);
         // The whole-run mirror carries the partial text — the row-fed render
         // never reads it once rows exist, but legacy readers and
         // hasStreamedText do. Never the note: the rows are the run's words.
@@ -2390,17 +2499,11 @@ function handleActivity(s, activity) {
       // the wait.
       const prev = s.usage || {
         prompt: 0, completion: 0, total: 0, cached: 0, writes: 0, reasoning: 0, retries: 0,
-        costUsd: null, pricedCalls: 0, calls: 0,
+        calls: 0,
         decodeMs: 0, reasoningMs: 0, contentMs: 0, firstTokenMs: null,
         decodeTokens: 0, decodeCalls: 0, phaseReasoningTokens: 0, phaseContentTokens: 0,
         latencySumMs: 0, connectSumMs: 0, firstTokenSumMs: 0, latencyCalls: 0,
       };
-      // Cost rides the emit site's [cost] resolution: unpriced models emit
-      // null, so `pricedCalls` (vs `calls`) is what tells the line whether
-      // `$` is a total or a floor — never a silent zero.
-      const turnCost = Number.isFinite(activity.estimated_cost_usd)
-        ? activity.estimated_cost_usd
-        : null;
       const turnOpen = Number.isFinite(activity.stream_open_ms)
         ? activity.stream_open_ms
         : null;
@@ -2433,8 +2536,6 @@ function handleActivity(s, activity) {
         writes: prev.writes + (activity.cache_write_tokens || 0),
         reasoning: prev.reasoning + turnReasoning,
         retries: prev.retries + (activity.provider_retry_count || 0),
-        costUsd: turnCost === null ? prev.costUsd : (prev.costUsd ?? 0) + turnCost,
-        pricedCalls: prev.pricedCalls + (turnCost === null ? 0 : 1),
         calls: prev.calls + 1,
         decodeMs: prev.decodeMs + (usageCounted ? turnDecodeMs : 0),
         reasoningMs: prev.reasoningMs + (usageCounted ? turnReasoningMs : 0),

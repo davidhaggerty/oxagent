@@ -471,40 +471,48 @@ impl Memory {
             .map_err(|e| Error::Memory(format!("Task join error: {}", e)))?
     }
 
-    pub async fn append_message(&self, session_id: &SessionId, message: Message) {
-        let Some(store) = self.sqlite_store() else {
-            return;
-        };
+    /// Append one transcript row and return its ID only after commit.
+    pub async fn append_message(&self, session_id: &SessionId, message: Message) -> Option<i64> {
+        let store = self.sqlite_store()?;
         self.ensure_session(session_id).await;
         let session_id = session_id.clone();
-        spawn_blocking(move || {
-            if let Err(error) = store.append_message(&session_id, &message) {
+        spawn_blocking(move || match store.append_message(&session_id, &message) {
+            Ok(id) => Some(id),
+            Err(error) => {
                 tracing::warn!("Failed to append message: {error}");
+                None
             }
         })
         .await
-        .ok();
+        .ok()
+        .flatten()
     }
 
-    /// The per-iteration batch (see `SqliteMemoryStore::append_messages`):
-    /// one transaction for every tool-result row of an iteration instead of
-    /// one per row.
-    pub async fn append_messages(&self, session_id: &SessionId, messages: Vec<Message>) {
+    /// Atomically append an iteration's tool rows, returning committed IDs in input order.
+    pub async fn append_messages(
+        &self,
+        session_id: &SessionId,
+        messages: Vec<Message>,
+    ) -> Vec<i64> {
         if messages.is_empty() {
-            return;
+            return Vec::new();
         }
         let Some(store) = self.sqlite_store() else {
-            return;
+            return Vec::new();
         };
         self.ensure_session(session_id).await;
         let session_id = session_id.clone();
-        spawn_blocking(move || {
-            if let Err(error) = store.append_messages(&session_id, &messages) {
-                tracing::warn!("Failed to append message batch: {error}");
-            }
-        })
+        spawn_blocking(
+            move || match store.append_messages(&session_id, &messages) {
+                Ok(ids) => ids,
+                Err(error) => {
+                    tracing::warn!("Failed to append message batch: {error}");
+                    Vec::new()
+                }
+            },
+        )
         .await
-        .ok();
+        .unwrap_or_default()
     }
 
     /// The newest assistant row's id in the session, or `None` when there is

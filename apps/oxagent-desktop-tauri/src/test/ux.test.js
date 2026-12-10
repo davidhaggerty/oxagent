@@ -406,7 +406,7 @@ describe("streaming → persisted handoff — final text never vanishes", () => 
   });
 
   it("renders the per-run usage line with totals + cache rate", () => {
-    // The line carries the run cost + the cache hit rate
+    // The line carries the token total + the cache hit rate
     // (Σ cached ÷ Σ prompt).
     state.streaming = {
       sessionId: "s1", status: "done", content: "final answer",
@@ -644,10 +644,10 @@ describe("chatHeader — autonomy pickers live in Session Settings, not the head
     expect(node.querySelector('[data-action="set-session-sandbox"]')).toBeNull();
   });
 
-  it("keeps the header clean — Compact lives in the thread menus, not the header", () => {
+  it("keeps the header clean — Compact lives in the context window, not the header", () => {
     const node = parse(chatHeader(state.sessions[0]));
-    // Compact lives in the thread menu (threadMenuItems); the header controls
-    // carry only the side-panel toggle.
+    // Compaction is the context window's control (behind the composer gauge);
+    // the header controls carry only the side-panel toggle.
     expect(node.querySelector('[data-action="compact-session"]')).toBeNull();
     const controls = [...node.querySelectorAll(".chat-controls button")].map((b) => b.dataset.action);
     expect(controls).toEqual(["toggle-side-panel"]);
@@ -683,7 +683,7 @@ describe("first-run + rail headings", () => {
 });
 
 
-describe("compact conversation — menu item + action run gate", () => {
+describe("compact conversation — action run gate", () => {
   beforeEach(() => {
     state.sessions = [{ session_id: "s1", title: "T", project_root: "/repo" }];
     state.selectedSessionId = "s1";
@@ -696,21 +696,16 @@ describe("compact conversation — menu item + action run gate", () => {
     invokeMock.mockResolvedValue("{}");
   });
 
-  it("offers Compact Conversation on the active session at the single interface level", () => {
-    // Unconditional now: the interface-level split is gone, so the
-    // context-janitor op renders for every level. Still gated on the ACTIVE
-    // session — the menu is reachable from any row's kebab.
+  it("keeps compaction out of the thread menu — the context window owns it", () => {
+    // One door: the context window's "Compact now", beside the pressure
+    // reading that motivates it. The thread menu carries no compact row at
+    // either interface level, on the active thread or any other row.
     state.uiLevel = "simple";
-    const items = flattenMenuItems(threadMenuItems("s1"));
-    expect(items.some((i) => i.action === "compact-session")).toBe(true);
-    state.uiLevel = "advanced";
-    expect(flattenMenuItems(threadMenuItems("s1")).some((i) => i.action === "compact-session")).toBe(true);
-    // No ellipsis: compaction fires directly with a live
-    // toast — the ellipsis belongs to the confirm-gated sentence buttons
-    // (Clear Conversation…, Purge now…, Clear…).
-    expect(items.some((i) => i.label === "Compact Conversation")).toBe(true);
-    // A non-active thread (e.g. the kebab on another row) does not get it.
+    expect(flattenMenuItems(threadMenuItems("s1")).some((i) => i.action === "compact-session")).toBe(false);
+    expect(flattenMenuItems(threadMenuItems("s1")).some((i) => i.label === "Compact Conversation")).toBe(false);
     expect(flattenMenuItems(threadMenuItems("s2")).some((i) => i.action === "compact-session")).toBe(false);
+    state.uiLevel = "advanced";
+    expect(flattenMenuItems(threadMenuItems("s1")).some((i) => i.action === "compact-session")).toBe(false);
     state.uiLevel = "simple";
   });
 
@@ -725,8 +720,8 @@ describe("compact conversation — menu item + action run gate", () => {
   });
 
   it("compacts through the gateway's one compact endpoint, then re-reads the totals", async () => {
-    // One path to compaction: this menu item, the board's row, and the Context
-    // window all POST the same route, and that route runs the same
+    // One path to compaction: the Context window's "Compact now" is the only
+    // desktop door, and it POSTs the same
     // runtime::compact_session the typed `/compact` reaches — so the entry
     // points cannot compact differently. The read that follows is what keeps
     // the badge honest once the command lands.

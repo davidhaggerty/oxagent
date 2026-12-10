@@ -11,7 +11,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { state, chat } from "../test/_harness.js";
 import { freshStreamingState, applyStreamActivityPayload, seedLiveTurn } from "./streaming.js";
-import { renderChat } from "../render/chat.js";
+import { cellTranscriptComposition, renderChat } from "../render/chat.js";
 import { patch } from "../render/_internal.js";
 
 beforeEach(() => {
@@ -205,7 +205,164 @@ describe("live-turn seed", () => {
     expect(s.events[1].kind).toBe("reasoning");
   });
 
+  it("clocks a settled seeded thought to its own span, never its age", () => {
+    // The operator's report: eleven `thought for 8m 10s → … → 1m 11s` rows whose
+    // real thinking times were under 90 s each. The gateway reports the span; the
+    // age is only where the row starts.
+    const now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const s = freshStreamingState("s1");
+      state.streams.s1 = s;
+      state.streaming = s;
+      seedLiveTurn("s1", snapshot({
+        rows: [
+          { kind: "reasoning", text: "first thought", chars: 13, truncated: false, elapsed_ms: 490_000, span_ms: 89_626 },
+          { kind: "reasoning", text: "open thought", chars: 12, truncated: false, elapsed_ms: 2_000, span_ms: 0 },
+        ],
+        reasoning: "open thought",
+        reasoning_chars: 12,
+        dropped_rows: 0,
+      }));
+      renderChat();
+      const traces = [...chat.querySelectorAll("details.reasoning-trace")];
+      expect(traces).toHaveLength(2);
+      expect(traces[0].querySelector("summary").textContent).toContain("thought for 1m 30s");
+      // The open row still reads the live clock, not a settled span.
+      expect(traces[1].querySelector("summary").textContent).toContain("thinking…");
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("seeds the tool calls between the thoughts, in arrival order", () => {
+    const now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const s = freshStreamingState("s1");
+      state.streams.s1 = s;
+      state.streaming = s;
+      seedLiveTurn("s1", snapshot({
+        rows: [
+          { kind: "reasoning", text: "look at the tree", chars: 16, truncated: false, elapsed_ms: 30_000, span_ms: 4_000 },
+          {
+            kind: "tool",
+            text: "",
+            chars: 0,
+            truncated: false,
+            elapsed_ms: 22_000,
+            span_ms: 40,
+            tool_call_id: "c1",
+            tool_name: "glob",
+            tool_summary: "Listed 12 files",
+            tool_done: true,
+            tool_success: true,
+            tool_duration_ms: 40,
+          },
+          { kind: "reasoning", text: "now read one", chars: 12, truncated: false, elapsed_ms: 1_000, span_ms: 0 },
+        ],
+        reasoning: "now read one",
+        reasoning_chars: 12,
+        dropped_rows: 0,
+      }));
+      expect(s.events.map((row) => row.kind)).toEqual(["reasoning", "tool", "reasoning"]);
+      const [tool] = s.events.filter((row) => row.kind === "tool");
+      expect(tool.toolCallId).toBe("c1");
+      expect(tool.summary).toBe("Listed 12 files");
+      expect(tool.done).toBe(true);
+      expect(tool.success).toBe(true);
+      expect(tool.durationMs).toBe(40);
+      renderChat();
+      const cells = [...chat.querySelectorAll(".tool-call")];
+      expect(cells.length).toBe(1);
+      expect(cells[0].textContent).toContain("Listed 12 files");
+      // The call sits between the thought that made it and the one after it.
+      const traces = [...chat.querySelectorAll("details.reasoning-trace")];
+      expect(traces).toHaveLength(2);
+      expect(
+        traces[0].compareDocumentPosition(cells[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        cells[0].compareDocumentPosition(traces[1]) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("keeps a gateway-running call live instead of inventing a result", () => {
+    const s = freshStreamingState("s1");
+    state.streams.s1 = s;
+    seedLiveTurn("s1", snapshot({
+      phase: "executing",
+      rows: [
+        {
+          kind: "tool",
+          text: "",
+          chars: 0,
+          truncated: false,
+          elapsed_ms: 12_000,
+          tool_call_id: "c7",
+          tool_name: "process_exec",
+          tool_summary: "cargo test",
+          tool_done: false,
+        },
+      ],
+      dropped_rows: 0,
+    }));
+    const [tool] = s.events.filter((row) => row.kind === "tool");
+    expect(tool.done).toBe(false);
+    expect(tool.success).toBeNull();
+    expect(s.status).toBe("executing");
+  });
+
   it("is a no-op when the session has no stream", () => {
     expect(() => seedLiveTurn("missing", snapshot())).not.toThrow();
+  });
+});
+
+
+describe("benchmark live transcript ownership", () => {
+  const assistant = { id: 11, role: "assistant", content: "same", reasoning_content: "thinking",
+    tool_calls: [{ id: "call_0", name: "read" }] };
+  const result = { id: 12, role: "tool", tool_call_id: "call_0", content: "result" };
+  const tail = (history, stream) => cellTranscriptComposition(history, stream).tail;
+
+  it("uses the history slice that arrived, not just a committed ID", () => {
+    const s = freshStreamingState("s1");
+    state.streams.s1 = s;
+    seedLiveTurn("s1", { phase: "executing", rows: [
+      { kind: "reasoning", text: "thinking", transcript_attempt: 1, message_id: 11 },
+      { kind: "content", text: "same", transcript_attempt: 1, message_id: 11 },
+      { kind: "tool", tool_call_id: "call_0", transcript_attempt: 1, assistant_message_id: 11, tool_done: false },
+    ] });
+    expect(tail([], s)).toHaveLength(3);
+    expect(tail([assistant], s).map((r) => r.kind)).toEqual(["tool"]);
+    expect(cellTranscriptComposition([assistant], s).blocks.map((r) => r.kind)).toEqual(["message"]);
+    applyStreamActivityPayload(s, { transcript_attempt: 1, activity: {
+      type: "tool_completed", tool_call_id: "call_0", success: true,
+    } });
+    applyStreamActivityPayload(s, { transcript_attempt: 1, activity: {
+      type: "transcript_committed", tool_call_id: "call_0", message_id: 12,
+    } });
+    expect(tail([assistant], s)).toHaveLength(1);
+    expect(tail([assistant, result], s)).toEqual([]);
+    expect(tail([result], s)).toHaveLength(3); // orphaned result isn't drawn
+  });
+
+  it("waits for proof when history arrives first; equal text and old metadata are not proof", () => {
+    const s = { ...freshStreamingState("s1"), runId: "r1" };
+    state.streams.s1 = s;
+    const emit = (run_id, attempt, activity) => applyStreamActivityPayload(s, {
+      run_id, transcript_attempt: attempt, activity,
+    });
+    emit("r1", 1, { type: "content_delta", accumulated: "same" });
+    emit("r2", 1, { type: "transcript_committed", message_id: 11 });
+    expect(tail([assistant], s)).toHaveLength(1);
+    emit("r1", 1, { type: "transcript_committed", message_id: 11 });
+    emit("r1", 2, { type: "content_delta", accumulated: "same" });
+    expect(s.events).toHaveLength(2);
+    expect(tail([assistant], s).map((r) => r.text)).toEqual(["same"]);
+    expect(tail([assistant], { events: [{ kind: "text", text: "same" }] })).toHaveLength(1);
   });
 });

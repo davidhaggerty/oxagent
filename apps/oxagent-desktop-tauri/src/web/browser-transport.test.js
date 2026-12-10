@@ -97,6 +97,34 @@ describe("parseActivityFrame (chat sends + oxloop re-attach)", () => {
     });
   });
 
+  it("forwards a frame named after its activity (the send stream's own shape)", () => {
+    // The send stream emits each activity under its own event name — no
+    // `oxloop.event` wrapper. A frame that carries an activity body is live
+    // activity the reducer needs: the streaming bubble, tool rows, and the
+    // approval floater all read it.
+    const approval = {
+      session_id: "s1",
+      activity: {
+        type: "approval_requested",
+        approval_id: "a1",
+        tool_call_id: "c1",
+        tool_name: "workspace_patch",
+        preview: "docs/scratch/AGENTS.md",
+      },
+    };
+    expect(parseActivityFrame(frame("approval_requested", JSON.stringify(approval)))).toEqual({
+      type: "activity",
+      payload: approval,
+    });
+    const delta = { session_id: "s1", activity: { type: "content_delta", delta: "hi" } };
+    expect(parseActivityFrame(frame("content_delta", JSON.stringify(delta)))).toEqual({
+      type: "activity",
+      payload: delta,
+    });
+    // A frame that carries no activity body is still not an activity.
+    expect(parseActivityFrame(frame("keep-alive", '{"tick":1}'))).toBeNull();
+  });
+
   it("drops unknown event names", () => {
     expect(parseActivityFrame(frame("keep-alive", "{}"))).toBeNull();
   });

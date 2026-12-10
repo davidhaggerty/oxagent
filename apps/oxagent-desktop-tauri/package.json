@@ -2,7 +2,7 @@
   "name": "oxagent-desktop-tauri",
   "private": true,
   "license": "SEE LICENSE IN src/license.txt",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "engines": {
     "node": ">=24"
   },
@@ -59,6 +59,7 @@
     "drill:files-image": "node scripts/drills/files-image.mjs",
     "drill:files-audio": "node scripts/drills/files-audio.mjs",
     "drill:explorer-journey": "node scripts/drills/explorer-journey.mjs",
+    "drill:explorer-panel-scope": "node scripts/drills/explorer-panel-scope.mjs",
     "drill:dock-registry": "node scripts/drills/dock-registry.mjs",
     "drill:dock-resize": "node scripts/drills/dock-resize.mjs",
     "drill:fat-thread": "node scripts/drills/fat-thread.mjs",

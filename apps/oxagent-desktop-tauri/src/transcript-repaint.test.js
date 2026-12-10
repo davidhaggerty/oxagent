@@ -1,11 +1,14 @@
-// Transcript paint invalidation: a pane-width change (window drag, docked-panel
-// transition) leaves the transcript's raster at an intermediate width, so rows,
-// scrollbar and rail stay painted past the pane's edge. The guard rebuilds the
-// paint region once the width settles — and only then, never on the first
-// report of a freshly mounted section.
+// Transcript paint invalidation has two triggers: a pane-width change (window
+// drag, docked-panel transition) leaves the transcript's raster at an
+// intermediate width, and a run's streaming repaints leave macOS WebKit's
+// IOSurface pool holding surfaces that still carry an earlier frame. Both are
+// layout-correct and paint-stale — text drawn past the bubble's own edge — and
+// both are cleared by rebuilding the paint region: once the width settles, and
+// at the first lull in the stream. Never on the first report of a freshly
+// mounted section, and never mid-delta.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { guardTranscriptRepaint, resetTranscriptRepaintForTest } from "./transcript-repaint.js";
+import { guardTranscriptRepaint, noteTranscriptPaint, resetTranscriptRepaintForTest } from "./transcript-repaint.js";
 
 // happy-dom ships no ResizeObserver; the guard observes the section, so the stub
 // records the target and exposes the callback.
@@ -109,5 +112,91 @@ describe("transcript repaint guard", () => {
     reportWidth(section, 900);
     expect(() => vi.advanceTimersByTime(400)).not.toThrow();
     expect(frames).toHaveLength(0);
+  });
+});
+
+// Streaming repaints exhaust macOS WebKit's IOSurface pool, and a surface reused
+// for a later frame surfaces glyphs stamped for an earlier one — a row's text
+// smeared across its own card, cleared only by a full repaint. The rebuild lands
+// at a lull in the stream (never mid-delta), and a stream that never falls quiet
+// rebuilds on the burst cap.
+describe("transcript paint pressure", () => {
+  it("rebuilds the raster at the first lull after a burst of paints", () => {
+    const section = mountSection();
+    const box = section.querySelector(".transcript-scrollbox");
+    guardTranscriptRepaint(section);
+    for (let i = 0; i < 25; i += 1) {
+      noteTranscriptPaint(section);
+      vi.advanceTimersByTime(40);
+    }
+    // A second of deltas: nothing on the surface is mid-motion and nothing is
+    // rebuilt yet.
+    expect(frames).toHaveLength(0);
+    vi.advanceTimersByTime(900);
+    expect(frames).toHaveLength(1);
+    expect(box.style.willChange).toBe("transform");
+    flushFrames();
+    expect(box.style.willChange).toBe("");
+  });
+
+  it("collapses a burst into one rebuild, not one per paint", () => {
+    const section = mountSection();
+    guardTranscriptRepaint(section);
+    for (let i = 0; i < 6; i += 1) {
+      noteTranscriptPaint(section);
+      vi.advanceTimersByTime(40);
+    }
+    vi.advanceTimersByTime(900);
+    expect(frames).toHaveLength(1);
+  });
+
+  it("counts a paint signalled without the resize observer (the bubble fast path)", () => {
+    // The streaming tail patch returns before the section-level guard, so it
+    // signals paint itself — the clock must work with no observer registered.
+    const section = mountSection();
+    noteTranscriptPaint(section);
+    expect(observers).toHaveLength(0);
+    vi.advanceTimersByTime(900);
+    expect(frames).toHaveLength(1);
+  });
+
+  it("rebuilds an unbroken stream on the burst cap, without waiting for a lull", () => {
+    const section = mountSection();
+    guardTranscriptRepaint(section);
+    for (let i = 0; i < 400; i += 1) {
+      noteTranscriptPaint(section);
+      vi.advanceTimersByTime(50);
+    }
+    // Twenty seconds of deltas with no gap longer than the lull window.
+    expect(frames.length).toBeGreaterThanOrEqual(1);
+    expect(frames.length).toBeLessThanOrEqual(4);
+  });
+
+  it("gives the burst after a rebuild its own rebuild", () => {
+    const section = mountSection();
+    guardTranscriptRepaint(section);
+    noteTranscriptPaint(section);
+    vi.advanceTimersByTime(900);
+    expect(frames).toHaveLength(1);
+    frames = [];
+    noteTranscriptPaint(section);
+    vi.advanceTimersByTime(900);
+    expect(frames).toHaveLength(1);
+  });
+
+  it("skips the rebuild while the page is hidden", () => {
+    const section = mountSection();
+    guardTranscriptRepaint(section);
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    try {
+      noteTranscriptPaint(section);
+      vi.advanceTimersByTime(900);
+      expect(frames).toHaveLength(0);
+    } finally {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    }
+    noteTranscriptPaint(section);
+    vi.advanceTimersByTime(900);
+    expect(frames).toHaveLength(1);
   });
 });

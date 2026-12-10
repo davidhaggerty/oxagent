@@ -706,6 +706,7 @@ fn default_command_policy_allows_common_test_runners() {
         ("cargo", &["build"][..]),
         ("cargo", &["clippy"][..]),
         ("uv", &["run"][..]),
+        ("python", &[][..]),
         ("python3", &[][..]),
         ("pytest", &[][..]),
         ("node", &[][..]),

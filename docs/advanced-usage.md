@@ -183,6 +183,7 @@ what the installed build supports.
 | `jade-pagoda-garden` | 1 | Building an interactive garden, judged by a person |
 | `clockwork-cascade` | 1 | Building an animated Three.js marble machine; see the [task guide](clockwork-cascade-benchmark.md) |
 | `abyssal-bloom` | 1 | Building a living, explorable Three.js reef; see the [task guide](abyssal-bloom-benchmark.md) |
+| `harmonic-wonderland` | 1 | Building an original musical game with WASD exploration and the supplied Vita rig; see the [task guide](harmonic-wonderland-benchmark.md) |
 
 Each run keeps a copy of its suite definition and works in separate task
 folders. One sample per task and model is the default. Repeated samples give a
@@ -191,6 +192,21 @@ and the **Flight Recorder** to understand individual failures. Interrupted
 runs can resume unfinished work. Supported tools and scoring rules are listed
 by `oxagent benchmark authoring`; `allowed_tools` controls what a task exposes
 and `harness_features` enables task-specific delegation or routing tools.
+
+In **Bench → Recent runs**, open a run's **Scorecard** for wall time, total
+tool calls, and token totals. Expand a task for execution time, start delay,
+iterations, tool calls, input/output tokens, and cache usage (hit, miss, and
+write) when recorded. Decode speed uses only calls with measured generation time
+and counted tokens; it excludes queue and tool time. If timing covers only
+some calls, the scorecard shows that coverage. For repeated samples, start
+delay and decode speed describe the execution linked to the task receipt.
+
+OxAgent reports **tokens, cache, and time, never dollars**. The gateway still
+resolves a list-price estimate internally, but a list price is not a bill —
+peak-hour tiers, cache-write premiums, plan quotas and free models all move the
+real number — so no surface in the app (transcript usage line, run drill-down,
+Analytics, benchmark scorecard) prints a money figure. Use your provider's own
+dashboard for spend.
 
 Load editable suites from [`examples/`](../examples/) with
 `oxagent benchmark create --file <path>`. Coding suites can run a program and

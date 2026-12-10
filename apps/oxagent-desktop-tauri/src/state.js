@@ -58,8 +58,6 @@ export {
   setComposingSlashCommand,
   getPlanMode,
   setPlanModeMirror,
-  getBenchmarkMode,
-  setBenchmarkModeMirror,
   getFullAccess,
   setFullAccessMirror,
   agents,

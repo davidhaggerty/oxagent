@@ -7,6 +7,6 @@ Create an immersive, explorable 3D underwater ecosystem with Three.js. Give it a
 - Use depth, atmospheric lighting, translucent tissue, and animated bioluminescence to stage the environment. Preserve readable silhouettes and a sense of scale at both the opening view and close range.
 - Give the viewer discoverable controls for navigating and interacting. Explain what can be observed without covering the scene. The scene should already be alive before the viewer touches anything.
 
-Deliver `abyssal-bloom.html` at the workspace root, with any needed relative JS/CSS files. Use the pinned, local Three.js r169 modules in `vendor/` (see the fixture README); do not modify them or use a CDN, build step, or outside assets. The application must run from the captured files alone.
+Deliver `abyssal-bloom.html` at the workspace root, with any needed relative JS/CSS files. Use the pinned, local Three.js r187 modules in `vendor/` (see the fixture README); do not modify them or use a CDN, build step, or outside assets. The application must run from the captured files alone.
 
 Use `render_check` with `{"path":"abyssal-bloom.html"}` to check loading and blank output. Request a screenshot if image input is available. Explore a second viewpoint, trigger an interaction, and observe a response and recovery where your tools permit. Report what you actually checked. A clean render check does not establish artistic quality or living behavior.

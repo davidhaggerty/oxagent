@@ -10,6 +10,7 @@
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { state, chat } from "../../test/_harness.js";
+import { clicks } from "../../actions/benchmark-runs.js";
 import { renderChat } from "../../render.js";
 
 const CELL_SESSION = "benchmark-task:run-1:0:0";
@@ -75,6 +76,21 @@ describe("benchmark cell transcript pane", () => {
     // repeat it: the pane has to say which run is being read.
     expect(chat.querySelector(".meta").textContent).toBe("after-fix");
     expect(chat.querySelector('[data-action="back-to-lab"]')).not.toBeNull();
+  });
+
+  it("switches the displayed transcript without changing the selected chat thread", () => {
+    state.selectedSessionId = "operator-thread";
+    state.benchTranscript = { ...state.benchTranscript, samples: 2, sessionId: `${CELL_SESSION}:s0` };
+    renderChat();
+    const buttons = [...chat.querySelectorAll('[data-action="switch-benchmark-sample"]')];
+    expect(buttons.map((button) => button.textContent)).toEqual(["Sample 1", "Sample 2"]);
+    expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
+    clicks["switch-benchmark-sample"]({ target: buttons[1] });
+    renderChat();
+    expect(state.benchTranscript.sessionId).toBe(`${CELL_SESSION}:s1`);
+    expect(chat.querySelector('[data-index="1"]').getAttribute("aria-pressed")).toBe("true");
+    expect(chat.textContent).not.toContain("wrote pagoda.html");
+    expect(state.selectedSessionId).toBe("operator-thread");
   });
 
   it("says so plainly before a cell has written anything", () => {

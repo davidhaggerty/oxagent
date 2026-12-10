@@ -92,6 +92,9 @@ pub struct AgentActivityEvent {
     pub session_id: Arc<str>,
     /// The run id this event belongs to.
     pub run_id: Arc<str>,
+    /// Model-call attempt within this run, independent of refunded iterations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_attempt: Option<u64>,
     /// For a swarm child, the parent session id. `None` for a top-level run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<Arc<str>>,
@@ -373,6 +376,12 @@ pub enum AgentActivity {
     /// frames. Transient — the silence is a live-run fact with no persisted
     /// meaning.
     StreamWaiting { silent_ms: u64 },
+    /// An exact history row committed; a client may not have loaded it yet.
+    TranscriptCommitted {
+        message_id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_call_id: Option<String>,
+    },
 }
 
 impl AgentActivity {
@@ -389,6 +398,7 @@ impl AgentActivity {
                 | Self::CanvasUpdated { .. }
                 | Self::WaveNotePosted { .. }
                 | Self::StreamWaiting { .. }
+                | Self::TranscriptCommitted { .. }
         )
     }
 
@@ -411,6 +421,7 @@ impl AgentActivity {
             Self::CanvasUpdated { .. } => "canvas_updated",
             Self::WaveNotePosted { .. } => "wave_note_posted",
             Self::StreamWaiting { .. } => "stream_waiting",
+            Self::TranscriptCommitted { .. } => "transcript_committed",
         }
     }
 }
@@ -428,6 +439,7 @@ mod tests {
 
     fn event(activity: AgentActivity) -> AgentActivityEvent {
         AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 7,
             session_id: "s1".into(),
@@ -778,6 +790,7 @@ mod tests {
     #[test]
     fn swarm_child_ref_round_trips() {
         let e = AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 3,
             session_id: "child-1".into(),
@@ -1070,6 +1083,7 @@ mod tests {
     #[test]
     fn arc_identity_fields_serialize_as_plain_strings() {
         let e = AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 7,
             session_id: Arc::from("s1"),

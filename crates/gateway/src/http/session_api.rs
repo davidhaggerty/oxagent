@@ -126,10 +126,19 @@ pub(super) async fn oxloop_events_stream(
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     let mut bus = state.event_tx.subscribe();
+    let send_ready = params.get("attach_ready").is_some_and(|value| value == "1");
     let session = session_id.clone();
     let run_events = state.runtime.durable_runs().clone();
     let sessions = state.runtime.sessions().clone();
     tokio::spawn(async move {
+        if send_ready
+            && tx
+                .send(Ok(Event::default().event("oxloop.attach_ready").data("{}")))
+                .await
+                .is_err()
+        {
+            return;
+        }
         // Subscribe before reading the replay window: anything published from
         // here on is buffered by the bus, so the replay read and the live tail
         // can overlap without losing or duplicating a frame — a row persisted
@@ -362,6 +371,7 @@ pub(super) async fn session_live_turn(
             "session_id": session_id,
             "active": true,
             "run_id": snapshot.run_id,
+            "sequence": snapshot.sequence,
             "phase": snapshot.phase,
             "reasoning": snapshot.reasoning,
             "reasoning_chars": snapshot.reasoning_chars,
@@ -1385,6 +1395,7 @@ mod tests {
         // AgentActivityEvent serialized. The frontend dispatches on
         // activity.type, so the tag + sequence must be present and stable.
         let event = shared::activity::AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 42,
             session_id: "s1".into(),

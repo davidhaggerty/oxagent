@@ -113,21 +113,24 @@ describe("clicking a tagged path", () => {
     el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init }));
   }
 
-  it("reveals the resolved file in the platform file manager", () => {
-    click(pathButton());
+  // The reveal handler awaits the panel root first (a benchmark cell's
+  // workspace is fetched, not read from the thread), so every click settles
+  // before the assertion.
+  it("reveals the resolved file in the platform file manager", async () => {
+    await clickAndSettle(pathButton());
     const call = invokeMock.mock.calls.find((entry) => entry[0] === "reveal_in_finder");
     expect(call, "reveal_in_finder call").toBeTruthy();
     expect(call[1]).toEqual({ path: `${WORKSPACE}/src/lib/markdown.js` });
   });
 
-  it("⌘/Ctrl-click copies the absolute path instead", () => {
-    click(pathButton(), { metaKey: true });
+  it("⌘/Ctrl-click copies the absolute path instead", async () => {
+    await clickAndSettle(pathButton(), { metaKey: true });
     expect(clipboardSpy).toHaveBeenCalledWith(`${WORKSPACE}/src/lib/markdown.js`);
     expect(invokeMock.mock.calls.some((entry) => entry[0] === "reveal_in_finder")).toBe(false);
   });
 
-  it("refuses an absolute path outside the session workspace", () => {
-    click(pathButton("notes.md"));
+  it("refuses an absolute path outside the session workspace", async () => {
+    await clickAndSettle(pathButton("notes.md"));
     expect(invokeMock.mock.calls.some((entry) => entry[0] === "reveal_in_finder")).toBe(false);
     expect(clipboardSpy).not.toHaveBeenCalled();
   });

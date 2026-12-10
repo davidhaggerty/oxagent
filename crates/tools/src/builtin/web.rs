@@ -25,6 +25,7 @@ const DEFAULT_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(30);
 /// Cap on remembered hosts so a long-lived process cannot grow the map
 /// without bound.
 const MAX_RATE_LIMITED_HOST_ENTRIES: usize = 512;
+const MAX_FETCH_RESPONSE_BYTES: usize = 5_000_000;
 
 #[derive(Debug, Clone)]
 pub(crate) struct WebFetchTool;
@@ -75,7 +76,20 @@ impl Tool for WebFetchTool {
                 "Invalid URL: {error} — include the scheme, e.g. https://example.com"
             ))
         })?;
-        validate_remote_url(&ctx, self.name(), &url)?;
+        let allow_private = tool_allows_private_hosts(&ctx, self.name());
+        validate_fetch_url(allow_private, self.name(), &url)?;
+        let allowed_hosts = tool_config_map(&ctx, self.name())
+            .and_then(|options| options.get("allowed_hosts"))
+            .map(|value| serde_json::from_value::<Vec<String>>(value.clone()))
+            .transpose()
+            .map_err(|_| {
+                Error::Tool("web_fetch allowed_hosts must be a list of exact host names".into())
+            })?;
+        if !fetch_host_allowed(&url, allowed_hosts.as_deref()) {
+            return Err(Error::Tool(
+                "web_fetch destination is not on the operator's host allowlist".into(),
+            ));
+        }
 
         // A host still inside a rate-limit wait is refused locally, before
         // any request: resending can only re-trigger the block.
@@ -89,8 +103,24 @@ impl Tool for WebFetchTool {
             )));
         }
 
+        let has_headers = params
+            .headers
+            .as_ref()
+            .is_some_and(|headers| !headers.is_empty());
+        let needs_approval =
+            has_headers || allow_private || web_approval_configured(&ctx, self.name());
+        if needs_approval {
+            require_operator_approval(
+                &ctx,
+                self.name(),
+                &url.origin().ascii_serialization(),
+                "sending a web request (including its URL and any supplied headers)",
+                None,
+            )
+            .await?;
+        }
         let client =
-            http_client_allowing(self.name(), tool_allows_private_hosts(&ctx, self.name()))?;
+            http_client_allowing(self.name(), allow_private, needs_approval, allowed_hosts)?;
         let max_chars = params.max_chars.unwrap_or(2_000).clamp(1, 100_000);
         let format = params.format.as_deref().unwrap_or("text");
         let mut request = client.get(url.as_str());
@@ -99,7 +129,7 @@ impl Tool for WebFetchTool {
                 request = request.header(key, value);
             }
         }
-        let response = request.send().await.map_err(|error| {
+        let mut response = request.send().await.map_err(|error| {
             Error::Tool(format!(
                 "HTTP request failed for {url}: {error} — a connection-level failure, not \
                  an HTTP status: the host may be unreachable or blocking us. Check the URL \
@@ -115,10 +145,20 @@ impl Tool for WebFetchTool {
                 &params.url,
             )));
         }
-        let body = response
-            .text()
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .map_err(|error| Error::Tool(format!("Failed to read response: {error}")))?;
+            .map_err(|error| Error::Tool(format!("Failed to read response: {error}")))?
+        {
+            if chunk.len() > MAX_FETCH_RESPONSE_BYTES.saturating_sub(bytes.len()) {
+                return Err(Error::Tool(
+                    "web_fetch response exceeds the 5 MB body limit".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let body = String::from_utf8_lossy(&bytes).into_owned();
         let output = match format {
             "json" => {
                 let value: JsonValue = serde_json::from_str(&body).map_err(|_| {
@@ -510,6 +550,39 @@ mod tests {
         record_host_backoff(&mut entries, "fresh.test", now + Duration::from_secs(1));
         assert_eq!(entries.len(), 1);
         assert!(entries.contains_key("fresh.test"));
+    }
+
+    #[tokio::test]
+    async fn custom_headers_and_private_fetches_require_consent_in_full_access() {
+        let mut config = config::Config::default();
+        config
+            .tools
+            .overrides
+            .entry("web_fetch".into())
+            .or_default()
+            .insert("allow_private_hosts".into(), serde_json::json!(true));
+        let root = tempfile::tempdir().unwrap();
+        let mut ctx = test_ctx_with_config(root.path().to_path_buf(), config);
+        ctx.approval_policy_override = Some(config::ApprovalPolicy::Unattended);
+        ctx.sandbox_mode_override = Some(config::SandboxMode::FullAccess);
+        let mut public_ctx = ctx.clone();
+        Arc::make_mut(&mut public_ctx.config)
+            .tools
+            .overrides
+            .clear();
+        for (ctx, args) in [
+            (ctx, serde_json::json!({"url": "http://127.0.0.2:9/"})),
+            (
+                public_ctx,
+                serde_json::json!({"url": "https://example.test/", "headers": {"x-fixture": "test"}}),
+            ),
+        ] {
+            let error = WebFetchTool.execute(ctx, args).await.unwrap_err();
+            assert!(
+                error.to_string().contains("one-time operator approval"),
+                "{error}"
+            );
+        }
     }
 
     #[tokio::test]

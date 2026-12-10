@@ -854,8 +854,8 @@ async fn streaming_turn_cancel_reports_how_long_it_waited() {
 #[tokio::test]
 async fn whole_turn_watchdog_fires_on_stalled_provider() {
     // A provider that accepts the request and then never answers, while
-    // its internal retry ladder grinds — the total-turn deadline fails
-    // the turn loudly instead of parking the run for the ladder's whole
+    // its internal retry ladder grinds — the silence deadline fails the
+    // turn loudly instead of parking the run for the ladder's whole
     // duration (observed live: an hour of silent "in-flight" turns).
     let provider = Arc::new(
         TerminalUsageProvider::new(Vec::new()).with_chat_delay(std::time::Duration::from_secs(30)),
@@ -903,9 +903,9 @@ async fn streaming_turn_watchdog_fires_on_stalled_stream_open() {
 
 #[tokio::test]
 async fn streaming_turn_watchdog_fires_mid_drain() {
-    // A stream that opens, emits a chunk, then stalls forever mid-body:
-    // the deadline is total-turn (armed once, never reset by chunks), so
-    // the drain loop is bounded too.
+    // A stream that opens, emits a chunk, then stalls forever mid-body: the
+    // deadline is a silence budget, and after that one chunk the stream says
+    // nothing for the whole budget, so the drain is bounded.
     let provider = Arc::new(StalledStreamProvider);
     let source = StreamingTurn {
         text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
@@ -969,6 +969,61 @@ async fn local_reasoning_stream_can_outlive_tripled_turn_budget() {
         stream_waiting: StreamWaitingPolicy::for_tests(),
     };
     let turn = source.fetch_turn(&[], &[], ToolChoice::Auto).await.unwrap();
+    assert_eq!(turn.content, "Hello, world");
+    assert_eq!(turn.reasoning_content.unwrap(), "still thinking ".repeat(9));
+}
+
+#[tokio::test]
+async fn cloud_reasoning_stream_can_outlive_the_turn_budget() {
+    // A hosted thinking model is never cut off for taking longer than the
+    // turn budget: the budget bounds silence, and reasoning that keeps
+    // arriving — however slowly — slides the deadline. A long think on a
+    // slow endpoint must reach its answer instead of being aborted and
+    // re-prompted from scratch.
+    use std::time::Duration;
+
+    let timeout = Duration::from_millis(100);
+    assert_eq!(
+        effective_turn_timeout(Some(timeout), ProviderType::Cloud),
+        Some(timeout)
+    );
+    let reasoning = ChatChunk {
+        delta: ChatDelta {
+            reasoning_content: Some("still thinking ".to_string()),
+            content: None,
+            tool_calls: None,
+            role: None,
+        },
+        finish_reason: None,
+        tool_calls: None,
+        reasoning_content: None,
+        usage: TokenUsage::default(),
+    };
+    let mut script = vec![reasoning; 9];
+    script.extend(
+        content_then_terminal_usage()
+            .into_iter()
+            .map(Result::unwrap),
+    );
+    let provider = PacedStreamProvider {
+        provider_type: ProviderType::Cloud,
+        ..PacedStreamProvider::new(script, Duration::from_millis(45))
+    };
+    let source = StreamingTurn {
+        text_cap_bytes: shared::output_guard::DEFAULT_TURN_TEXT_CHAR_CAP,
+        llm: Arc::new(provider),
+        cancellation: Arc::new(AtomicBool::new(false)),
+        binding_cancellation: None,
+        emitter: ActivityEmitter::none(),
+        turn_deadline: Some(timeout),
+        stream_waiting: StreamWaitingPolicy::for_tests(),
+    };
+    let started = std::time::Instant::now();
+    let turn = source.fetch_turn(&[], &[], ToolChoice::Auto).await.unwrap();
+    assert!(
+        started.elapsed() > timeout,
+        "the turn must outlast the budget for this assertion to mean anything"
+    );
     assert_eq!(turn.content, "Hello, world");
     assert_eq!(turn.reasoning_content.unwrap(), "still thinking ".repeat(9));
 }

@@ -24,6 +24,13 @@ beforeEach(() => {
   state.baseUrl = "http://localhost:18789";
   state.token = "test-token";
   state.selectedSessionId = "s1";
+  // The panel's scope stamp. The Explorer's caches — the tree, the file bytes,
+  // the diff scopes, the file focus — belong to one workspace, so every read
+  // re-stamps the scope and drops them when it moved. A fixture that seeds one
+  // of those caches states which scope owns it; without the stamp the first
+  // read sees a *change* (unstamped → "s1") and clears exactly what the fixture
+  // set up.
+  state.explorerScopeId = "s1";
   state.selectedFilePath = null;
   state.projectDiffCache = {};
   state.projectDiffError = null;

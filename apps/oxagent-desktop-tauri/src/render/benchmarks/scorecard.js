@@ -1,3 +1,4 @@
+import { benchmarkCellExecutions } from "../../state/benchmarks.js";
 // The run scorecard (detail view): hero score, run metrics, and the
 // task-result list with expandable per-task model output. `scoringDescription`
 // lives here because the scorecard's task-definition block needs it; the
@@ -10,6 +11,8 @@ import {
   scoreBand,
   metric,
   formatTokens,
+  formatDecodeRate,
+  decodeCoverageClause,
   durationMsText,
   humanDuration,
   failureClass,
@@ -65,10 +68,11 @@ function tokenPieMetric(summary) {
 // and no finalize-time token summary, so the scorecard shell would show 0%,
 // "In progress" and no tokens while the harness is actually working. These are
 // the same facts the lab card carries — progress, the cell in flight, an ETA
-// from the cells already measured, elapsed wall clock, and what the finished
-// cells have cost so far — with the card's honesty rules: an unknown total is
-// indeterminate (never a fake 0%), and a metric that has not been measured yet
-// says so instead of printing a zero.
+// from the cells already measured, elapsed wall clock, and the tokens the
+// finished cells have spent so far — with the card's honesty rules: an unknown
+// total is indeterminate (never a fake 0%), and a metric that has not been
+// measured yet says so instead of printing a zero. No dollar figure: only a
+// list-price estimate exists here, and it cannot know what the provider bills.
 function liveRunBlock(live, run) {
   const queued = live.status === "queued";
   const totalKnown = live.total > 0;
@@ -108,9 +112,6 @@ function liveRunBlock(live, run) {
     live.awaitingReview ? metric("Awaiting review", live.awaitingReview) : "",
     live.tokens?.total
       ? metric(live.tokens.live ? "Tokens so far (live)" : "Tokens so far", formatTokens(live.tokens.total))
-      : "",
-    live.costUsd !== null && live.costUsd > 0
-      ? metric("Cost so far", `$${live.costUsd.toFixed(4)}`)
       : "",
   ]
     .filter(Boolean)
@@ -157,6 +158,10 @@ export function renderBenchmarkDetail() {
   const score = Math.round((run.score || 0) * 100);
   const tokenSummary = run.metadata?.token_summary || {};
   const tokensMetric = (tokenSummary.total_tokens || 0) ? tokenPieMetric(tokenSummary) : "";
+  const toolCounts = (run.task_runs || []).map((task) => task.tool_call_count);
+  const toolsMetric = toolCounts.length && toolCounts.every(isCount)
+    ? metric("Tool calls", countText(toolCounts.reduce((sum, value) => sum + value, 0)))
+    : "";
   // Run-level temperature override, if one was set at launch. Runs created
   // before this feature (or launched without an override) show "—".
   const tempValue = run.metadata?.temperature;
@@ -233,7 +238,7 @@ export function renderBenchmarkDetail() {
           ${reviewJump}
         </div>
       </div>
-      <div class="run-detail-metrics">${metric("Awaiting review", pendingCount)}${metric("Scored", scoredTotal)}${metric("Tasks", total)}${metric("Duration", duration)}${tempMetric}${maxTurnsMetric}${cellsMetric}${samplesMetric}${tokensMetric}</div>`
+      <div class="run-detail-metrics">${metric("Awaiting review", pendingCount)}${metric("Scored", scoredTotal)}${metric("Tasks", total)}${metric("Wall time", duration)}${tempMetric}${maxTurnsMetric}${cellsMetric}${samplesMetric}${toolsMetric}${tokensMetric}</div>`
       : `<div class="run-detail-hero ${scoreBand(run.score)}">
         <div class="score-orb" role="img" aria-label="${esc(`${score}% — ${scoredTotal} scored task${scoredTotal === 1 ? "" : "s"}`)}" style="--score:${score}"><strong>${score}%</strong></div>
         <div>
@@ -243,7 +248,7 @@ export function renderBenchmarkDetail() {
           ${reviewJump}
         </div>
       </div>
-      <div class="run-detail-metrics">${metric("Passed", run.passed || 0, "good")}${metric("Failed", run.failed || 0, "bad")}${pendingCount ? metric("Awaiting review", pendingCount) : ""}${metric("Tasks", total)}${metric("Duration", duration)}${tempMetric}${maxTurnsMetric}${cellsMetric}${ciMetric}${samplesMetric}${tokensMetric}</div>`;
+      <div class="run-detail-metrics">${metric("Passed", run.passed || 0, "good")}${metric("Failed", run.failed || 0, "bad")}${pendingCount ? metric("Awaiting review", pendingCount) : ""}${metric("Tasks", total)}${metric("Wall time", duration)}${tempMetric}${maxTurnsMetric}${cellsMetric}${ciMetric}${samplesMetric}${toolsMetric}${tokensMetric}</div>`;
 
   // The task list, narrowed to the story's active bucket. The note says what
   // is being shown and offers the way back, so a filtered list is never a
@@ -279,19 +284,25 @@ export function renderBenchmarkDetail() {
   // columns from two runs, half of them cells from a run the operator was not
   // looking at. A run with one lane has nothing to compare inside itself, so
   // that case opens the across-runs scope explicitly and says so.
+  const outputsByTask = new Map();
+  for (const cell of allCells) {
+    outputsByTask.set(cell.task_id, (outputsByTask.get(cell.task_id) || 0) + benchmarkCellExecutions(cell).length);
+  }
   const compareTarget = allCells
-    .map((cell) => ({ cell, runs: benchmarkTaskComparisonRuns(run.benchmark_id, cell.task_id, run) }))
-    .reduce((best, entry) => (entry.runs.length > (best?.runs.length ?? 1) ? entry : best), null);
+    .map((cell) => ({ cell, runs: benchmarkTaskComparisonRuns(run.benchmark_id, cell.task_id, run),
+      outputs: outputsByTask.get(cell.task_id) }))
+    .reduce((best, entry) => {
+      if (entry.outputs > 1) return best?.outputs >= entry.outputs ? best : entry;
+      return (best?.outputs ?? 0) < 2 && entry.runs.length > (best?.runs.length ?? 1) ? entry : best;
+    }, null);
   const compareTargetName = compareTarget ? compareTarget.cell.task_id.split(":").pop() : "";
-  const compareLanes = compareTarget
-    ? allCells.filter((cell) => cell.task_id === compareTarget.cell.task_id).length
-    : 0;
-  const compareScope = compareLanes > 1 ? "run" : "all";
+  const compareScope = compareTarget?.outputs > 1 ? "run" : "all";
   const compareLabel = compareScope === "run" ? "Compare this run" : "Compare across runs";
-  const compareTitle =
-    compareScope === "run"
-      ? `${compareTargetName} — ${compareLanes} model${compareLanes === 1 ? "" : "s"} in this run, side by side`
-      : `${compareTargetName} across ${compareTarget?.runs.length ?? 0} runs, side by side`;
+  const compareModels = compareTarget ? allCells.filter((cell) => cell.task_id === compareTarget.cell.task_id).length : 0;
+  const compareAxis = compareTarget?.outputs === compareModels ? "models" : "sample outputs";
+  const compareTitle = compareScope === "run"
+    ? `${compareTargetName} — ${compareTarget.outputs} ${compareAxis} in this run, side by side`
+    : `${compareTargetName} across ${compareTarget?.runs.length ?? 0} runs, side by side`;
   const compareControl = compareTarget
     ? `<button type="button" class="btn small" data-action="compare-task-artifacts" data-benchmark="${esc(run.benchmark_id)}" data-task-id="${esc(compareTarget.cell.task_id)}" data-run="${esc(run.run_id)}" data-scope="${compareScope}" title="${esc(compareTitle)}">${icon("columns")} ${compareLabel}</button>`
     : "";
@@ -319,7 +330,8 @@ export function taskResultRow(task, benchmarkId = null, run = null) {
   // turn, every tool call the agent made — is readable exactly the way a chat
   // thread's is. Only resolvable when the run names its targets and the
   // definition supplies the task ordinal (both are baked into the session id).
-  const cellSession = run ? benchmarkCellSession(run, task.target_agent, task.task_id) : null;
+  const cellSession = task.scoring_details?.sample_executions?.[0]?.session_id
+    || (run ? benchmarkCellSession(run, task.target_agent, task.task_id) : null);
   const cellTitle = `${task.task_id} · ${task.model || task.selected_agent || task.target_agent || "model"}`;
   // The runs that carry this task — the side-by-side's column set. The row's
   // compare affordance and the comparison view read the SAME list, so the
@@ -379,9 +391,9 @@ export function taskResultRow(task, benchmarkId = null, run = null) {
         <strong title="${esc(task.task_id)}">${esc(task.task_id)}</strong>${caret}
         <span class="task-metrics"><span><small>Duration</small><strong>${esc(duration)}</strong></span><span><small>Tokens</small><strong>${esc(tokens)}</strong></span></span>
       </div>
-      ${whyLine}<div class="task-trail"><span>Target <strong>${esc(task.target_agent || "Auto")}</strong></span><span>Selected <strong>${esc(task.selected_agent || task.model || "Unknown")}</strong></span><span>Tools <strong>${esc(task.tool_call_count ?? 0)}</strong></span><span>Disallowed <strong>${esc(task.disallowed_tool_attempt_count ?? 0)}</strong></span>${retryButton}${cellSession ? `<button type="button" class="ghost task-transcript" data-action="open-benchmark-cell" data-session="${esc(cellSession)}" data-title="${esc(cellTitle)}" data-meta="${esc(task.model || task.target_agent || "")}" title="Read this cell's transcript — the agent's full trajectory">${icon("command")} Transcript</button>` : ""}${compareButton}</div>
+      ${whyLine}<div class="task-trail"><span>Target <strong>${esc(task.target_agent || "Auto")}</strong></span><span>Selected <strong>${esc(task.selected_agent || task.model || "Unknown")}</strong></span><span>Tools <strong>${esc(task.tool_call_count ?? 0)}</strong></span><span>Disallowed <strong>${esc(task.disallowed_tool_attempt_count ?? 0)}</strong></span>${retryButton}${cellSession ? `<button type="button" class="ghost task-transcript" data-action="open-benchmark-cell" data-session="${esc(cellSession)}" data-samples="${esc(run?.metadata?.samples ?? 3)}" data-title="${esc(cellTitle)}" data-meta="${esc(task.model || task.target_agent || "")}" title="Read this cell's transcript — the agent's full trajectory">${icon("command")} Transcript</button>` : ""}${compareButton}</div>
     </div>
-    ${isExpanded ? taskOutputPanel(task, definitionTask, benchmarkId, comparisonRuns) : ""}
+    ${isExpanded ? taskOutputPanel(task, definitionTask, benchmarkId, comparisonRuns, run) : ""}
   </article>`;
 }
 
@@ -434,8 +446,13 @@ function reviewPanelHtml(task) {
 // not-captured, and fetch-failed each say what they are. The "compare across
 // runs" button opens the side-by-side for the same task.
 function artifactPanelHtml(task, benchmarkId, comparisonRuns = []) {
-  const taskRunId = task.task_run_id || "";
-  if (!taskRunId) return "";
+  return benchmarkCellExecutions(task).map(({ index, artifactId }) =>
+    capturedArtifactPanel(task, benchmarkId, comparisonRuns, artifactId, index),
+  ).join("");
+}
+
+function capturedArtifactPanel(task, benchmarkId, comparisonRuns, taskRunId, index) {
+  if (!taskRunId && index === null) return "";
   const runId = task.run_id || "";
   const error = state.taskArtifactErrors[taskRunId];
   const loading = state.loadingTaskArtifacts.has(taskRunId);
@@ -443,7 +460,10 @@ function artifactPanelHtml(task, benchmarkId, comparisonRuns = []) {
   const compareButton = benchmarkId && comparisonRuns.length > 1
     ? `<button type="button" class="btn small" data-action="compare-task-artifacts" data-benchmark="${esc(benchmarkId)}" data-task-id="${esc(task.task_id)}" data-run="${esc(state.selectedBenchmarkRunId || "")}" data-scope="all">Compare across runs →</button>`
     : "";
-  const head = `<div class="task-output-head"><strong>Artifact</strong>${compareButton}</div>`;
+  const label = index === null ? "Artifact" : `Sample ${index + 1} artifact`;
+  const title = index === null ? "" : `${task.model || task.target_agent || task.task_id} · Sample ${index + 1}`;
+  const head = `<div class="task-output-head"><strong>${label}</strong>${compareButton}</div>`;
+  if (!taskRunId) return `<div class="task-artifact">${head}<div class="artifact-placeholder">No artifact captured for this sample.</div></div>`;
   if (error) {
     return `<div class="task-artifact">${head}
       <div class="task-artifact-error">Artifacts could not be loaded: ${esc(error)}
@@ -463,13 +483,13 @@ function artifactPanelHtml(task, benchmarkId, comparisonRuns = []) {
   const primary = rendered[0];
   const skipped = payload.skipped || [];
   const preview = primary
-    ? `<button type="button" class="artifact-open" data-action="open-artifact-canvas" data-run="${esc(runId)}" data-task-run="${esc(taskRunId)}" data-path="${esc(primary.path)}" title="Open in Canvas"><img class="artifact-preview" src="${esc(primary.preview.src)}" alt="Artifact preview for ${esc(task.task_id)}"></button>`
+    ? `<button type="button" class="artifact-open" data-action="open-artifact-canvas" data-run="${esc(runId)}" data-task-run="${esc(taskRunId)}" data-artifact-title="${esc(title)}" data-path="${esc(primary.path)}" title="Open in Canvas"><img class="artifact-preview" src="${esc(primary.preview.src)}" alt="Artifact preview for ${esc(task.task_id)}"></button>`
     : `<div class="artifact-placeholder">${payload.artifacts.some((artifact) => artifact.mime === "text/html") ? "HTML page captured — open it in Canvas below." : payload.artifacts.length ? "No thumbnail available (see the files below)." : "This cell produced no files."}</div>`;
   const files = payload.artifacts.length
     ? `<div class="task-artifact-files"><strong>${payload.artifacts.length} file${payload.artifacts.length === 1 ? "" : "s"}</strong><ul>${payload.artifacts
         .map(
           (artifact) =>
-            `<li><code>${esc(artifact.path)}</code> <small class="muted">${esc(artifact.mime)} · ${esc(String(artifact.size))} B</small>${artifact.mime === "text/html" || artifact.preview ? ` <button type="button" class="btn small" data-action="open-artifact-canvas" data-run="${esc(runId)}" data-task-run="${esc(taskRunId)}" data-path="${esc(artifact.path)}">Open in Canvas</button>` : ""}</li>`,
+            `<li><code>${esc(artifact.path)}</code> <small class="muted">${esc(artifact.mime)} · ${esc(String(artifact.size))} B</small>${artifact.mime === "text/html" || artifact.preview ? ` <button type="button" class="btn small" data-action="open-artifact-canvas" data-run="${esc(runId)}" data-task-run="${esc(taskRunId)}" data-artifact-title="${esc(title)}" data-path="${esc(artifact.path)}">Open in Canvas</button>` : ""}</li>`,
         )
         .join("")}</ul></div>`
     : "";
@@ -557,12 +577,59 @@ function reasoningPreviewLine(text, max = 140) {
   return flat.length > max ? `…${flat.slice(-max)}` : flat;
 }
 
+const isCount = (value) => Number.isFinite(value) && value >= 0;
+const countText = (value) => value.toLocaleString();
+const countMetric = (label, value) => isCount(value) ? metric(label, countText(value)) : "";
+
+function taskExecutionHtml(task, run) {
+  const receipt = state.receiptCache[task.receipt_id];
+  const detail = state.benchmarkCellUsage[task.receipt_id];
+  const usage = detail?.usage;
+  const workflow = task.scoring_details?.workflow;
+  const delay = Date.parse(detail?.started_at || receipt?.started_at) - Date.parse(run?.started_at);
+  const hasTokens = task.total_tokens > 0 || task.prompt_tokens > 0 || task.completion_tokens > 0;
+  const hasCache = task.cache_breakdown_calls > 0;
+  const cachePct = hasCache && task.prompt_tokens > 0 && isCount(task.cached_input_tokens)
+    ? ` (${(100 * task.cached_input_tokens / task.prompt_tokens).toLocaleString(undefined, { maximumFractionDigits: 1 })}%)`
+    : "";
+  // Use only tokens and time from the same measured calls; task execution
+  // includes tool time, and a multi-sample cell's receipt covers one sample.
+  const rate = usage?.decodeCalls > 0 && usage.decodeMs > 0
+    ? formatDecodeRate(1000 * usage.decodeTokens / usage.decodeMs)
+    : "";
+  const metrics = [
+    isCount(task.duration_ms) ? metric("Task execution", durationMsText(task.duration_ms)) : "",
+    isCount(delay) ? metric("Start delay", durationMsText(delay)) : "",
+    countMetric("Iterations", workflow?.iteration_count),
+    countMetric("Tool calls", task.tool_call_count),
+    countMetric("Failed tool calls", workflow?.failed_tool_call_count),
+    hasTokens ? countMetric("Input tokens", task.prompt_tokens) : "",
+    hasTokens ? countMetric("Output tokens", task.completion_tokens) : "",
+    hasTokens ? countMetric("Total tokens", task.total_tokens) : "",
+    hasCache && isCount(task.cached_input_tokens) ? metric("Cached input", `${countText(task.cached_input_tokens)}${cachePct}`) : "",
+    hasCache ? countMetric("Cache-miss tokens", task.cache_miss_tokens) : "",
+    hasCache ? countMetric("Cache-write tokens", task.cache_write_tokens) : "",
+    hasCache ? countMetric("Calls reporting cache", task.cache_breakdown_calls) : "",
+    rate ? metric("Decode speed", `${rate}${decodeCoverageClause(usage.decodeCalls, usage.calls, "calls")}`) : "",
+  ].join("");
+  const timingStatus = state.loadingBenchmarkCellUsage.has(task.receipt_id)
+    ? "Loading decode timing…"
+    : detail?.error ? "Decode timing unavailable. Reopen the task to retry." : "";
+  const sampleNote = Number(run?.metadata?.samples) > 1 && (rate || isCount(delay))
+    ? "Start delay and decode speed describe the linked execution sample, not the whole cell." : "";
+  return metrics || timingStatus ? `<section class="task-execution-metrics" aria-label="Execution statistics">
+    <div class="task-output-head"><strong>Execution statistics</strong></div>
+    <div class="run-detail-metrics">${metrics}</div>
+    ${timingStatus || sampleNote ? `<p class="muted">${timingStatus || sampleNote}</p>` : ""}
+  </section>` : "";
+}
+
 // Lazy-loaded model output for an expanded task row. Fetches once per receipt
 // and caches in state.receiptCache; shows a loading state while in flight. The
 // definition block (prompt + scoring the task was evaluated against) is shown
 // first so a failure can be read against expectations, whether or not a model
 // response was recorded.
-function taskOutputPanel(task, definitionTask = null, benchmarkId = null, comparisonRuns = []) {
+function taskOutputPanel(task, definitionTask = null, benchmarkId = null, comparisonRuns = [], run = null) {
   const receiptId = task.receipt_id;
   const definitionBlock = definitionTask ? definitionBlockHtml(definitionTask) : "";
   const taskKey = task.task_run_id || task.task_id;
@@ -628,7 +695,7 @@ function taskOutputPanel(task, definitionTask = null, benchmarkId = null, compar
       }`;
     }
   }
-  return `<div class="task-output">${definitionBlock}${failureDetailHtml(task)}${verifierEvidenceHtml(task)}${artifactPanelHtml(task, benchmarkId, comparisonRuns)}${reviewPanelHtml(task)}${outputBlock}</div>`;
+  return `<div class="task-output">${taskExecutionHtml(task, run)}${definitionBlock}${failureDetailHtml(task)}${verifierEvidenceHtml(task)}${artifactPanelHtml(task, benchmarkId, comparisonRuns)}${reviewPanelHtml(task)}${outputBlock}</div>`;
 }
 
 // The backend's raw reason, in the expanded panel. The row's prose says what

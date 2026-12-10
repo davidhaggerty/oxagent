@@ -49,6 +49,22 @@ describe("benchmarkWelcome starter cards", () => {
     expect(html).toContain('data-action="create-template-benchmark" data-template="jade-pagoda-garden"');
     expect(html).toContain("Jade pagoda");
   });
+
+  it("offers every procedural showcase as a template card", () => {
+    // A shipped template with no card here is unreachable on a fresh install:
+    // this welcome is the only surface that instantiates one, and a template
+    // never becomes a definition on its own. Each showcase ships a scaffold,
+    // so the click both materializes the fixture and creates the definition.
+    const html = benchmarkWelcome();
+    for (const [template, label] of [
+      ["harmonic-wonderland", "Harmonic wonderland"],
+      ["abyssal-bloom", "Abyssal bloom"],
+      ["clockwork-cascade", "Clockwork cascade"],
+    ]) {
+      expect(html).toContain(`data-action="create-template-benchmark" data-template="${template}"`);
+      expect(html).toContain(label);
+    }
+  });
 });
 
 describe("create-template-benchmark handler", () => {

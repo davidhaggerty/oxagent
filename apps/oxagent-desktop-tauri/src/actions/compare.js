@@ -1,4 +1,4 @@
-// The benchmark compare stage: one run, N finished cells, N live HTML panels
+// The benchmark compare stage: one run, one live HTML panel per captured output
 // side by side in a full-screen surface — the operator's "click compare, see
 // the three models next to each other" ask, instead of opening each artifact
 // tab in turn.
@@ -13,9 +13,11 @@ import {
   state,
   esc,
   openCanvas,
+  openBenchmarkCell,
 } from "../state.js";
 import { artifactDocumentUrl, benchmarkRun, benchmarkTaskArtifacts } from "../api.js";
 import { pushBenchmarkArtifactTab } from "../state/canvas.js";
+import { benchmarkCellExecutions, benchmarkSampleCount } from "../state/benchmarks.js";
 import { showToast } from "../render/_internal.js";
 
 const TERMINAL_CELL_STATUSES = new Set([
@@ -25,7 +27,7 @@ const TERMINAL_CELL_STATUSES = new Set([
 const escListenerByStage = new WeakMap();
 
 /// Open the stage for one benchmark run: fetch the run, keep its terminal
-/// cells, push one artifact tab per cell that captured an HTML page, and tile
+/// cells, push one artifact tab per sample that captured an HTML page, and tile
 /// the ticketed documents side by side. Fewer than two rendered panels is a
 /// toast, never an empty stage.
 export async function openRunCompareStage(runId) {
@@ -39,37 +41,50 @@ export async function openRunCompareStage(runId) {
   const cells = (run.task_runs || []).filter(
     (cell) => TERMINAL_CELL_STATUSES.has(String(cell.status || "")),
   );
-  if (cells.length < 2) {
-    showToast("Compare needs at least two finished cells.", "info");
+  const executions = cells.flatMap(benchmarkCellExecutions).filter((sample) => sample.artifactId);
+  if (executions.length < 2) {
+    showToast("Compare needs at least two captured outputs.", "info");
     return;
   }
   const title = String(run.label || run.benchmark_id || "Benchmark run");
   mountStage(
     { title, benchmarkId: run.benchmark_id, startedAt: run.started_at },
-    cells.length,
+    executions.length,
   );
+  const host = stage;
+  const sessionId = state.selectedSessionId;
   const panels = [];
-  for (const cell of cells) {
-    const artifacts = await benchmarkTaskArtifacts(runId, cell.task_run_id).catch(() => null);
+  for (const { cell, index, artifactId, sessionId: transcriptSession } of executions) {
+    const artifacts = await benchmarkTaskArtifacts(runId, artifactId).catch(() => null);
+    if (stage !== host) return;
+    if (state.selectedSessionId !== sessionId) { closeCompareStage(); return; }
     const page = (artifacts?.artifacts || []).find(
       (entry) => String(entry.mime || "").includes("html")
         || /\.html?$/i.test(String(entry.path || "")),
     );
     if (!page) continue;
+    const model = cell.model || cell.target_agent || cell.task_run_id;
+    const label = index === null ? model : `${model} · Sample ${index + 1}`;
     const pushed = await pushBenchmarkArtifactTab({
       runId,
-      taskRunId: cell.task_run_id,
+      taskRunId: artifactId,
       path: page.path,
-      title: cell.model || cell.task_run_id,
+      title: label,
     });
-    if (!pushed?.tabId) continue;
+    if (stage !== host) return;
+    if (state.selectedSessionId !== sessionId) { closeCompareStage(); return; }
+    if (!pushed?.tabId || !pushed.artifactToken) continue;
     panels.push({
       tabId: pushed.tabId,
       artifactToken: pushed.artifactToken,
       taskRunId: cell.task_run_id,
-      model: cell.model || "unnamed cell",
+      model: label,
+      sessionId: transcriptSession,
+      samples: benchmarkSampleCount(run),
+      transcriptTitle: model,
       score: cell.score,
-      reviewState: cell.review_state,
+      reviewState: index !== null && typeof cell.passed === "boolean"
+        ? (cell.passed ? "pass" : "fail") : cell.review_state,
       durationMs: cell.duration_ms,
     });
   }
@@ -96,7 +111,7 @@ function mountStage({ title, benchmarkId, startedAt }, cellCount) {
   stage.className = "compare-stage";
   const chips = [
     benchmarkId ? `<span class="compare-stage-chip">${esc(benchmarkId)}</span>` : "",
-    `<span class="compare-stage-chip" data-role="count">${esc(String(cellCount))} cells</span>`,
+    `<span class="compare-stage-chip" data-role="count">${esc(String(cellCount))} outputs</span>`,
     startedAt ? `<span class="compare-stage-chip">${esc(stageDate(startedAt))}</span>` : "",
   ].join("");
   stage.innerHTML = `
@@ -156,6 +171,7 @@ function mountPanel(host, panel) {
       <span class="compare-panel-score">${esc(reviewLabel(panel))}</span>
       <span class="compare-panel-clock">${esc(clockLabel(panel.durationMs))}</span>
       <span class="compare-panel-actions">
+        ${panel.sessionId ? `<button type="button" class="compare-panel-btn" data-action="compare-sample-transcript" data-tab-id="${esc(panel.tabId)}">Transcript</button>` : ""}
         <button type="button" class="compare-panel-btn" title="Open this panel in the Canvas panel"
           data-action="open-compare-in-canvas" data-tab-id="${esc(panel.tabId)}">↗ Canvas</button>
         <button type="button" class="compare-panel-btn" title="Open this panel larger"
@@ -212,6 +228,12 @@ export function closeCompareStage() {
 }
 
 export const clicks = {
+  "compare-sample-transcript"({ target }) {
+    const panel = state.compareStage?.panels.find((item) => item.tabId === target.dataset.tabId);
+    if (!panel?.sessionId) return;
+    closeCompareStage();
+    openBenchmarkCell({ sessionId: panel.sessionId, samples: panel.samples, title: panel.transcriptTitle });
+  },
   "open-run-compare"({ target }) {
     openRunCompareStage(target.dataset.run);
   },

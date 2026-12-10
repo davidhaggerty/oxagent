@@ -42,7 +42,6 @@ beforeEach(() => {
   state.historyLoading = false;
   state.history = [];
   state.lastRun = null;
-  state.benchmarkMode = {};
   state.autonomousModes = {};
   state.failoverRosters = {};
   state.planMode = {};

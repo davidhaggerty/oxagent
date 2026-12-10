@@ -140,6 +140,7 @@ fn authoring_templates_derive_from_the_served_definitions() {
         (JADE_PAGODA_GARDEN_ID, jade_pagoda_garden_benchmark()),
         (CLOCKWORK_CASCADE_ID, clockwork_cascade_benchmark()),
         (ABYSSAL_BLOOM_ID, abyssal_bloom_benchmark()),
+        (HARMONIC_WONDERLAND_ID, harmonic_wonderland_benchmark()),
     ];
     let metadata = authoring_metadata();
     let templates = metadata["templates"].as_array().unwrap();
@@ -3986,6 +3987,7 @@ fn template_catalog_and_resolver_agree() {
         JADE_PAGODA_GARDEN_ID,
         CLOCKWORK_CASCADE_ID,
         ABYSSAL_BLOOM_ID,
+        HARMONIC_WONDERLAND_ID,
     ];
     expected.sort();
     let mut actual = catalog_ids.clone();
@@ -4133,6 +4135,7 @@ fn builtin_workspace_fixture_refs_resolve_from_materialized_scaffolds() {
         ("jade-pagoda-garden", jade_pagoda_garden_benchmark()),
         ("clockwork-cascade", clockwork_cascade_benchmark()),
         ("abyssal-bloom", abyssal_bloom_benchmark()),
+        ("harmonic-wonderland", harmonic_wonderland_benchmark()),
     ];
     let mut checked = 0usize;
     for (benchmark_id, definition) in builtins {
@@ -4654,7 +4657,7 @@ fn jade_pagoda_garden_ships_as_the_human_reviewed_showcase() {
     assert!(task.prompt.contains("pagoda.html"));
     // The pinned version is the vendored one, and the brief names the file the
     // cell must import — not a CDN URL the check could not resolve.
-    assert!(task.prompt.contains("r169"));
+    assert!(task.prompt.contains("r187"));
     // The library lives at the cell's own root: the cell workspace IS the
     // fixture directory, so a `fixtures/<ref>/…` import resolves nowhere.
     assert!(task.prompt.contains("./vendor/three.module.js"));
@@ -4735,6 +4738,10 @@ fn jade_pagoda_garden_ships_as_the_human_reviewed_showcase() {
         // The cell verifies its own page with the harness's checker instead of
         // hand-rolling a script extractor (the ceremony that ate two budgets).
         "render_check",
+        // The still the check produces has to be viewable, or the cell
+        // reverse-engineers its own file with a script instead of looking at
+        // it — the tool pair `clockwork-cascade` already carries.
+        "view_image",
     ] {
         assert!(
             task.allowed_tools.iter().any(|allowed| allowed == tool),
@@ -4742,6 +4749,11 @@ fn jade_pagoda_garden_ships_as_the_human_reviewed_showcase() {
             task.allowed_tools
         );
     }
+    assert!(
+        task.allow_tools_on_image_turns,
+        "the render still arrives as an image turn; a cell that cannot call a \
+         tool on that turn can look but not fix"
+    );
     assert!(
         !task.command_policy.0.is_empty(),
         "process_exec without policy rules is a deny-all gate in disguise"
@@ -4761,6 +4773,20 @@ fn jade_pagoda_garden_ships_as_the_human_reviewed_showcase() {
             "{executable} must be in the jade pagoda inspection policy: {permitted:?}"
         );
     }
+    // Both spellings reach the cell's interpreter: a cell that types the bare
+    // name is denied on a policy that lists only `python3`, and a denial reads
+    // as "running code is not allowed here".
+    for executable in ["python", "python3"] {
+        let rule = task
+            .command_policy
+            .matching_rule(executable, &[])
+            .unwrap_or_else(|| panic!("{executable} must be permitted in the visual policy"));
+        assert_eq!(
+            rule.workspace_access,
+            shared::command_policy::CommandWorkspaceAccess::ReadWrite,
+            "{executable} must be read_write: a cell's script writes its output"
+        );
+    }
     assert!(
         task.prompt.contains("vendor/three.module.js")
             && task.prompt.contains("There is **no network**"),
@@ -4777,7 +4803,11 @@ fn jade_pagoda_garden_ships_as_the_human_reviewed_showcase() {
 
 #[test]
 fn visual_showcases_stage_and_capture_offline_applications() {
-    for id in [CLOCKWORK_CASCADE_ID, ABYSSAL_BLOOM_ID] {
+    for id in [
+        CLOCKWORK_CASCADE_ID,
+        ABYSSAL_BLOOM_ID,
+        HARMONIC_WONDERLAND_ID,
+    ] {
         check_offline_showcase(id);
     }
 }
@@ -4817,9 +4847,26 @@ fn check_offline_showcase(id: &str) {
     let source = tempfile::tempdir().unwrap();
     let workspaces = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
+    let fixture_id = if id == HARMONIC_WONDERLAND_ID {
+        assert_eq!(benchmark.version, 4);
+        for requirement in [
+            "WASD to move Vita",
+            "./avatar/vita.mjs",
+            "two player choices",
+        ] {
+            assert!(task.prompt.contains(requirement));
+        }
+        assert!(task.protected_paths.iter().any(|p| p == "avatar"));
+        // Earlier fixtures must not shadow the idol or be modified.
+        materialize_fixture(id, None, source.path()).unwrap();
+        materialize_fixture("harmonic-wonderland-v2", None, source.path()).unwrap();
+        "harmonic-wonderland-v3"
+    } else {
+        id
+    };
     assert_eq!(
         materialize_absent_fixtures(&benchmark, source.path()).unwrap(),
-        [id]
+        [fixture_id]
     );
     let fixture = resolve_fixture_root(
         source.path(),
@@ -4834,16 +4881,38 @@ fn check_offline_showcase(id: &str) {
     let first = std::path::Path::new(&first.workspace_path);
     let second = std::path::Path::new(&second.workspace_path);
     let fixtures = artifacts::fixture_file_list(first, task.fixture_ref.as_deref());
-    assert_eq!(
-        fixtures,
-        [
-            "README.md",
-            "vendor/LICENSE-earcut.txt",
-            "vendor/LICENSE-three.txt",
-            "vendor/OrbitControls.js",
-            "vendor/three.module.js"
-        ]
-    );
+    let mut expected = vec![
+        "README.md",
+        "vendor/LICENSE-earcut.txt",
+        "vendor/LICENSE-three.txt",
+        "vendor/OrbitControls.js",
+        "vendor/three.core.js",
+        "vendor/three.module.js",
+    ];
+    if id == HARMONIC_WONDERLAND_ID {
+        assert!(!source
+            .path()
+            .join("fixtures/harmonic-wonderland/figurine.mjs")
+            .exists());
+        assert!(source
+            .path()
+            .join("fixtures/harmonic-wonderland-v2/figurine.mjs")
+            .is_file());
+        expected.extend([
+            "avatar/CREDITS.md",
+            "avatar/vita-1.mjs",
+            "avatar/vita-2.mjs",
+            "avatar/vita-3.mjs",
+            "avatar/vita.mjs",
+            "vendor/BufferGeometryUtils.js",
+            "vendor/GLTFLoader.js",
+            "vendor/LICENSE-three-vrm.txt",
+            "vendor/SkeletonUtils.js",
+            "vendor/three-vrm.module.min.js",
+        ]);
+        expected.sort_unstable();
+    }
+    assert_eq!(fixtures, expected);
     for path in &fixtures {
         assert_eq!(
             std::fs::read(first.join(path)).unwrap(),
@@ -4873,12 +4942,22 @@ fn check_offline_showcase(id: &str) {
     )
     .unwrap();
     assert!(capture.skipped.is_empty(), "{:?}", capture.skipped);
-    for (path, fixture) in [
+    let mut expected = vec![
         (entry.as_str(), false),
         ("src/main.js", false),
         ("vendor/three.module.js", true),
+        ("vendor/three.core.js", true),
         ("vendor/OrbitControls.js", true),
-    ] {
+    ];
+    if id == HARMONIC_WONDERLAND_ID {
+        expected.extend(
+            fixtures
+                .iter()
+                .filter(|p| p.starts_with("avatar/"))
+                .map(|p| (p.as_str(), true)),
+        );
+    }
+    for (path, fixture) in expected {
         assert!(capture
             .files
             .iter()
@@ -4887,6 +4966,40 @@ fn check_offline_showcase(id: &str) {
         assert_eq!(
             std::fs::read(saved).unwrap(),
             std::fs::read(first.join(path)).unwrap()
+        );
+    }
+}
+
+/// The vendored build is two files: `three.module.js` re-exports
+/// `three.core.js`, and a page importing the first fails to load without the
+/// second, so a scaffold that ships one and not the other renders nothing.
+/// The version claim the brief makes is checked against the same bytes the
+/// cell receives, so the brief and the build cannot drift apart.
+#[test]
+fn offline_showcase_ships_the_two_file_build_its_brief_names() {
+    for id in [
+        JADE_PAGODA_GARDEN_ID,
+        CLOCKWORK_CASCADE_ID,
+        ABYSSAL_BLOOM_ID,
+        HARMONIC_WONDERLAND_ID,
+        "harmonic-wonderland-v2",
+        "harmonic-wonderland-v3",
+    ] {
+        let files = crate::fixture_scaffold_files(id).expect("a scaffold ships this fixture");
+        let vendored = |name: &str| {
+            files
+                .iter()
+                .find(|(path, _)| *path == name)
+                .map(|(_, body)| *body)
+                .unwrap_or_else(|| panic!("{id} ships no {name}"))
+        };
+        assert!(
+            vendored("vendor/three.module.js").contains("from './three.core.js'"),
+            "{id}: the module must re-export the core build"
+        );
+        assert!(
+            vendored("vendor/three.core.js").contains("REVISION = '187'"),
+            "{id}: the core build must be the r187 release the brief names"
         );
     }
 }

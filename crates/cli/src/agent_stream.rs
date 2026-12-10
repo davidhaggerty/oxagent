@@ -228,9 +228,10 @@ impl<'a> AgentRunPrinter<'a> {
                 cache_hit_rate,
                 ..
             } => {
-                // Per-turn provider cost on stderr (the live sibling of the
-                // run receipt's totals). Cache rate only when the provider
-                // reported a breakdown.
+                // Per-turn tokens + cache rate on stderr (the live sibling of
+                // the run receipt's totals). No money: only the provider knows
+                // what it billed, so the line reports what it measured. Cache
+                // rate only when the provider reported a breakdown.
                 let mut line = format!("· usage: {total_tokens} tokens");
                 if let Some(rate) = cache_hit_rate {
                     line.push_str(&format!(" (cache {:.0}%)", rate * 100.0));
@@ -262,6 +263,7 @@ impl<'a> AgentRunPrinter<'a> {
                     crate::render::truncate_text(message, 120)
                 );
             }
+            AgentActivity::TranscriptCommitted { .. } => {}
             AgentActivity::StreamWaiting { silent_ms } => {
                 // The provider stream is warm but the model is silent (a
                 // thinking pause that can run minutes — GLM observed). One
@@ -375,6 +377,7 @@ mod tests {
 
     fn event(activity: AgentActivity) -> AgentActivityEvent {
         AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: 1,
             sequence: 0,
             session_id: "s".into(),

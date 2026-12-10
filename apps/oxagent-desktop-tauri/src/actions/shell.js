@@ -118,16 +118,15 @@ function render() {
   requestRender();
 }
 
-// What Full Access grants — the consent modal's body, verbatim from the
-// feature contract. One confirmed action; the land-gate item is the one
-// standing stop that still floats after it.
+// The consent copy distinguishes routine actions from one-time approvals
+// that still apply in Full Access.
 const FULL_ACCESS_GRANTS = [
   "Shell commands run unsandboxed on the host as the operator, with the operator's real Git/SSH/GitHub credentials, including commands not in the command policy.",
-  "File writes anywhere in the workspace run without approval floats.",
-  "Network access is available.",
+  "Ordinary file writes run without approval prompts. Built-in changes to standing instructions and project memory still need one-time approval.",
+  "Network access is available. Built-in web requests with custom headers, private access enabled, or a configured approval requirement still ask.",
   "Swarm artifact applies (swarm_apply) run without a stop — the structural dirty-tree and base-drift guards stay.",
   "In a headless run, a proposed plan auto-approves and execution proceeds.",
-  "One stop stays: landing commits (git commit, git push, git tag) still float an approval — the land gate — unless security.allow_full_access_land is set or a command grant covers them.",
+  "Landing commits (git commit, git push, git tag) still float an approval — the land gate — unless security.allow_full_access_land is set or a command grant covers them.",
 ];
 
 // The modal's confirm action: write both overrides, then re-derive the
@@ -890,7 +889,7 @@ export const clicks = {
     setPivotGroupBy(next);
     runPivotAndMount();
   },
-  // The per-run cost drill-down (Analytics → Recent runs → a run): read that
+  // The per-run usage drill-down (Analytics → Recent runs → a run): read that
   // one run's durable line and the calls behind it, then swap the loading stub
   // for the surface. A failed read leaves the dialog in place with an in-place
   // Retry — and because the Retry button carries no dataset, the pending run id

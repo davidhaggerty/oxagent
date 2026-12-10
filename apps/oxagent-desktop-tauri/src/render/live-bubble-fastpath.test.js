@@ -10,6 +10,14 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { state, chat, invokeMock } from "../test/_harness.js";
 import { renderChat, renderTranscript, transcriptPin } from "./chat.js";
 
+// The paint-pressure clock lives in transcript-repaint.js. Spy on its signal so
+// a paint path that forgets to feed it fails HERE rather than in the operator's
+// window, where a run's stale surfaces then survive until a reload.
+vi.mock("../transcript-repaint.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, noteTranscriptPaint: vi.fn(actual.noteTranscriptPaint) };
+});
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
   invokeMock.mockReset();
@@ -115,5 +123,23 @@ describe("live-bubble fast-path paint", () => {
     const bubble = chat.querySelector('[data-tkey="live-bubble"]');
     expect(bubble).not.toBeNull();
     expect(bubble.textContent).toContain("partial");
+  });
+
+  it("feeds the paint-pressure clock from the tail-only bubble patch", async () => {
+    const { noteTranscriptPaint } = await import("../transcript-repaint.js");
+    state.streaming = liveState();
+    // Create the bubble through the section paint (its guard signals
+    // internally — covered in transcript-repaint.test.js).
+    renderChat();
+    expect(chat.querySelector('[data-tkey="live-bubble"]')).not.toBeNull();
+
+    // The tail-only bubble patch returns BEFORE that guard, so it signals
+    // itself — this is the path every streamed delta takes, i.e. exactly the
+    // repaint load whose stale surfaces the lull rebuild discards.
+    noteTranscriptPaint.mockClear();
+    state.streaming.events[0].text = "partial more";
+    state.streaming.events[0].parsedText = "<p>partial more</p>";
+    renderTranscript();
+    expect(noteTranscriptPaint).toHaveBeenCalledTimes(1);
   });
 });

@@ -67,7 +67,7 @@ function laneHtml(lane, matrix, live, compact, run) {
   const watching = live ? lane.slots.find((slot) => slot.state === "running") : null;
   const watchMeta = run ? `${cellRunLabel(run, lane.label)} · running` : `${lane.label} · running`;
   const watch = watching?.sessionId
-    ? `<button type="button" class="bm-lane-watch" data-action="open-benchmark-cell" data-session="${esc(watching.sessionId)}" data-title="${esc(`${matrix.tasks.find((task) => task.id === watching.taskId)?.name || watching.taskId} · ${lane.label}`)}" data-meta="${esc(watchMeta)}" data-live="1" title="Watch this cell's transcript — the agent's trajectory as it runs">${icon("command")}</button>`
+    ? `<button type="button" class="bm-lane-watch" data-action="open-benchmark-cell" data-session="${esc(watching.sessionId)}" data-samples="${esc(run?.metadata?.samples ?? 3)}" data-title="${esc(`${matrix.tasks.find((task) => task.id === watching.taskId)?.name || watching.taskId} · ${lane.label}`)}" data-meta="${esc(watchMeta)}" data-live="1" title="Watch this cell's transcript — the agent's trajectory as it runs">${icon("command")}</button>`
     : "";
   return `<div class="bm-lane" data-model="${esc(lane.model)}">
     <span class="bm-lane-model" title="${esc(title || "unattributed")}">${face}</span>

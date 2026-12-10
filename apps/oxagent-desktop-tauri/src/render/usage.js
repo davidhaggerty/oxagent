@@ -246,14 +246,14 @@ export function cacheRateText(bps) {
   return `${(bps / 100).toFixed(bps % 100 ? 1 : 0)}%`;
 }
 
-// Estimated cost is deliberately NOT rendered on this surface. The gateway
-// still prices every row (payloads carry `estimated_cost_usd` +
-// `unpriced_tokens`, resolved `[cost]` override → built-in catalog →
-// unpriced), but the catalog only covers list-price families and the providers
-// in use resolve nothing, so every cell read "unknown" — and a list-price
-// estimate cannot sit beside provider dashboards that show actual billed cost
-// (peak-hour tiers, cache-write premiums, free models). Render cost again only
-// from a provider-reported billed figure, never the estimate.
+// No surface in this app prices a run — this one included. The gateway still
+// computes a list-price estimate (`estimated_cost_usd` + `unpriced_tokens`,
+// resolved `[cost]` override → built-in catalog → unpriced), but the catalog
+// only covers list-price families, and an estimate cannot know what a provider
+// actually billed: peak-hour tiers, cache-write premiums, plan quotas, free
+// models. A money figure may return only from a provider-REPORTED billed
+// amount, never from the estimate; until then the app reports the measured
+// facts — tokens, the cache hit rate, and time.
 
 export function usageHeaderCards(stats, surface = "interactive") {
   const interactive = stats.interactive || {};

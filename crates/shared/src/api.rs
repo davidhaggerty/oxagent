@@ -750,6 +750,7 @@ pub const BENCHMARK_TEMPLATE_IDS: &[&str] = &[
     "jade-pagoda-garden",
     "clockwork-cascade",
     "abyssal-bloom",
+    "harmonic-wonderland",
 ];
 
 /// Fixture scaffold ids `create_fixture` can materialize. Same shared-home
@@ -762,6 +763,9 @@ pub const FIXTURE_SCAFFOLD_IDS: &[&str] = &[
     "jade-pagoda-garden",
     "clockwork-cascade",
     "abyssal-bloom",
+    "harmonic-wonderland",
+    "harmonic-wonderland-v2",
+    "harmonic-wonderland-v3",
 ];
 
 /// `POST /api/v1/benchmark-analytics/pivot` body — and the shape the chat-side

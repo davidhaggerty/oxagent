@@ -198,6 +198,7 @@ mod tests {
         // the swarm child ref — not a bare activity. That shape is what the
         // per-run swarm SSE filter and the desktop's live folds route on.
         let envelope = shared::activity::AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 4,
             session_id: "child-sess".into(),

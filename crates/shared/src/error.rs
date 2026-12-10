@@ -102,11 +102,11 @@ impl Error {
     /// provider-reported signal is the authoritative trigger for
     /// overflow-recovery compaction.
     /// Marker the turn watchdog stamps on the error it raises when one model
-    /// turn outlives `[agent.loop] max_turn_seconds`. Exported so the runner
-    /// classifies the same string the watchdog writes.
+    /// turn goes `[agent.loop] max_turn_seconds` without model output. Exported
+    /// so the runner classifies the same string the watchdog writes.
     pub const TURN_WATCHDOG_MARKER: &'static str = "Turn watchdog fired";
 
-    /// True when the wall-clock turn watchdog aborted this attempt. Judged on
+    /// True when the turn watchdog aborted this attempt. Judged on
     /// the rendered text, not the variant: the fleet's failover ladder wraps
     /// the last attempt ("All configured providers failed; last failure from
     /// '…'"), and a wrapped watchdog turn is still a watchdog turn — a spent

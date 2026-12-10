@@ -51,9 +51,9 @@ function columnHtml(column) {
   const verdictClass = passed ? "pass" : reviewPending ? "review" : failed ? "bad" : "muted";
   const htmlArtifact = capturedHtml(column);
   const preview = column.previewSrc
-    ? `<button type="button" class="artifact-open" data-action="open-artifact-canvas" data-run="${esc(column.runId)}" data-task-run="${esc(column.taskRunId)}" data-path="${esc(column.previewPath || "")}" title="Open in Canvas"><img class="artifact-preview" src="${esc(column.previewSrc)}" alt="Artifact preview for ${esc(column.label)}"></button>`
+    ? `<button type="button" class="artifact-open" data-action="open-artifact-canvas" data-run="${esc(column.runId)}" data-task-run="${esc((column.artifactId ?? column.taskRunId))}" data-artifact-title="${esc(column.label)}" data-path="${esc(column.previewPath || "")}" title="Open in Canvas"><img class="artifact-preview" src="${esc(column.previewSrc)}" alt="Artifact preview for ${esc(column.label)}"></button>`
     : htmlArtifact
-      ? `<button type="button" class="btn artifact-open" data-action="open-artifact-canvas" data-run="${esc(column.runId)}" data-task-run="${esc(column.taskRunId)}" data-path="${esc(htmlArtifact.path)}">Open ${esc(htmlArtifact.path)} in Canvas</button>`
+      ? `<button type="button" class="btn artifact-open" data-action="open-artifact-canvas" data-run="${esc(column.runId)}" data-task-run="${esc((column.artifactId ?? column.taskRunId))}" data-artifact-title="${esc(column.label)}" data-path="${esc(htmlArtifact.path)}">Open ${esc(htmlArtifact.path)} in Canvas</button>`
     : column.loading
       ? `<div class="artifact-placeholder">Rendering…</div>`
       : column.error
@@ -62,7 +62,7 @@ function columnHtml(column) {
           ? ""
           : `<div class="artifact-placeholder">${esc(
               column.artifacts?.captured === false
-                ? "This run predates artifact capture"
+                ? (column.sessionId ? "No artifact captured for this sample" : "No artifact captured for this cell")
                 : "No renderable artifact",
             )}</div>`;
   // Why this cell failed, in the cell's own words. A failed column without
@@ -81,6 +81,9 @@ function columnHtml(column) {
       : column.loading
         ? ""
         : `<div class="artifact-placeholder">No answer was recorded for this cell.</div>`;
+  const transcript = column.sessionId
+    ? `<button type="button" class="btn small" data-action="open-benchmark-cell" data-session="${esc(column.sessionId)}" data-samples="${esc(column.samples)}" data-title="${esc(column.transcriptTitle || column.label)}">Transcript</button>`
+    : "";
   const fileCount = column.artifacts?.artifacts?.length || 0;
   const meta = column.artifacts?.captured === false
     ? ""
@@ -107,7 +110,7 @@ function columnHtml(column) {
       <span class="artifact-verdict ${verdictClass}">${esc(verdict)}</span>
     </figcaption>
     ${reason}
-    ${preview}
+    ${preview}${transcript}
     ${answer}
     <div class="artifact-column-meta">${meta}${column.artifacts?.note ? `<small class="muted">${esc(column.artifacts.note)}</small>` : ""}</div>
     ${verdictCell}
@@ -125,9 +128,7 @@ export function renderArtifactGallery() {
   }
   const columns = gallery.columns || [];
   const runScope = gallery.scope === "run";
-  // One column per model cell: a run with several lanes
-  // contributes one column per lane. The header counts columns and runs
-  // separately — "3 columns across 1 run" — instead of calling columns runs.
+  // Count sample/cell columns separately from their enclosing runs.
   const runCount = new Set(columns.map((column) => column.runId)).size;
   const totalColumns = gallery.totalColumns || columns.length;
   const withArtifact = columns.filter((column) => column.previewSrc || capturedHtml(column)).length;
@@ -146,7 +147,7 @@ export function renderArtifactGallery() {
     meta,
     controls: scopeControls(gallery),
     stripTitle: "Same task, every model",
-    stripBody: `One column per model cell. The artifact when the cell built one, the model's own answer when it did not.${
+    stripBody: `${columns.some((column) => column.sessionId) ? "One column per sample (one per cell for older runs)." : "One column per model cell."} Open captured artifacts in Canvas or read the model's answer.${
       totalColumns > columns.length ? ` Showing the newest ${columns.length} of ${totalColumns}.` : ""
     }`,
     bodyClass: "artifact-gallery",
@@ -155,7 +156,7 @@ export function renderArtifactGallery() {
 }
 
 // Which cells the grid compares. "This run" is what a run's own Compare button
-// asks for — one column per model lane of THAT run — and "All runs" is the
+// asks for — only outputs from that run — and "All runs" is the
 // suite history. Each chip carries its own column count, so the scope is
 // legible before it is pressed and never reads as a silent filter.
 function scopeControls(gallery) {

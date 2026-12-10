@@ -465,6 +465,29 @@ fn ctx() -> ToolContext {
 }
 
 #[tokio::test]
+async fn search_approval_refusal_does_not_send_the_query() {
+    let provider = Arc::new(StubProvider::default());
+    let tool = WebSearchTool::new(provider.clone(), 8);
+    let mut ctx = ctx();
+    Arc::make_mut(&mut ctx.config)
+        .tools
+        .overrides
+        .entry("web_search".into())
+        .or_default()
+        .insert("require_approval".into(), json!(true));
+    ctx.approval_policy_override = Some(config::ApprovalPolicy::Unattended);
+    let error = tool
+        .execute(ctx, json!({"query": "public fixture"}))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("one-time operator approval"),
+        "{error}"
+    );
+    assert!(provider.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn tool_dispatches_to_provider_and_clamps_max_results() {
     let provider = Arc::new(StubProvider::default());
     let tool = WebSearchTool::new(provider.clone(), 8);

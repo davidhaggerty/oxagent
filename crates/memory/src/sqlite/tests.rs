@@ -1923,6 +1923,118 @@ fn receipt_changed_file_count_counts_files_not_calls() {
 }
 
 #[test]
+fn receipt_reports_standing_instruction_writes() {
+    // The durable-write guard stamps `durable_instruction_paths` on an applied
+    // patch that changed an instruction file. The receipt carries them (deduped,
+    // in path order) so "did this run change what the next run is told?" is
+    // answerable from the audit trail — the enforceable half of the review the
+    // operator does after an unattended run.
+    let step = |results: Vec<shared::types::ToolResult>| AgentRunStepRecord {
+        iteration: 1,
+        llm_content: String::new(),
+        llm_reasoning: None,
+        finish_reason: None,
+        tool_calls: Vec::new(),
+        tool_results: results,
+        started_at: chrono::Utc::now(),
+        finished_at: Some(chrono::Utc::now()),
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        reasoning_tokens: None,
+        reasoning_tokens_estimate: None,
+        usage_source: String::new(),
+        provider_attempts: None,
+        stream_open_ms: None,
+        first_token_ms: None,
+        stream_decode_ms: None,
+        reasoning_decode_ms: None,
+        content_decode_ms: None,
+    };
+    let durable_result = |path: &str| shared::types::ToolResult {
+        tool_name: "workspace_patch".to_string(),
+        output: String::new(),
+        error: None,
+        data: Some(serde_json::json!({
+            "changed_paths": [path],
+            "durable_instruction_paths": [path],
+        })),
+    };
+    let run = AgentRunRecord {
+        final_message_id: None,
+        harness_snapshot_id: None,
+        run_id: "r-durable".to_string(),
+        session_id: "s-durable".to_string(),
+        channel: "chat".to_string(),
+        user_id: None,
+        model: "m".to_string(),
+        thread_id: "s-durable".to_string(),
+        route_mode: None,
+        requested_agent: None,
+        selected_agent: None,
+        status: "completed".to_string(),
+        started_at: chrono::Utc::now(),
+        finished_at: Some(chrono::Utc::now()),
+        final_response: None,
+        final_reasoning: None,
+        error: None,
+        total_tool_calls: 2,
+        steps: vec![step(vec![
+            durable_result("SKILL.md"),
+            durable_result("AGENTS.md"),
+        ])],
+        events: Vec::new(),
+        command_approvals: Vec::new(),
+        prompt_tokens: 0,
+        completion_tokens: 0,
+        total_tokens: 0,
+        reported_reasoning_tokens: 0,
+        reasoning_tokens_complete: true,
+        estimated_reasoning_tokens: 0,
+        usage_source: "unknown".to_string(),
+        provider_attempts: None,
+        provider_retry_count: None,
+        provider_attempts_complete: false,
+        cached_input_tokens: 0,
+        cache_write_tokens: 0,
+        cache_miss_tokens: 0,
+        cache_breakdown_calls: 0,
+        prompt_section_sizes: Vec::new(),
+        tool_surface_bytes: None,
+        thinking_style: None,
+        reasoning_effort: None,
+    };
+    let receipt = FlightReceipt::from_agent_run(&run);
+    assert_eq!(
+        receipt.metadata["durable_instruction_writes"],
+        serde_json::json!(["AGENTS.md", "SKILL.md"]),
+        "paths are deduped and ordered, not left in call order"
+    );
+    let markdown = receipt.render_markdown();
+    assert!(
+        markdown.contains("## Standing instruction changes"),
+        "{markdown}"
+    );
+    assert!(markdown.contains("- SKILL.md"), "{markdown}");
+
+    // An ordinary run reports nothing, and the section stays out of the receipt.
+    let mut ordinary = run.clone();
+    for step in &mut ordinary.steps {
+        for result in &mut step.tool_results {
+            result.data = Some(serde_json::json!({ "changed_paths": ["src/a.rs"] }));
+        }
+    }
+    let receipt = FlightReceipt::from_agent_run(&ordinary);
+    assert_eq!(
+        receipt.metadata["durable_instruction_writes"],
+        serde_json::json!([])
+    );
+    assert!(!receipt
+        .render_markdown()
+        .contains("## Standing instruction changes"));
+}
+
+#[test]
 fn receipt_tool_calls_carry_no_window_until_one_is_measured() {
     // The step's window spans the whole tool iteration — dispatching every call
     // in it, emitting results, the boundary bookkeeping, and the per-iteration

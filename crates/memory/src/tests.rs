@@ -1029,12 +1029,19 @@ async fn sqlite_append_messages_lands_the_batch_with_one_shared_touch() {
     // the batch's touch is guaranteed strictly greater.
     cross_second_boundary().await;
     let rows: Vec<Message> = (0..4).map(|i| tool_result(&format!("call-{i}"))).collect();
-    memory.append_messages(&"batch".to_string(), rows).await;
+    let ids = memory.append_messages(&"batch".to_string(), rows).await;
     drop(memory);
 
     let reloaded = Memory::load_persistent(&path).await.unwrap();
     let history = reloaded.read_messages(&"batch".to_string()).await.unwrap();
     assert_eq!(history.len(), 4, "every batched row lands");
+    assert_eq!(
+        ids,
+        history
+            .iter()
+            .map(|row| row.id.unwrap())
+            .collect::<Vec<_>>()
+    );
     for (index, message) in history.iter().enumerate() {
         assert_eq!(
             message.tool_call_id.as_deref(),

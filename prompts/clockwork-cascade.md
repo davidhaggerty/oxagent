@@ -37,7 +37,7 @@ Test your implementation, inspect the results using available tools, and refine 
 ## Workspace and delivery
 
 - Write `clockwork-cascade.html` at the workspace root. Prefer inline CSS and scene code when practical; you may split your own code into local files. Use relative paths and keep every required file in the workspace. The captured application must run without the original session, a build step, a required dev server, or network access.
-- Use the pinned Three.js r169 build in `./vendor/three.module.js` and, if desired, the matching `./vendor/OrbitControls.js`. See `README.md` for the import map. Do not modify the vendored files or use a CDN. This is not a voxel brief: procedural meshes, curves, custom shaders, instancing, physically based materials, shadows, particles, and post-processing are all welcome.
+- Use the pinned Three.js r187 build in `./vendor/three.module.js` and, if desired, the matching `./vendor/OrbitControls.js`. See `README.md` for the import map. Do not modify the vendored files or use a CDN. This is not a voxel brief: procedural meshes, curves, custom shaders, instancing, physically based materials, shadows, particles, and post-processing are all welcome.
 - Provide a finished default view with the machine in motion and working drag-to-orbit and zoom controls. Prefer elapsed-time animation and seeded randomness where practical so the initial view and machine layout reproduce on reload.
 
 ## Test and refine

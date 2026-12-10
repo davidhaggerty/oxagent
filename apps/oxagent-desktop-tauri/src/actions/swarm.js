@@ -35,8 +35,6 @@ import {
   crewPayloadForSession,
   getPlanMode,
   setPlanModeMirror,
-  getBenchmarkMode,
-  setBenchmarkModeMirror,
   postWaveNote,
   providers,
 } from "../state.js";
@@ -54,12 +52,6 @@ import {
   refreshWorkspaceGitState,
   bootstrapGit,
   setPlanMode,
-  currentSystemPromptOverride,
-  enableBenchmarkMode,
-  disableBenchmarkMode,
-  hydrateBenchmarkMode,
-  snapshotBenchPrior,
-  clearBenchPrior,
   saveSwarmCrew,
   deleteSwarmCrew,
   patchGrugRoster,
@@ -280,70 +272,6 @@ export const clicks = {
       state.error = `Failed to ${next ? "enable" : "disable"} plan mode: ${error?.message || error}`;
       requestRender();
     });
-  },
-  // Benchmark-mode toggle — the "Bench" pill beside Plan. ON pins the seeded
-  // benchmark-engineer preset as the session system-prompt override (the same
-  // write the System Prompt modal makes); a custom prompt is never silently
-  // replaced (confirm first) and never lost — the prior override is
-  // snapshotted and restored when Bench turns off. OFF only touches the
-  // override while it is still the preset body (equality check, the desktop
-  // mirror of `/benchmark-mode`'s safety rules).
-  "toggle-benchmark-mode"({ target } = {}) {
-    // The thread ⋯ menu's Bench Mode item round-trips its session, so the
-    // toggle works on the right thread from a menu opened on any row; the
-    // composer pill path falls through to the selected session.
-    const sessionId = target?.dataset?.session || state.selectedSessionId;
-    if (!sessionId) return;
-    const fail = (prefix, revert) => (error) => {
-      if (revert) revert();
-      state.error = `${prefix}: ${error?.message || error}`;
-      requestRender();
-    };
-    if (getBenchmarkMode(sessionId)) {
-      const flipBack = () => setBenchmarkModeMirror(true, sessionId);
-      setBenchmarkModeMirror(false, sessionId);
-      requestRender();
-      disableBenchmarkMode(sessionId)
-        .then((cleared) => {
-          // A foreign override appeared under the mirror — leave it and
-          // re-hydrate so the pill reflects the real state.
-          if (!cleared) return hydrateBenchmarkMode(sessionId).then(() => requestRender());
-        })
-        .catch(fail("Failed to turn off benchmark mode", flipBack));
-      return;
-    }
-    const enable = () => {
-      enableBenchmarkMode(sessionId)
-        .then(() => {
-          setBenchmarkModeMirror(true, sessionId);
-          requestRender();
-        })
-        .catch(fail("Failed to turn on benchmark mode"));
-    };
-    currentSystemPromptOverride(sessionId)
-      .then((current) => {
-        if (!current) {
-          // Fresh enable over no override — drop any snapshot left by an
-          // earlier Bench cycle so a later OFF clears to none.
-          clearBenchPrior(sessionId);
-          enable();
-          return;
-        }
-        // Never silently clobber operator-authored text — the explicit
-        // confirm is the pill-form of requiring `/benchmark-mode on`. The
-        // prior override is snapshotted and comes back when Bench turns off.
-        confirmModal({
-          title: "Replace your custom system prompt?",
-          message: "Benchmark mode pins the benchmark-engineer preset as this session's system prompt, replacing the custom override currently in effect. Your current prompt is saved and will be restored when you turn Bench off.",
-          confirmLabel: "Replace with Bench preset",
-          destructive: true,
-          onConfirm: () => {
-            snapshotBenchPrior(sessionId, current);
-            enable();
-          },
-        });
-      })
-      .catch(fail("Failed to turn on benchmark mode"));
   },
   "retry-swarm"() {
     const goal = state.swarm?.goal || state.lastUserMessageBySession?.[state.selectedSessionId];

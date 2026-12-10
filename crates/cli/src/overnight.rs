@@ -6,9 +6,12 @@
 //! posts (inbox item + spawned auto-run waiter — `gateway/src/http/
 //! messaging.rs`), so items drain serially per session behind the
 //! single-active-run guard with the startup rescue intact. The digest is a
-//! pure-DB window read: runs' tokens + read-time-priced cost (the `[cost]`
-//! override → catalog resolution), per-run changed-file counts from flight
-//! receipts, and benchmark runs' frozen cell costs — no gateway, no model.
+//! pure-DB window read: runs' tokens and cache rate, per-run changed-file
+//! counts from flight receipts, and benchmark runs' frozen results — no
+//! gateway, no model. The prose reports tokens and cache, never money: only
+//! the provider knows what it billed, and the `[cost]` catalog is a list
+//! price. The `--json` payload still carries the estimate for machine
+//! consumers, which is the same contract the gateway's payloads keep.
 
 use std::path::PathBuf;
 
@@ -36,8 +39,8 @@ pub(crate) enum OvernightAction {
         #[arg(long)]
         json: bool,
     },
-    /// Morning digest: runs + token spend + priced cost + per-run changed
-    /// files + benchmark results for a window (pure DB — works offline).
+    /// Morning digest: runs' tokens and cache rate + per-run changed files +
+    /// benchmark results for a window (pure DB — works offline).
     Digest {
         /// Window length in hours, ending now.
         #[arg(long, default_value_t = 12)]
@@ -141,7 +144,8 @@ async fn enqueue(
 }
 
 /// One windowed run of the digest (the pure row the aggregation + render
-/// work over — cost is read-time priced like every other interactive surface).
+/// work over). `estimated_cost_usd` rides the `--json` payload only — the
+/// prose prints tokens and the cache rate, never money.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct DigestRun {
     pub run_id: String,
@@ -158,9 +162,8 @@ pub(crate) struct DigestRun {
     pub changed_files: i64,
 }
 
-/// Windowed benchmark result rows — cost is the FROZEN cell sum (the same
-/// numbers the ablation/scorecard surfaces show), with unpriced cells
-/// disclosed beside it.
+/// Windowed benchmark result rows — the frozen cell cost sum rides the
+/// `--json` payload only; the prose prints the score and the cell counts.
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct DigestBenchRun {
     pub run_id: String,
@@ -179,8 +182,9 @@ fn run_started_at(run: &runtime::memory::AgentRunRecord) -> Option<DateTime<Utc>
 }
 
 /// Pure aggregation: window-filter the runs, price each at the resolved
-/// `[cost]` source, and fold the receipt/file facts the caller fetched.
-/// Unpriced models contribute `unpriced_tokens` — never a silent zero.
+/// `[cost]` source for the `--json` payload, and fold the receipt/file facts
+/// the caller fetched. Unpriced models contribute `unpriced_tokens` — never a
+/// silent zero.
 pub(crate) fn digest_run_rows(
     runs: &[runtime::memory::AgentRunRecord],
     held_by_run: &std::collections::HashMap<String, u64>,
@@ -363,6 +367,16 @@ async fn digest(
     Ok(())
 }
 
+/// The cache rate a digest row can honestly print: a share of prompt tokens,
+/// and only for calls that actually reported a breakdown. A run whose provider
+/// sent no breakdown is unmeasured, not a measured 0%, so it prints nothing.
+fn cache_rate_note(cached: u64, prompt: u64, measured: bool) -> String {
+    if !measured || prompt == 0 {
+        return String::new();
+    }
+    format!(" · cache {}%", (cached * 100) / prompt)
+}
+
 /// Prose rendering for `oxagent overnight digest` (pure over the JSON the
 /// aggregation produced — the `--json` branch prints the same object).
 pub(crate) fn render_digest(value: &serde_json::Value) -> String {
@@ -378,31 +392,38 @@ pub(crate) fn render_digest(value: &serde_json::Value) -> String {
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let unpriced = value
-        .get("unpriced_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let priced = value
-        .get("priced_total_usd")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
     if runs.is_empty() {
         let _ = writeln!(out, "  no runs in this window.");
     } else {
         let mut total_tokens = 0u64;
+        let mut total_prompt = 0u64;
+        let mut total_cached = 0u64;
+        let mut cache_reported = false;
         let mut held_total = 0u64;
         let mut changed_total = 0i64;
         let _ = writeln!(out, "  Runs ({}):", runs.len());
         for run in &runs {
-            let tokens = run
+            let prompt = run
                 .get("prompt_tokens")
                 .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                + run
-                    .get("completion_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
+                .unwrap_or(0);
+            let completion = run
+                .get("completion_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let cached = run
+                .get("cached_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let breakdown_calls = run
+                .get("cache_breakdown_calls")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let tokens = prompt + completion;
             total_tokens += tokens;
+            total_prompt += prompt;
+            total_cached += cached;
+            cache_reported |= breakdown_calls > 0;
             let held = run.get("held_turns").and_then(|v| v.as_u64()).unwrap_or(0);
             held_total += held;
             let changed = run
@@ -410,10 +431,7 @@ pub(crate) fn render_digest(value: &serde_json::Value) -> String {
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
             changed_total += changed;
-            let cost = match run.get("estimated_cost_usd").and_then(|v| v.as_f64()) {
-                Some(amount) => format!("${amount:.4}"),
-                None => "unknown".to_string(),
-            };
+            let cache = cache_rate_note(cached, prompt, breakdown_calls > 0);
             let started = run
                 .get("started_at")
                 .and_then(|v| v.as_str())
@@ -426,7 +444,7 @@ pub(crate) fn render_digest(value: &serde_json::Value) -> String {
             };
             let _ = writeln!(
                 out,
-                "    {stamp} {} {} · {tokens} tok · {cost} · {changed} file(s){} · {}",
+                "    {stamp} {} {} · {tokens} tok{cache} · {changed} file(s){} · {}",
                 run.get("status").and_then(|v| v.as_str()).unwrap_or("?"),
                 run.get("model").and_then(|v| v.as_str()).unwrap_or("?"),
                 if held > 0 {
@@ -437,17 +455,13 @@ pub(crate) fn render_digest(value: &serde_json::Value) -> String {
                 run.get("run_id").and_then(|v| v.as_str()).unwrap_or("?"),
             );
         }
-        // The cost line: priced floor + quantified remainder, tokens total.
-        let cost_line = if unpriced > 0 && priced > 0.0 {
-            format!("${priced:.4} priced (+{unpriced} unpriced tokens)")
-        } else if unpriced > 0 {
-            format!("unknown ({unpriced} unpriced tokens)")
-        } else {
-            format!("${priced:.4}")
-        };
+        // The summary carries the same two measured facts as the rows: a token
+        // total, and the cache rate over the prompt tokens of the calls that
+        // reported one. No money — see the module docs.
+        let cache = cache_rate_note(total_cached, total_prompt, cache_reported);
         let _ = writeln!(
             out,
-            "  Spend: {total_tokens} tokens · {cost_line} · {held_total} held turn(s) · {changed_total} file change(s)"
+            "  Spend: {total_tokens} tokens{cache} · {held_total} held turn(s) · {changed_total} file change(s)"
         );
     }
 
@@ -461,24 +475,9 @@ pub(crate) fn render_digest(value: &serde_json::Value) -> String {
     } else {
         let _ = writeln!(out, "  Benchmarks ({}):", benches.len());
         for bench in &benches {
-            let cost = bench
-                .get("estimated_cost_usd")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let unpriced_cells = bench
-                .get("unpriced_cells")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            let cost_text = if unpriced_cells > 0 && cost > 0.0 {
-                format!("${cost:.4}+")
-            } else if unpriced_cells > 0 {
-                "unpriced cells".to_string()
-            } else {
-                format!("${cost:.4}")
-            };
             let _ = writeln!(
                 out,
-                "    {} {} · score {:.2} ({}✔/{}✘, {} cells) · {cost_text} · {}",
+                "    {} {} · score {:.2} ({}✔/{}✘, {} cells) · {}",
                 bench
                     .get("benchmark_id")
                     .and_then(|v| v.as_str())
@@ -700,7 +699,7 @@ mod tests {
                 "run_id": "r1", "session_id": "sess-abc", "model": "m",
                 "status": "completed", "started_at": "2026-09-23T08:15:00+00:00",
                 "prompt_tokens": 900, "completion_tokens": 100,
-                "cached_tokens": 0, "cache_breakdown_calls": 1,
+                "cached_tokens": 720, "cache_breakdown_calls": 4,
                 "estimated_cost_usd": 1.5, "held_turns": 1, "changed_files": 4,
             }],
             "benchmarks": [{
@@ -712,12 +711,22 @@ mod tests {
         let out = render_digest(&full);
         assert!(out.contains("for sess-abc"), "{out}");
         assert!(out.contains("09-23 08:15"), "{out}");
-        assert!(out.contains("$1.5000"), "{out}");
+        // The row and the summary carry the same two measured facts.
+        assert!(out.contains("1000 tok · cache 80%"), "{out}");
+        assert!(out.contains("Spend: 1000 tokens · cache 80%"), "{out}");
         assert!(out.contains("1 held turn(s)"), "{out}");
         assert!(out.contains("4 file(s)"), "{out}");
-        // Floor + remainder disclosed at the totals line.
-        assert!(out.contains("+4200 unpriced tokens"), "{out}");
         assert!(out.contains("score 0.70 (10✔/4✘, 14 cells)"), "{out}");
-        assert!(out.contains("$2.0000"), "{out}");
+        // The payload's cost fields reach no pixel: a list price is not a bill.
+        assert!(!out.contains('$'), "{out}");
+        assert!(!out.contains("unpriced"), "{out}");
+    }
+
+    #[test]
+    fn cache_rate_note_refuses_an_unmeasured_zero() {
+        assert_eq!(cache_rate_note(720, 900, true), " · cache 80%");
+        // No breakdown reported: unmeasured, not a measured 0%.
+        assert_eq!(cache_rate_note(0, 900, false), "");
+        assert_eq!(cache_rate_note(0, 0, true), "");
     }
 }

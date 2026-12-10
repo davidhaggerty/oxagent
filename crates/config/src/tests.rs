@@ -12,7 +12,7 @@ fn test_default_config() {
     assert_eq!(
         config.agent.loop_config.max_turn_seconds,
         Some(1800),
-        "the turn watchdog defaults to a 30-minute total-turn ceiling"
+        "the turn watchdog defaults to a 30-minute output-silence ceiling"
     );
     // Eight times the interactive turn budget: a goal's autonomous
     // allowance is an order of magnitude past a normal run's.

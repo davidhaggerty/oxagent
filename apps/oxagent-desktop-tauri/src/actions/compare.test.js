@@ -87,6 +87,41 @@ describe("compare stage", () => {
     expect(state.compareStage?.panels).toHaveLength(2);
   });
 
+  it("shows six separately ticketed canvases and transcripts for three models × two samples", async () => {
+    const models = ["Alpha", "Beta", "Gamma"];
+    const modelCells = models.map((model, lane) => ({
+      task_run_id: `cell-${lane}`, model, status: "passed",
+      scoring_details: { sample_executions: [0, 1].map((index) => ({
+        index, artifact_id: `artifact-${lane}-${index}`,
+        session_id: `benchmark-task:r1:${lane}:0:s${index}`, passed: true,
+      })) },
+    }));
+    const pushed = [];
+    invokeMock.mockImplementation(async (command, { path, body } = {}) => {
+      if (command !== "gateway_request") return null;
+      if (path === "/api/v1/benchmark-runs/r1") {
+        return reply({ run: { ...RUN_DETAIL.run, metadata: { samples: 2 }, task_runs: modelCells } });
+      }
+      if (path?.includes("/tasks/artifact-") && path.endsWith("/artifacts")) {
+        return reply({ captured: true, artifacts: [{ path: "scene.html", mime: "text/html" }] });
+      }
+      if (path === "/api/v1/sessions/s1/canvas") {
+        const { task_run_id } = (typeof body === "string" ? JSON.parse(body) : body).benchmark_artifact;
+        pushed.push(task_run_id);
+        return reply({ tab: { id: task_run_id, artifact_token: `ticket-${task_run_id}` } });
+      }
+      return reply([]);
+    });
+    await openRunCompareStage("r1");
+    expect(pushed).toEqual(["artifact-0-0", "artifact-0-1", "artifact-1-0", "artifact-1-1", "artifact-2-0", "artifact-2-1"]);
+    expect(panels()).toHaveLength(6);
+    expect(new Set(panels().map((panel) => panel.querySelector("iframe").src)).size).toBe(6);
+    expect(panels()[5].querySelector(".compare-panel-name").textContent).toBe("Gamma · Sample 2");
+    clicks["compare-sample-transcript"]({ target: panels()[5].querySelector('[data-action="compare-sample-transcript"]') });
+    expect(state.benchTranscript).toMatchObject({ sessionId: "benchmark-task:r1:2:0:s1", samples: 2 });
+    expect(state.selectedSessionId).toBe("s1");
+  });
+
   it("labels each panel with the model, the verdict, and the clock", async () => {
     await openRunCompareStage("r1");
     const head = panels()[1].querySelector(".compare-panel-head").textContent;

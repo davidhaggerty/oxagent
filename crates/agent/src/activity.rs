@@ -57,6 +57,7 @@ pub struct ActivityEmitter {
     sink: Option<ActivitySink>,
     seq: Arc<AtomicU64>,
     ctx: ActivityContext,
+    transcript_attempt: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for ActivityEmitter {
@@ -77,6 +78,7 @@ impl ActivityEmitter {
         Self {
             sink: None,
             seq: Arc::new(AtomicU64::new(0)),
+            transcript_attempt: Arc::new(AtomicU64::new(0)),
             ctx: ActivityContext::default(),
         }
     }
@@ -86,6 +88,7 @@ impl ActivityEmitter {
         Self {
             sink: Some(sink),
             seq: Arc::new(AtomicU64::new(0)),
+            transcript_attempt: Arc::new(AtomicU64::new(0)),
             ctx,
         }
     }
@@ -98,6 +101,7 @@ impl ActivityEmitter {
         Self {
             sink: self.sink.clone(),
             seq: Arc::clone(&self.seq),
+            transcript_attempt: Arc::clone(&self.transcript_attempt),
             ctx,
         }
     }
@@ -109,6 +113,10 @@ impl ActivityEmitter {
             run_id,
             ..self.ctx.clone()
         })
+    }
+
+    pub(crate) fn begin_transcript_attempt(&self) {
+        self.transcript_attempt.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Whether this emitter has a live sink (for conditional logic in callers).
@@ -123,6 +131,10 @@ impl ActivityEmitter {
         };
         let durable = activity.durable();
         let event = AgentActivityEvent {
+            transcript_attempt: match self.transcript_attempt.load(Ordering::Relaxed) {
+                0 => None,
+                attempt => Some(attempt),
+            },
             schema_version: AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: self.seq.fetch_add(1, Ordering::Relaxed),
             session_id: self.ctx.session_id.clone(),

@@ -384,6 +384,8 @@ export const state = {
   // { final_response, prompt_tokens, ... }. One fetch per receipt per
   // session; the lazy-load action populates this.
   receiptCache: {},
+  benchmarkCellUsage: Object.create(null),
+  loadingBenchmarkCellUsage: new Set(),
   // receipt_id values currently being fetched, so the row shows a loading
   // state without re-issuing the request on re-render.
   loadingReceipts: new Set(),
@@ -455,7 +457,7 @@ export const state = {
   // ORDER BY started_at DESC). Cold-loaded in loadSession() and used by the
   // run-status banner to surface interrupted / max_iterations / failed runs.
   lastRun: null,
-  // Durable per-run cost lines keyed by each run's own answer row (the row its
+  // Durable per-run usage lines keyed by each run's own answer row (the row its
   // `final_message_id` names). Cold-loaded with the thread,
   // so the tokens/throughput line survives the run, a thread switch, and a
   // reload — the live line is accumulated in memory and dies with its stream.
@@ -816,6 +818,10 @@ export const state = {
   ),
   // Cached project tree from the gateway, keyed by session_id.
   projectTree: null,
+  // The session the panel's caches above were fetched for
+  // (state/panel-session.js): the watched benchmark cell, else the selected
+  // thread. A read whose scope differs re-stamps this and drops the caches.
+  explorerScopeId: null,
   // Flat workspace file index for the composer's @-mention picker:
   // { sessionId, entries: [{name, path, status}], truncated } — fetched
   // lazily on the first `@` (loadProjectFileIndex) and cached for the
@@ -1400,25 +1406,6 @@ export function setPlanModeMirror(enabled, sessionId) {
   if (!id) return;
   if (!state.planMode) state.planMode = {};
   state.planMode[id] = enabled === true;
-}
-
-// Benchmark-mode get/set. Server-backed like plan mode, but the server state
-// is the session's system-prompt override: the mode is "on" iff the override
-// body equals the seeded `benchmark-engineer` preset body (the same string
-// equality `/benchmark-mode` uses). This map is only a mirror — api.js
-// hydrates it on session load and the toggle handler updates it around the
-// PATCH, exactly the plan-mode pattern.
-export function getBenchmarkMode(sessionId) {
-  const id = sessionId || state.selectedSessionId;
-  if (!id) return false;
-  return state.benchmarkMode?.[id] === true;
-}
-
-export function setBenchmarkModeMirror(enabled, sessionId) {
-  const id = sessionId || state.selectedSessionId;
-  if (!id) return;
-  if (!state.benchmarkMode) state.benchmarkMode = {};
-  state.benchmarkMode[id] = enabled === true;
 }
 
 // Full Access get/set. Like plan mode this is a mirror over server-backed

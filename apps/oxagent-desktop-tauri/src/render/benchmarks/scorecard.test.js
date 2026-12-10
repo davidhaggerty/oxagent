@@ -67,6 +67,37 @@ describe("taskResultRow — metrics + expandable output", () => {
     expect(metrics.textContent).toContain("40 tokens");
   });
 
+  it("breaks down completed cell execution and measured decode throughput", () => {
+    state.expandedTaskRuns.add("tr-1");
+    state.benchmarkCellUsage = { "oxloop:r1": { started_at: "2026-12-07T06:49:31Z", usage: {
+      decodeTokens: 100, decodeMs: 2_000, decodeCalls: 2, calls: 5,
+    } } };
+    const node = parse(taskResultRow({ ...TASK_WITH_DATA, duration_ms: 30_000,
+      prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500,
+      tool_call_count: 7, cached_input_tokens: 800, cache_miss_tokens: 200,
+      cache_breakdown_calls: 5, estimated_cost_usd: 0.0123,
+      scoring_details: { workflow: { iteration_count: 5, failed_tool_call_count: 2 } },
+    }, null, { started_at: "2026-12-07T06:02:54Z" }));
+    const metrics = Object.fromEntries([...node.querySelectorAll(".task-execution-metrics .metric")]
+      .map((m) => [m.querySelector("span").textContent, m.querySelector("strong").textContent]));
+    expect(metrics).toMatchObject({ "Task execution": "30s", "Start delay": "46m 37s",
+      "Tool calls": "7", "Failed tool calls": "2", Iterations: "5", "Input tokens": "1,000",
+      "Output tokens": "500", "Total tokens": "1,500", "Cached input": "800 (80%)",
+      "Decode speed": "50 tok/s (2 of 5 calls measured)" });
+    // The cell carries a frozen `estimated_cost_usd`; no metric prints money,
+    // because only the provider knows what it billed.
+    const text = node.querySelector(".task-execution-metrics").textContent;
+    expect(text).not.toContain("$");
+    expect(text).not.toMatch(/Cost/);
+  });
+
+  it("does not infer cache hits or decode speed for an older cell", () => {
+    state.expandedTaskRuns.add("tr-1");
+    state.benchmarkCellUsage = {};
+    const text = parse(taskResultRow(TASK_WITH_DATA)).querySelector(".task-execution-metrics").textContent;
+    expect(text).not.toMatch(/Cached input|Decode speed|Start delay/);
+  });
+
   it("shows the cell's artifact beside the verdict, with its states", () => {
     state.expandedTaskRuns = new Set(["tr-art"]);
     state.taskArtifactErrors = {};

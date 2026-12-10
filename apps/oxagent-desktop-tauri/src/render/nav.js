@@ -419,6 +419,7 @@ export function benchmarkRail() {
         const model = lane.label || "model";
         cells.push({
           sessionId: slot.sessionId,
+          samples: run.metadata?.samples ?? 3,
           state: slot.state,
           // Two slots, not one string: the task keeps the row's width priority
           // and the model caps at its own right-aligned lane, so neither can
@@ -465,7 +466,7 @@ export function benchmarkRail() {
         ${shown
           .map(
             (cell) =>
-              `<div class="bench-rail-cell-item" role="listitem"><button type="button" class="bench-rail-cell is-${esc(cell.state)}${cell.sessionId === watched ? " is-watched" : ""}"${cell.state === "running" ? ' aria-current="true"' : ""} data-action="open-benchmark-cell" data-session="${esc(cell.sessionId)}" data-title="${esc(cell.title)}" data-meta="${esc(cell.meta)}" data-live="${cell.state === "running" ? "1" : "0"}" title="${cell.state === "running" ? "Watch this cell's transcript — it is running now" : "Read this cell's transcript"}"><span class="bench-rail-cell-task" title="${esc(cell.title)}">${esc(cell.taskName)}</span><span class="bench-rail-cell-model" title="${esc(cell.model)}">${esc(cell.model)}</span></button></div>`,
+              `<div class="bench-rail-cell-item" role="listitem"><button type="button" class="bench-rail-cell is-${esc(cell.state)}${cell.sessionId.replace(/:s\d+$/, "") === watched.replace(/:s\d+$/, "") ? " is-watched" : ""}"${cell.state === "running" ? ' aria-current="true"' : ""} data-action="open-benchmark-cell" data-session="${esc(cell.sessionId)}" data-samples="${esc(cell.samples)}" data-title="${esc(cell.title)}" data-meta="${esc(cell.meta)}" data-live="${cell.state === "running" ? "1" : "0"}" title="${cell.state === "running" ? "Watch this cell's transcript — it is running now" : "Read this cell's transcript"}"><span class="bench-rail-cell-task" title="${esc(cell.title)}">${esc(cell.taskName)}</span><span class="bench-rail-cell-model" title="${esc(cell.model)}">${esc(cell.model)}</span></button></div>`,
           )
           .join("")}
         ${hidden > 0 ? `<span class="bench-rail-more">+${hidden} more cell${hidden === 1 ? "" : "s"}</span>` : ""}

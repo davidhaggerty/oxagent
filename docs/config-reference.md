@@ -128,7 +128,7 @@ long chats.
 | Key | Default | Notes |
 | --- | --- | --- |
 | `max_turns` | `200` | Loop budget an unprofiled run is built with. |
-| `max_turn_seconds` | `1800` | Wall-clock ceiling on one model turn, retries included. |
+| `max_turn_seconds` | `1800` | Longest a model turn may go with **no model output**: every chunk that carries text, reasoning, or a tool call re-arms it, and local profiles get a ×3 base. A turn that keeps generating is never cut; only silence fails the attempt. |
 | `turn_text_char_cap` | `1000000` | Retained UTF-8 bytes per answer or reasoning field. `0` uses the 8,000,000-byte host ceiling; other values must not exceed it. |
 | `persona` | unset | Name of an operator persona injected as tier zero. |
 | `post_run_hook` | unset | Sandboxed command after every terminal run. |
@@ -225,7 +225,7 @@ built-in model catalog → this value.
 (`benchmark_control`/`benchmark_inspect`/`benchmark_query`), `router_probe`,
 `canvas`, `recall_sessions`, `summarize_paths` — off the wire tool list, the
 prompt tool index, and dispatch until a session admits them (keyword match on
-the send, `/benchmark-mode on`, or the operator toggle). It keeps the median
+the send or `/benchmark-mode on`). It keeps the median
 session's request at the core surface (~22 KB serialized). `false` restores the
 everything-registered surface.
 
@@ -576,6 +576,29 @@ an unresolvable key falls back to the free chain with a warning naming the swap.
 provider = "tavily"
 api_key_ref = "env:TAVILY_API_KEY"
 ```
+
+### Web tool permissions
+
+Public `web_search` and anonymous public `web_fetch` calls do not ask by default.
+Search terms go to the configured provider. Do not include private workspace
+content or credentials in search queries, fetch URLs, or headers.
+
+- `tools.overrides.web_search.require_approval` and
+  `tools.overrides.web_fetch.require_approval` (default `false`) require a
+  one-time operator decision before each call. They still apply in Full Access;
+  the CLI's unattended `--yes` / `--full-access` declines these calls.
+- `tools.overrides.web_fetch.allowed_hosts` optionally restricts fetches to exact
+  hostnames, including redirect targets. An absent list means no additional
+  host restriction; an empty list denies every destination.
+- `tools.overrides.web_fetch.allow_private_hosts` (default `false`) enables
+  private destinations, but every request under that override requires one-time
+  approval. Prefer combining it with an exact host allowlist. Custom headers also
+  require approval, and any approval-gated fetch follows only same-origin
+  redirects. URLs with embedded credentials and redirects from HTTPS to HTTP
+  are refused. The downloaded body is capped at 5 MB before extraction.
+
+These settings govern the built-in tools, not shell commands, browsers, or
+separately installed MCP servers.
 
 ## `[mcp]`
 

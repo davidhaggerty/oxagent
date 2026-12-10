@@ -36,7 +36,6 @@ const EMITTING_FILES = [
   "render/benchmarks/scorecard.js",
   "render/benchmarks/storage.js",
   "render/chat.js",
-  "render/benchmark-mode.js",
   "render/editor.js",
   "render/feedback.js",
   "render/guidance.js",

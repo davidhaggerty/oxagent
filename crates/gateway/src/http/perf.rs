@@ -206,6 +206,7 @@ fn content_delta_accumulated_overhead() {
 
     const CAP: usize = 1024; // MAX_LIVE_ACCUMULATED_CHARS
     let envelope = |activity: AgentActivity| AgentActivityEvent {
+        transcript_attempt: None,
         schema_version: AGENT_ACTIVITY_SCHEMA_VERSION,
         sequence: 1,
         session_id: "sess-0123456789abcdef".into(),

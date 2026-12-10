@@ -6170,7 +6170,7 @@ td.review { color: var(--accent); }
 .artifact-verdict.bad { color: var(--bad, #d66); }
 .artifact-verdict.review { color: var(--accent); }
 .artifact-verdict-actions { display: flex; gap: var(--space-4); }
-/* A live (queued/running) run's detail hero: progress and cost so far in place
+/* A live (queued/running) run's detail hero: progress and tokens so far in place
    of a score, because a score does not exist until the run is terminal. */
 .run-detail-hero.live-run { align-items: flex-start; }
 .live-run .live-progress { margin-top: var(--space-3); }

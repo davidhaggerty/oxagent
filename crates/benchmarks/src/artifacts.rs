@@ -53,6 +53,26 @@ pub const MAX_CELL_FILES: usize = 64;
 /// How much artifact text the list route inlines for a client that wants to
 /// render without a second round trip (the gallery's path).
 pub const MAX_INLINE_BYTES: u64 = 512 * 1024;
+
+/// One capture's bounds. [`Default`] is the shipped ceiling; a test can shrink
+/// it to exercise the ordering rules without writing megabytes to a temp dir.
+#[derive(Debug, Clone, Copy)]
+struct CaptureBudget {
+    bytes: u64,
+    files: usize,
+    artifact: u64,
+}
+
+impl Default for CaptureBudget {
+    fn default() -> Self {
+        Self {
+            bytes: MAX_CELL_BYTES,
+            files: MAX_CELL_FILES,
+            artifact: MAX_ARTIFACT_BYTES,
+        }
+    }
+}
+
 /// The manifest file name inside a cell directory (never listed as an artifact
 /// and never executable content).
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -253,6 +273,51 @@ pub fn is_text_mime(mime: &str) -> bool {
     mime.starts_with("text/") || mime == "application/json" || mime == "image/svg+xml"
 }
 
+/// The documents a cell delivered plus every local file they resolve,
+/// transitively — the list that has to survive the byte budget or the artifact
+/// is unviewable. A page usually imports one entry module that imports the rest,
+/// so this follows imports through source files, not just the HTML.
+fn import_graph(
+    workspace: &Path,
+    changed_files: &[String],
+    fixture_files: &[String],
+    budget: CaptureBudget,
+) -> Vec<String> {
+    let mut order: Vec<String> = Vec::new();
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    for path in changed_files.iter().chain(fixture_files.iter()) {
+        if mime_for(path) == Some("text/html") && visited.insert(path.clone()) {
+            order.push(path.clone());
+            queue.push_back(path.clone());
+        }
+    }
+    while let Some(path) = queue.pop_front() {
+        let source = workspace.join(path.trim_start_matches("./"));
+        let Ok(metadata) = std::fs::metadata(&source) else {
+            continue;
+        };
+        let Some(mime) = mime_for(&path) else {
+            continue;
+        };
+        // Scanning a file needs its bytes: skip what the capture could not store
+        // anyway, and anything that is not text.
+        if !metadata.is_file() || metadata.len() > budget.artifact || !is_text_mime(mime) {
+            continue;
+        }
+        let Ok(body) = std::fs::read_to_string(&source) else {
+            continue;
+        };
+        for dependency in shared::render_check::local_dependencies(workspace, &body, &path) {
+            if visited.insert(dependency.clone()) {
+                order.push(dependency.clone());
+                queue.push_back(dependency);
+            }
+        }
+    }
+    order
+}
+
 /// Capture a finished cell's changed files into its artifact directory.
 ///
 /// Best-effort by design: a cell that produced nothing (or whose workspace was
@@ -266,6 +331,27 @@ pub fn capture_cell_artifacts(
     workspace: Option<&Path>,
     changed_files: &[String],
     fixture_files: &[String],
+) -> Result<CellManifest> {
+    capture_cell_artifacts_with(
+        root,
+        run_id,
+        task_run_id,
+        workspace,
+        changed_files,
+        fixture_files,
+        CaptureBudget::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_cell_artifacts_with(
+    root: &Path,
+    run_id: &str,
+    task_run_id: &str,
+    workspace: Option<&Path>,
+    changed_files: &[String],
+    fixture_files: &[String],
+    budget: CaptureBudget,
 ) -> Result<CellManifest> {
     let mut manifest = CellManifest {
         captured_at: chrono::Utc::now().to_rfc3339(),
@@ -287,22 +373,40 @@ pub fn capture_cell_artifacts(
     };
 
     let mut total = 0_u64;
-    // Changed files first (the agent's own output), then the fixture's files —
-    // a page that imports `./vendor/three.module.js` is only viewable if the
-    // bytes travel with it. A path in both lists is counted once, as changed.
+    // The page's import graph goes first: a capture that spends the budget on a
+    // fixture asset that merely sorts earlier (an `avatar/` tree before
+    // `vendor/`) leaves the page importing a file the artifact does not carry,
+    // which previews as a blank pane. Then the agent's own output, then the
+    // rest of the fixture. A path in both lists is counted once, as changed.
+    let changed_set: std::collections::HashSet<&str> =
+        changed_files.iter().map(String::as_str).collect();
+    let fixture_set: std::collections::HashSet<&str> =
+        fixture_files.iter().map(String::as_str).collect();
+    let fixture_flag = |path: &str| fixture_set.contains(path) && !changed_set.contains(path);
+    let mut ordered: Vec<(String, bool)> =
+        import_graph(workspace, changed_files, fixture_files, budget)
+            .into_iter()
+            .map(|path| {
+                let fixture = fixture_flag(path.as_str());
+                (path, fixture)
+            })
+            .collect();
+    ordered.extend(changed_files.iter().map(|path| (path.clone(), false)));
+    ordered.extend(
+        fixture_files
+            .iter()
+            .map(|path| (path.clone(), fixture_flag(path.as_str()))),
+    );
+
     let mut copied: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (path, fixture) in changed_files
-        .iter()
-        .map(|path| (path, false))
-        .chain(fixture_files.iter().map(|path| (path, true)))
-    {
+    for (path, fixture) in &ordered {
         if !copied.insert(path.clone()) {
             continue;
         }
-        if manifest.files.len() >= MAX_CELL_FILES {
+        if manifest.files.len() >= budget.files {
             manifest.skipped.push(SkippedArtifact {
                 path: path.clone(),
-                reason: format!("cell artifact budget is {MAX_CELL_FILES} files"),
+                reason: format!("cell artifact budget is {} files", budget.files),
             });
             continue;
         }
@@ -341,17 +445,17 @@ pub fn capture_cell_artifacts(
             });
             continue;
         }
-        if metadata.len() > MAX_ARTIFACT_BYTES {
+        if metadata.len() > budget.artifact {
             manifest.skipped.push(SkippedArtifact {
                 path: path.clone(),
-                reason: format!("larger than the {MAX_ARTIFACT_BYTES}-byte artifact cap"),
+                reason: format!("larger than the {}-byte artifact cap", budget.artifact),
             });
             continue;
         }
-        if total + metadata.len() > MAX_CELL_BYTES {
+        if total + metadata.len() > budget.bytes {
             manifest.skipped.push(SkippedArtifact {
                 path: path.clone(),
-                reason: format!("cell artifact budget is {MAX_CELL_BYTES} bytes"),
+                reason: format!("cell artifact budget is {} bytes", budget.bytes),
             });
             continue;
         }
@@ -379,7 +483,7 @@ pub fn capture_cell_artifacts(
             path: relative.to_string_lossy().replace('\\', "/"),
             size: bytes.len() as u64,
             mime: mime.to_string(),
-            fixture,
+            fixture: *fixture,
         });
     }
 
@@ -972,6 +1076,106 @@ mod tests {
             "{}",
             refused.reason
         );
+    }
+
+    /// A fixture whose asset tree sorts before the library the page imports must
+    /// not spend the cell budget first: the captured page would then import a
+    /// file the artifact does not carry, which previews as a blank pane.
+    #[test]
+    fn a_pages_imports_outrank_fixture_assets_that_sort_first() {
+        let root = tempdir().unwrap();
+        let workspace = workspace_with(&[
+            (
+                "page.html",
+                "<script type=\"module\">import './vendor/three.js';</script>",
+            ),
+            ("vendor/three.js", "export const three = 1;"),
+            ("avatar/aaa.js", "export const aaa = 1;"),
+            ("kit/bbb.js", "export const bbb = 1;"),
+        ]);
+        let changed = vec!["page.html".to_string()];
+        let fixture = vec![
+            "avatar/aaa.js".to_string(),
+            "vendor/three.js".to_string(),
+            "kit/bbb.js".to_string(),
+        ];
+        // Room for the page and one more file, not two.
+        let budget = CaptureBudget {
+            bytes: 100,
+            ..CaptureBudget::default()
+        };
+        let manifest = capture_cell_artifacts_with(
+            root.path(),
+            "run-8",
+            "run-8:agent:cutscene",
+            Some(workspace.path()),
+            &changed,
+            &fixture,
+            budget,
+        )
+        .unwrap();
+        let paths: Vec<&str> = manifest
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert!(
+            paths.contains(&"vendor/three.js"),
+            "the page's import must survive the budget: {paths:?}"
+        );
+        assert!(
+            !paths.contains(&"avatar/aaa.js"),
+            "a fixture asset that sorts first must not outrank the import: {paths:?}"
+        );
+        assert!(
+            !manifest
+                .skipped
+                .iter()
+                .any(|entry| entry.path == "page.html"),
+            "the captured page must not be reported as importing a missing file: {:?}",
+            manifest.skipped
+        );
+    }
+
+    /// A page imports one entry module that imports the rest, and the graph is
+    /// captured even when the changed-file list only named the page.
+    #[test]
+    fn the_import_graph_follows_one_module_to_the_next() {
+        let root = tempdir().unwrap();
+        let workspace = workspace_with(&[
+            (
+                "scene.html",
+                "<script type=\"module\">import './src/main.js';</script>",
+            ),
+            (
+                "src/main.js",
+                "import './choreo.js';\nimport './score.js';\n",
+            ),
+            ("src/choreo.js", "export const dance = 1;"),
+            ("src/score.js", "export const song = 1;"),
+        ]);
+        let changed = vec!["scene.html".to_string()];
+        let manifest = capture_cell_artifacts_with(
+            root.path(),
+            "run-9",
+            "run-9:agent:cutscene",
+            Some(workspace.path()),
+            &changed,
+            &[],
+            CaptureBudget::default(),
+        )
+        .unwrap();
+        let paths: Vec<&str> = manifest
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        for needed in ["scene.html", "src/main.js", "src/choreo.js", "src/score.js"] {
+            assert!(
+                paths.contains(&needed),
+                "{needed} must travel with the page: {paths:?}"
+            );
+        }
     }
 
     #[test]

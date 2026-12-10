@@ -74,6 +74,16 @@ fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .no_proxy()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() <= 5
+                && attempt.previous().first().is_some_and(|first| first.origin() == attempt.url().origin())
+            {
+                attempt.follow()
+            } else {
+                attempt.error("web_search refuses redirects outside the provider origin or redirect limit")
+            }
+        }))
         .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .cookie_store(true)
         .build()
@@ -866,7 +876,7 @@ impl Tool for WebSearchTool {
         ToolSchema::new(
             self.name(),
             &format!(
-                "Search the web and return ranked results as text. Use for current information, recent events, or anything outside the workspace that you cannot fetch by URL directly. Each result is `title / url / snippet`. Follow up with `web_fetch` on a specific URL when you need the page's full content. Backend: {}.",
+                "Search public sources and return ranked titles, URLs, and snippets. Use web_fetch for the full page. Backend: {}.",
                 self.backend_note
             ),
             json!({
@@ -874,7 +884,7 @@ impl Tool for WebSearchTool {
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "The search query."
+                        "description": "Public search terms only; do not include private files, credentials, or other sensitive data."
                     },
                     "max_results": {
                         "type": "integer",
@@ -890,7 +900,7 @@ impl Tool for WebSearchTool {
         .with_short_description("Search the web and return ranked results.")
     }
 
-    async fn execute(&self, _ctx: ToolContext, params: serde_json::Value) -> Result<ToolResult> {
+    async fn execute(&self, ctx: ToolContext, params: serde_json::Value) -> Result<ToolResult> {
         let params: WebSearchParams =
             serde_json::from_value(params).map_err(|e| invalid_params("web_search", &e))?;
         let query = params.query.trim();
@@ -904,6 +914,16 @@ impl Tool for WebSearchTool {
             .unwrap_or(self.default_max_results)
             .clamp(MIN_RESULTS, MAX_RESULTS_CAP);
 
+        if tools::web_approval_configured(&ctx, self.name()) {
+            tools::require_operator_approval(
+                &ctx,
+                self.name(),
+                self.provider_name,
+                "sending a search query to the configured provider",
+                None,
+            )
+            .await?;
+        }
         let result = self.provider.search(query, max).await?;
         Ok(ToolResult {
             tool_name: self.name().to_string(),

@@ -7,8 +7,8 @@
 //     exactly one row, and no hint text anywhere in the footer. Mid-run the
 //     pill is Stop (empty box) or Send (words: the interrupt). The Plan
 //     button renders only while plan mode is ARMED (/plan is the entry);
-//     the Bench pill is NOT in the footer (the thread ⋯ menu's Bench Mode
-//     item is the toggle; the armed hint bar shows state).
+//     there is no Bench pill and no Bench menu row — `/benchmark-mode` and
+//     the System Prompt modal own that preset.
 //   - The Chat/Auto/Swarm mode row is gone: the Agents pill carries Solo /
 //     Subagents / Swarm, and Auto routing is armed by the
 //     `/auto-pick-model-for-turn` slash command, never by a footer control.
@@ -21,8 +21,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { state, chat, parse } from "../test/_harness.js";
 import { renderChat } from "../render/chat.js";
 import { composerOverflowPill } from "./composer.js";
-import { threadMenuItems } from "./_internal.js";
-import { setAgentsMode, getAgentsMode, setSwarmLaunchArmed, setBenchmarkModeMirror } from "../state.js";
+import { setAgentsMode, getAgentsMode, setSwarmLaunchArmed } from "../state.js";
 import { setRenderCallback } from "../state/render-scheduling.js";
 
 beforeEach(() => {
@@ -49,7 +48,6 @@ beforeEach(() => {
   state.historyLoading = false;
   state.history = [];
   state.lastRun = null;
-  state.benchmarkMode = {};
   state.autonomousModes = {};
   state.failoverRosters = {};
   state.planMode = {};
@@ -89,22 +87,6 @@ describe("the one-row footer", () => {
     expect(plan).not.toBeNull();
     expect(plan.getAttribute("aria-pressed")).toBe("true");
     state.planMode = {};
-  });
-
-  it("has no Bench pill — the thread ⋯ menu's Bench Mode item is the toggle", () => {
-    const footer = renderIdle();
-    expect(footer.querySelector('[data-action="toggle-benchmark-mode"]')).toBeNull();
-    const leaf = threadMenuItems("s1")
-      .flatMap((item) => (item?.group ? item.items : [item]))
-      .find((item) => item?.action === "toggle-benchmark-mode");
-    expect(leaf?.label).toBe("Bench Mode");
-    expect(leaf?.dataset.session).toBe("s1");
-    // The armed state still shows: the bench hint bar renders above the
-    // composer while the mode is on.
-    setBenchmarkModeMirror(true, "s1");
-    renderIdle();
-    expect(chat.querySelector(".composer-notices").textContent).toContain("enchmark");
-    setBenchmarkModeMirror(false, "s1");
   });
 
   it("tucks drafts and temperature into the ⋯ popover — Autonomous is NOT there", () => {

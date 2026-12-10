@@ -326,6 +326,11 @@ fn merge_delta_envelopes(pending: &mut Box<RawValue>, next: &RawValue) -> bool {
     let Ok(mut merged) = serde_json::from_str::<serde_json::Value>(next.get()) else {
         return false;
     };
+    if prior.get("run_id") != merged.get("run_id")
+        || prior.get("transcript_attempt") != merged.get("transcript_attempt")
+    {
+        return false;
+    }
     let prior_delta = prior
         .get("activity")
         .and_then(|a| a.get("delta"))
@@ -1123,6 +1128,13 @@ pub(crate) async fn stream_oxloop_events(
     } else {
         format!("/{path}")
     };
+    // A coalesced chunk can straddle the snapshot's sequence. The joining
+    // cell needs raw boundaries so it can discard precisely the overlap.
+    let joining_cell = path.split_once('?').is_some_and(|(_, query)| {
+        query
+            .split('&')
+            .any(|parameter| parameter == "attach_ready=1")
+    });
     let url = format!("http://{host}:{port}{path}");
 
     let response = client
@@ -1147,19 +1159,33 @@ pub(crate) async fn stream_oxloop_events(
     // valve as the native send stream. `run.completed` is the terminal
     // frame; a re-attach for the same run replaces the old connection.
     let _stream_guard = std::sync::Arc::clone(registry.inner()).begin(&format!("oxloop|{path}"));
-    drain_sse_stream(
-        response,
-        &on_event,
-        parse_oxloop_attach_sse_frame,
-        |e| ActivityStreamEvent::Error {
-            message: format!("Stream read failed: {e}"),
-            category: "network".to_string(),
-        },
-        ActivityDeltaCoalescer,
-        _stream_guard.cancelled(),
-        is_run_completed_activity,
-    )
-    .await;
+    let wrap_error = |e| ActivityStreamEvent::Error {
+        message: format!("Stream read failed: {e}"),
+        category: "network".to_string(),
+    };
+    if joining_cell {
+        drain_sse_stream(
+            response,
+            &on_event,
+            parse_oxloop_attach_sse_frame,
+            wrap_error,
+            NoCoalesce::default(),
+            _stream_guard.cancelled(),
+            is_run_completed_activity,
+        )
+        .await;
+    } else {
+        drain_sse_stream(
+            response,
+            &on_event,
+            parse_oxloop_attach_sse_frame,
+            wrap_error,
+            ActivityDeltaCoalescer,
+            _stream_guard.cancelled(),
+            is_run_completed_activity,
+        )
+        .await;
+    }
 
     Ok(())
 }
@@ -1184,6 +1210,9 @@ fn parse_oxloop_attach_sse_frame(frame: &str) -> Option<ActivityStreamEvent> {
     let data = data_lines.join("\n");
 
     match event_type? {
+        "oxloop.attach_ready" => Some(ActivityStreamEvent::Activity {
+            payload: serde_json::from_str(r#"{"attach_ready":true}"#).ok()?,
+        }),
         "oxloop.event" => Some(ActivityStreamEvent::Activity {
             payload: serde_json::from_str(&data).ok()?,
         }),

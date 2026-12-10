@@ -438,7 +438,7 @@ impl ToolContract {
 /// A tool description is measured INTO the core wire surface (the budget
 /// guard sums `{name, description, parameters}` per tool), so changing one is
 /// a tool-surface change and the contract moves with it.
-pub const WORKSPACE_TOOL_SURFACE_VERSION: &str = "workspace.v59";
+pub const WORKSPACE_TOOL_SURFACE_VERSION: &str = "workspace.v64";
 
 /// Ceiling on how many independent read-only tool calls one model response may
 /// run at once. `[agent.loop] parallel_tool_call_width` clamps into

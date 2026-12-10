@@ -59,9 +59,31 @@ const CHILD_BUILTIN_TOOLS: &[&str] = &[
     // pressure with no way to see its budget or compact on demand.
     "get_context_remaining",
     "compact_context",
+    // The repo index. A child's task is bounded but the tree it reads is the
+    // whole repository: without the index a small model answers "where is X
+    // written" by walking `grep`/`read` until the budget runs out. Gating is
+    // the registration seam — `[agent.loop] repo_index` decides whether the
+    // generation catalog carries them, so the entries are inert when the flag
+    // is off and the child's session is not a git workspace (the runner's
+    // surface gate).
+    "repo_context",
+    "repo_symbols",
+    "repo_map",
     "web_search",
     "web_fetch",
 ];
+
+/// What a direct-write seat adds on top of [`CHILD_BUILTIN_TOOLS`]: the
+/// ordinary editing pair.
+///
+/// A `workspace_write` seat works on its own worktree, so its output is a
+/// captured diff the planner applies — the patch pair is the shape that
+/// captures cleanly. A direct-write seat is the other shape entirely: it edits
+/// the parent's REAL tree, there is nothing to capture and nothing to apply,
+/// and it IS the final editor of the files the planner reviews. Handing it
+/// patch-only editing costs a hunk of context per change and a retry per stale
+/// hunk, so it gets the pair chat edits with.
+const DIRECT_WRITE_EXTRA_TOOLS: &[&str] = &["edit", "write"];
 
 /// Read-only builtin tools for read-only (`access: "read_only"`) investigation
 /// children. They must not mutate, so mutation tools are dropped. The web
@@ -76,8 +98,11 @@ const CHILD_BUILTIN_TOOLS: &[&str] = &[
 ///
 /// `todo` rides this tier too: it is bookkeeping, not a mutation, and an
 /// investigation that cannot track its own sub-questions drifts. So do the
-/// context tools and `process_control` — the same reach argument as the
-/// mutating tier, and none of them touch the workspace.
+/// context tools, `process_control`, and the repo index — the same reach
+/// argument as the mutating tier, and none of them touch the workspace. The
+/// index matters most here: this is the seat whose whole job is answering
+/// "where is this written", and a small model with only `grep` spends its
+/// budget walking a multi-crate tree one text match at a time.
 const INVESTIGATE_BUILTIN_TOOLS: &[&str] = &[
     "read",
     "grep",
@@ -88,22 +113,42 @@ const INVESTIGATE_BUILTIN_TOOLS: &[&str] = &[
     "todo",
     "get_context_remaining",
     "compact_context",
+    "repo_context",
+    "repo_symbols",
+    "repo_map",
     "web_search",
     "web_fetch",
 ];
 
-/// The exact tool surface for one child: the access-tier builtin list plus
+/// The builtin tools behind one seat: its tier list, plus the direct-write
+/// additions. Both the wire surface and the scoped config's disabled-set
+/// computation read this one function, so the two halves of a child's surface
+/// can never disagree.
+fn child_builtin_tools(read_only: bool, direct_write: bool) -> Vec<&'static str> {
+    let mut builtin: Vec<&'static str> = if read_only {
+        INVESTIGATE_BUILTIN_TOOLS.to_vec()
+    } else {
+        CHILD_BUILTIN_TOOLS.to_vec()
+    };
+    if direct_write && !read_only {
+        builtin.extend_from_slice(DIRECT_WRITE_EXTRA_TOOLS);
+    }
+    builtin
+}
+
+/// The exact tool surface for one child: the seat's builtin list plus
 /// `swarm_channel` when the wave board is wired. One builder so every child
 /// of a wave serializes an identical wire `tools` array for identical inputs
 /// — `stable_tool_surface` pins the array within a run, this pins it across
-/// sibling children (whose provider prefix cache is shared through it).
-fn child_tool_surface(read_only: bool, wave_channel: bool) -> Vec<String> {
-    let builtin: &[&str] = if read_only {
-        INVESTIGATE_BUILTIN_TOOLS
-    } else {
-        CHILD_BUILTIN_TOOLS
-    };
-    let mut allowed_tools: Vec<String> = builtin.iter().map(|s| s.to_string()).collect();
+/// sibling children (whose provider prefix cache is shared through it). The
+/// seat shape is a wave-level constant: wave seats are always
+/// worktree-isolated, and a direct-write seat is solo-locked, so the array
+/// never varies inside a wave.
+fn child_tool_surface(read_only: bool, direct_write: bool, wave_channel: bool) -> Vec<String> {
+    let mut allowed_tools: Vec<String> = child_builtin_tools(read_only, direct_write)
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
     if wave_channel {
         allowed_tools.push("swarm_channel".to_string());
     }
@@ -957,7 +1002,12 @@ impl PoolOrchestrator {
             let child_message = if resumed || requeues_used > 0 {
                 compose_resume_message(request.wave_channel.is_some())
             } else {
-                compose_child_message(&request.task, request.wave_channel.is_some(), iteration_cap)
+                compose_child_message(
+                    &request.task,
+                    request.wave_channel.is_some(),
+                    iteration_cap,
+                    SeatShape::of(request.read_only(), request.direct_write),
+                )
             };
             // A seat that writes the parent tree is the only shape the
             // receipt calls un-isolated; a worktree seat or a read-only
@@ -1043,6 +1093,11 @@ impl PoolOrchestrator {
                     );
                 }
             }
+            // The scoped config disables every registered builtin the seat does
+            // not list, so its disabled set comes from the SAME list the wire
+            // surface was built from — never a parallel copy that could drift
+            // off the seat's real tools.
+            let builtin_tool_names = child_builtin_tools(request.read_only(), request.direct_write);
             let run_future = pool.run_to_trajectory_swarm(
                 child_session.clone(),
                 &child_run_id,
@@ -1057,11 +1112,7 @@ impl PoolOrchestrator {
                 // The bound resolves in tiers — see `child_iteration_cap`; it is
                 // the same number the task message named.
                 iteration_cap,
-                if request.read_only() {
-                    INVESTIGATE_BUILTIN_TOOLS
-                } else {
-                    CHILD_BUILTIN_TOOLS
-                },
+                &builtin_tool_names,
                 sandbox_override.as_deref(),
                 // The whole-run read-only clamp follows the SEAT's access tier,
                 // not the seat's shape: a read-only child on a resumed worktree
@@ -2123,8 +2174,11 @@ impl PoolOrchestrator {
         self.emit(SwarmPhase::Started, &wave_ctx);
 
         // Run the small Brain to completion and capture its full trajectory.
-        let mut allowed_tools =
-            child_tool_surface(request.read_only(), request.wave_channel.is_some());
+        let mut allowed_tools = child_tool_surface(
+            request.read_only(),
+            request.direct_write,
+            request.wave_channel.is_some(),
+        );
         // P2 per-type allowlist: NARROWING only — a definition can drop tools
         // from its tier surface but never elevate one. Per-type variation is
         // fine; per-child variation is not (the sibling cache invariant).
@@ -2616,6 +2670,107 @@ fn live_worker_roster(profiles: &[String], probed: &[(String, bool)]) -> Result<
 /// the planner over-specifies because it believes the child has no judgment.
 const WORKER_PERSONA: &str = include_str!("../../../prompts/swarm-worker.md");
 
+/// What a seat's own workspace is, and therefore what its writes mean. The
+/// persona's seat paragraph is chosen from this — one persona with three seat
+/// contracts, because the same worker text told a direct-write child it was on
+/// a disposable worktree it had never been given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeatShape {
+    /// Read-only on the parent's real tree: reads are shared, nothing is
+    /// written, so there is no capture and no apply.
+    Investigate,
+    /// Write on its own worktree: the output is a captured diff the planner
+    /// applies, and the patch pair is how a diff is authored.
+    Worktree,
+    /// Write on the parent's real tree: the output IS the tree, so the child is
+    /// the final editor and edits it like one.
+    DirectWrite,
+}
+
+impl SeatShape {
+    fn of(read_only: bool, direct_write: bool) -> Self {
+        if read_only {
+            Self::Investigate
+        } else if direct_write {
+            Self::DirectWrite
+        } else {
+            Self::Worktree
+        }
+    }
+}
+
+/// The seat paragraph a worktree child gets: its workspace is the checkout
+/// taken at spawn, its output is captured, and it holds the patch pair rather
+/// than `edit`/`write`.
+const WORKTREE_SEAT_CONTRACT: &str = "\
+Your workspace IS your worktree: a fresh checkout of the parent repository
+taken at spawn. Every tool resolves against it, so use workspace-relative
+paths — a `process_exec` `working_dir` outside it is refused, and the parent's
+absolute path (which the planner's task text may name) is NOT your workspace.
+Leave your changes **uncommitted**: the harness captures the working tree as
+the artifact the planner applies, and a commit you make yourself is not what
+lands — `git commit`/`git push` here would strand your work in a disposable
+checkout. Committing is the planner's job, after review.
+Your tool surface is exactly what this run declares: read, grep, glob,
+process_exec, skill_load, the repo index (`repo_context`/`repo_symbols`/
+`repo_map`) and the web tools everywhere, plus `workspace_patch`/`apply_patch`
+and `todo` when the task writes files — there is no `edit` or `write` here, so
+patch changes through `workspace_patch`. Locate code with the index before you
+walk it with `grep`: one `repo_context` call names files and anchors that a
+text search finds only by trial.
+Commands run with network off: a dependency fetch or registry-index update will
+fail, so build and verify with what is already on disk, and report a
+verification you could not run instead of retrying it — unless this session
+itself has network, in which case your commands share that posture.";
+
+/// The seat paragraph a read-only child gets: it reads the planner's own tree
+/// in place and writes nothing, so there is nothing to capture and no worktree
+/// to keep in mind.
+const INVESTIGATE_SEAT_CONTRACT: &str = "\
+Your workspace is the planner's own checkout, shared with it and read-only for
+you: you investigate the real files in place and write nothing — no
+`workspace_patch`, no `edit`, no `write`, and no `git` command that changes it.
+Use workspace-relative paths; the parent path the planner's task text names IS
+this workspace, so resolve it and read from it directly. Locate code with the
+repo index (`repo_context`/`repo_symbols`/`repo_map`) before you walk it with
+`grep`: one `repo_context` call names the files and anchors a text search finds
+only by trial, and your reach is the same repository as the planner's.
+When the task asks for
+a change, report the change precisely (paths, anchors, the edit you would make)
+instead of attempting it — a written report is the deliverable.
+Commands run with network off: a dependency fetch or registry-index update will
+fail, so verify with what is already on disk and report a check you could not
+run instead of retrying it — unless this session itself has network, in which
+case your commands share that posture.";
+
+/// The seat paragraph a direct-write child gets: its workspace is the parent's
+/// real tree, so nothing stands between its tools and the files the planner
+/// reviews, and it edits them with the ordinary pair.
+const DIRECT_WRITE_SEAT_CONTRACT: &str = "\
+Your workspace is the planner's REAL checkout — the same tree the planner runs
+in, with no worktree and no snapshot in between. Whatever you leave on disk IS
+the change that lands, so the planner reviews your working tree directly; use
+workspace-relative paths and keep your writes to the paths the task names,
+because everything else in that tree is someone's live work.
+Leave your changes **uncommitted**: `git commit`/`git push` is the planner's
+job, after review.
+Your tool surface is exactly what this run declares: read, grep, glob,
+process_exec, `edit`, `write`, `workspace_patch`/`apply_patch`, the repo index
+(`repo_context`/`repo_symbols`/`repo_map`), `todo`, skill_load and the web
+tools. Prefer `edit` for a targeted change and `write` for a new file, and
+reserve the patch pair for a change whose full context you already hold.
+Commands run with network off unless this session has network, in which case
+they share that posture — a fetch you do not need still costs a turn, so build
+from what is already on disk first.";
+
+fn seat_contract(shape: SeatShape) -> &'static str {
+    match shape {
+        SeatShape::Investigate => INVESTIGATE_SEAT_CONTRACT,
+        SeatShape::Worktree => WORKTREE_SEAT_CONTRACT,
+        SeatShape::DirectWrite => DIRECT_WRITE_SEAT_CONTRACT,
+    }
+}
+
 /// The planner prompt: the same text `swarm_routes.rs` renders with the
 /// roster/worker/wave/goal placeholders and registers as the
 /// `runtime/swarm-task` prompt asset. Pinned here so the 3-up token
@@ -2711,11 +2866,23 @@ fn phase_for(status: &shared::swarm::GrubRunStatus) -> SwarmPhase {
     }
 }
 
-/// The worker persona, task, iteration budget, and optional sibling channel.
-fn compose_child_message(task: &str, wave_channel: bool, iteration_cap: Option<i64>) -> String {
+/// The worker persona — rendered for the child's seat — plus the task, the
+/// iteration budget, and the optional sibling channel.
+fn compose_child_message(
+    task: &str,
+    wave_channel: bool,
+    iteration_cap: Option<i64>,
+    seat: SeatShape,
+) -> String {
     // Trim: the asset file ends with a newline, and the persona should sit
-    // exactly one blank line above the task body.
-    let body = format!("{}\n\n{task}", WORKER_PERSONA.trim());
+    // exactly one blank line above the task body. The seat paragraph is
+    // substituted here rather than handed to the model as a placeholder: what
+    // "your workspace" means differs per seat, and the wrong paragraph teaches
+    // a workspace the child does not have.
+    let persona = WORKER_PERSONA
+        .trim()
+        .replace("{seat_contract}", seat_contract(seat));
+    let body = format!("{persona}\n\n{task}");
     let body = match iteration_cap {
         Some(cap) if cap > 0 => format!(
             "{body}\n\nYou have {cap} iterations for this task. That is a budget, not \
@@ -4981,7 +5148,7 @@ mod tests {
 
     #[test]
     fn child_message_names_the_iteration_budget_without_a_deadline() {
-        let bounded = compose_child_message("do the thing", false, Some(200));
+        let bounded = compose_child_message("do the thing", false, Some(200), SeatShape::Worktree);
         assert!(
             bounded.contains("You have 200 iterations for this task"),
             "{bounded}"
@@ -4989,12 +5156,12 @@ mod tests {
         assert!(!bounded.contains("wall clock"));
         assert!(bounded.contains("do the thing"), "the task body survives");
 
-        let unbounded = compose_child_message("do the thing", false, None);
+        let unbounded = compose_child_message("do the thing", false, None, SeatShape::Worktree);
         assert!(!unbounded.contains("iterations for this task"));
         assert!(!unbounded.contains("wall clock"));
 
         // `0` is the profile's "no preference" marker, not a zero-turn budget.
-        let zero = compose_child_message("do the thing", false, Some(0));
+        let zero = compose_child_message("do the thing", false, Some(0), SeatShape::Worktree);
         assert!(!zero.contains("iterations for this task"));
         assert!(!zero.contains("wall clock"));
     }
@@ -5003,7 +5170,7 @@ mod tests {
     fn child_message_channel_pointer_sets_a_poll_cadence() {
         // The persona leads, the task body follows; with no board the message
         // is persona + task and nothing else.
-        let bare = compose_child_message("do the thing", false, Some(200));
+        let bare = compose_child_message("do the thing", false, Some(200), SeatShape::Worktree);
         assert!(bare.starts_with("You are a Grug worker"), "persona leads");
         assert!(
             bare.contains("integration.\n\ndo the thing"),
@@ -5011,7 +5178,8 @@ mod tests {
         );
         assert!(!bare.contains("swarm_channel"));
 
-        let with_channel = compose_child_message("do the thing", true, Some(200));
+        let with_channel =
+            compose_child_message("do the thing", true, Some(200), SeatShape::Worktree);
         assert!(
             with_channel.starts_with("You are a Grug worker"),
             "the persona still leads"
@@ -5044,20 +5212,14 @@ mod tests {
         assert!(WORKER_PERSONA.contains("yours to decide"));
         assert!(WORKER_PERSONA.contains("Do not redesign the architecture"));
         assert!(WORKER_PERSONA.contains("say so in your report"));
-        // The seat contract: the child's workspace is its worktree, not the
-        // parent's path the planner's task text names — the live failure this
-        // pins ran `process_exec { working_dir: <parent repo> }` and was
-        // refused as "outside workspace", then burned two turns recovering.
-        assert!(WORKER_PERSONA.contains("Your workspace IS your worktree"));
-        assert!(WORKER_PERSONA.contains("`working_dir` outside it is refused"));
-        // Commits made inside the worktree never reach the planner: capture
-        // takes the working tree, so the persona has to say so plainly.
-        assert!(WORKER_PERSONA.contains("Leave your changes **uncommitted**"));
-        assert!(WORKER_PERSONA.contains("strand your work in a disposable"));
-        // The tool surface is the child's own (the patch pair, never
-        // edit/write), and commands run offline.
-        assert!(WORKER_PERSONA.contains("no `edit` or `write` here"));
-        assert!(WORKER_PERSONA.contains("network off"));
+        // The seat paragraph is the one part of the persona that varies, so the
+        // asset must keep its placeholder and every seat must fill it: a
+        // renamed placeholder ships a literal `{seat_contract}` to the model,
+        // and a dropped one ships no workspace contract at all.
+        assert!(
+            WORKER_PERSONA.contains("{seat_contract}"),
+            "the persona asset must carry the seat placeholder"
+        );
         // The blocked protocol is the escalation bridge's child-side half:
         // the persona must teach the exact marker the orchestrator parses
         // (parse_blocked_report) and why it matters.
@@ -5075,6 +5237,129 @@ mod tests {
         assert!(WORKER_PERSONA.contains("verification"));
         assert!(WORKER_PERSONA.contains("files changed"));
         assert!(WORKER_PERSONA.contains("~30"));
+    }
+
+    #[test]
+    fn each_seat_is_told_the_workspace_it_actually_has() {
+        // The live failure this pins: a full-access child editing the parent's
+        // REAL tree was still told "Your workspace IS your worktree" and that
+        // "the harness captures the working tree as the artifact the planner
+        // applies" — so it opened with `git status` in the primary checkout and
+        // spent a turn recovering from a workspace it had never been given.
+        let worktree = compose_child_message("t", false, None, SeatShape::Worktree);
+        assert!(worktree.contains("Your workspace IS your worktree"));
+        assert!(worktree.contains("`working_dir` outside it is refused"));
+        assert!(worktree.contains("Leave your changes **uncommitted**"));
+        assert!(worktree.contains("no `edit` or `write` here"));
+        assert!(worktree.contains("repo_context"));
+        assert!(!worktree.contains("{seat_contract}"));
+
+        let direct = compose_child_message("t", false, None, SeatShape::DirectWrite);
+        assert!(direct.contains("REAL checkout"));
+        assert!(direct.contains("Leave your changes **uncommitted**"));
+        assert!(direct.contains("`edit`"));
+        assert!(direct.contains("`write`"));
+        assert!(direct.contains("`repo_context`"));
+        // The worktree story must not survive into a seat that has no worktree
+        // and no capture step.
+        assert!(!direct.contains("Your workspace IS your worktree"));
+        assert!(!direct.contains("no `edit` or `write` here"));
+        assert!(!direct.contains("{seat_contract}"));
+
+        let investigate = compose_child_message("t", false, None, SeatShape::Investigate);
+        assert!(investigate.contains("shared with it and read-only"));
+        assert!(investigate.contains("write nothing"));
+        assert!(investigate.contains("repo_context"));
+        assert!(!investigate.contains("Your workspace IS your worktree"));
+        assert!(!investigate.contains("{seat_contract}"));
+    }
+
+    #[test]
+    fn every_seat_locates_code_with_the_index_and_only_direct_write_edits() {
+        // A seat's surface follows what its output IS: a worktree seat's output
+        // is a captured diff (patch pair), a direct-write seat's output is the
+        // tree itself (edit/write). The repo index rides EVERY seat, because
+        // the bounded thing is the task, not the tree: the one way a small
+        // model burns its whole budget is answering "where is this written" by
+        // walking `grep` one text match at a time.
+        const INDEX: [&str; 3] = ["repo_context", "repo_symbols", "repo_map"];
+
+        let worktree = child_tool_surface(false, false, false);
+        assert!(worktree.contains(&"workspace_patch".to_string()));
+        assert!(!worktree.contains(&"edit".to_string()));
+        assert!(!worktree.contains(&"write".to_string()));
+        for name in INDEX {
+            assert!(
+                worktree.contains(&name.to_string()),
+                "{name} locates code on a worktree seat: {worktree:?}"
+            );
+        }
+
+        let direct = child_tool_surface(false, true, false);
+        for name in ["edit", "write"] {
+            assert!(
+                direct.contains(&name.to_string()),
+                "{name} rides a direct-write seat: {direct:?}"
+            );
+        }
+        // Write access never loses what the worktree tier carried.
+        for name in [
+            "read",
+            "grep",
+            "glob",
+            "workspace_patch",
+            "apply_patch",
+            "process_exec",
+            "process_control",
+            "todo",
+        ] {
+            assert!(
+                direct.contains(&name.to_string()),
+                "{name} must survive on a direct-write seat: {direct:?}"
+            );
+        }
+        for name in INDEX {
+            assert!(
+                direct.contains(&name.to_string()),
+                "{name} must survive on a direct-write seat: {direct:?}"
+            );
+        }
+
+        let investigate = child_tool_surface(true, false, false);
+        assert!(!investigate.contains(&"workspace_patch".to_string()));
+        assert!(!investigate.contains(&"edit".to_string()));
+        assert!(investigate.contains(&"read".to_string()));
+        for name in INDEX {
+            assert!(
+                investigate.contains(&name.to_string()),
+                "{name} is the read-only seat's core tool: {investigate:?}"
+            );
+        }
+        // A read-only seat is never upgraded by the direct-write flag.
+        let both = child_tool_surface(true, true, false);
+        assert_eq!(investigate, both, "read_only wins over direct_write");
+    }
+
+    #[test]
+    fn the_seat_surface_and_the_scoped_disabled_set_share_one_list() {
+        // `run_to_trajectory_swarm` disables every registered builtin the seat
+        // does not name and filters the catalog to the wire surface. Both read
+        // `child_builtin_tools`, so no name can ride the wire while the config
+        // disables it (a tool the model can call and the runner refuses), nor
+        // be disabled while it rides.
+        for (read_only, direct_write) in [(true, false), (false, false), (false, true)] {
+            let builtin = child_builtin_tools(read_only, direct_write);
+            let surface = child_tool_surface(read_only, direct_write, false);
+            for name in &surface {
+                assert!(
+                    builtin.contains(&name.as_str()),
+                    "{name} rides the wire but is outside the seat's builtin list"
+                );
+            }
+            let with_channel = child_tool_surface(read_only, direct_write, true);
+            assert_eq!(with_channel.len(), surface.len() + 1);
+            assert!(with_channel.contains(&"swarm_channel".to_string()));
+        }
     }
 
     #[test]
@@ -5145,8 +5430,8 @@ mod tests {
             "implement the retry helper in src/retry.rs with jittered backoff",
         ];
         for wave_channel in [false, true] {
-            let a = compose_child_message(tasks[0], wave_channel, Some(400));
-            let b = compose_child_message(tasks[1], wave_channel, Some(400));
+            let a = compose_child_message(tasks[0], wave_channel, Some(400), SeatShape::Worktree);
+            let b = compose_child_message(tasks[1], wave_channel, Some(400), SeatShape::Worktree);
             let (a_head, a_rest) = a.split_once(tasks[0]).expect("task body present verbatim");
             let (b_head, b_rest) = b.split_once(tasks[1]).expect("task body present verbatim");
             assert_eq!(
@@ -5170,17 +5455,17 @@ mod tests {
         // every child of a wave serializes the same surface for the same
         // access tier + channel state — differing ONLY when the access tier
         // genuinely differs (read_only vs mutating).
-        let mutating: Vec<String> = child_tool_surface(false, true);
-        let read_only: Vec<String> = child_tool_surface(true, true);
+        let mutating: Vec<String> = child_tool_surface(false, false, true);
+        let read_only: Vec<String> = child_tool_surface(true, true, true);
         // Deterministic across calls (what sibling identity means here).
-        assert_eq!(mutating, child_tool_surface(false, true));
-        assert_eq!(read_only, child_tool_surface(true, true));
+        assert_eq!(mutating, child_tool_surface(false, false, true));
+        assert_eq!(read_only, child_tool_surface(true, true, true));
         // The tiers differ in mutation tools, never in order drift.
         assert!(mutating.contains(&"workspace_patch".to_string()));
         assert!(!read_only.contains(&"workspace_patch".to_string()));
         // The channel tool rides the surface exactly when the board is wired.
         assert!(mutating.contains(&"swarm_channel".to_string()));
-        assert!(!child_tool_surface(false, false)
+        assert!(!child_tool_surface(false, false, false)
             .iter()
             .any(|tool| tool == "swarm_channel"));
         // The read-only web tools ride BOTH tiers: a research child without

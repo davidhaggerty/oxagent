@@ -15,7 +15,6 @@ const pillPaths = [
   (id) => `/api/v1/sessions/${id}/reasoning-effort`,
   (id) => `/api/v1/sessions/${id}/approval-policy`,
   (id) => `/api/v1/sessions/${id}/sandbox`,
-  (id) => `/api/v1/sessions/${id}/system-prompt`,
 ];
 
 // A generic 200 "{}" gateway: every parser tolerates the empty shape, and the
@@ -48,7 +47,6 @@ beforeEach(() => {
   state.approvalPolicies = {};
   state.fullAccess = {};
   state.planMode = {};
-  state.benchmarkMode = {};
   state.messageFeedback = {};
   state.sessions = [{ session_id: "s1", title: "One", updated_at: "2026-08-01T00:00:00Z" }];
   state.gatewaySettings = { background_refresh_seconds: 60 };

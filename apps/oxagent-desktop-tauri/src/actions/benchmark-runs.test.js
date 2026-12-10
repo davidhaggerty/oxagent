@@ -655,3 +655,34 @@ describe("reviewScoreError — the human-review score input's contract", () => {
     }
   });
 });
+
+
+describe("task execution timing", () => {
+  it("fetches timing on expand for the receipt's execution, not the benchmark run", async () => {
+    state.viewMode = "benchmark-detail";
+    state.selectedBenchmarkRunId = "run-123";
+    state.expandedTaskRuns = new Set();
+    state.receiptCache = {};
+    state.benchmarkCellUsage = Object.create(null);
+    state.loadingBenchmarkCellUsage = new Set();
+    state.benchmarkResults = { benchmarks: [], runs: [{ ...SAMPLE_RUN, task_runs: [{
+      run_id: "run-123", task_id: "reef", task_run_id: "cell-1", receipt_id: "oxloop:execution:1",
+      status: "completed", total_tokens: 100, duration_ms: 30_000,
+    }] }] };
+    invokeMock.mockReset().mockImplementation(async (_command, { path }) => {
+      const data = path.includes("flight-recorder/receipts") ? { receipt: { run_id: "execution:1" } }
+        : path === "/api/v1/agent-runs/execution%3A1/usage" ? {
+          usage: { decodeTokens: 80, decodeMs: 2000, decodeCalls: 1, calls: 1 }, calls: [{ ignored: true }],
+        } : { artifacts: [] };
+      return { status: 200, body: JSON.stringify(data) };
+    });
+    renderChat();
+    const row = () => document.querySelector('[data-action="toggle-task-expand"][data-task="cell-1"]');
+    row().click();
+    await vi.waitFor(() => expect(document.querySelector(".task-execution-metrics")?.textContent).toContain("40 tok/s"));
+    row().click();
+    row().click();
+    expect(invokeMock.mock.calls.filter(([, request]) => request?.path?.endsWith("/usage"))).toHaveLength(1);
+    expect(state.benchmarkCellUsage["oxloop:execution:1"].calls).toBeUndefined();
+  });
+});

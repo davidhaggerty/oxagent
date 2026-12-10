@@ -1,6 +1,6 @@
 # Abyssal Bloom benchmark
 
-A public OxMark template for building an interactive, fully procedural underwater ecosystem. The [candidate prompt](../prompts/abyssal-bloom.md) is embedded in the template. The [workspace fixture](../fixtures/abyssal-bloom/README.md) provides Three.js r169 and OrbitControls, but no starter scene, reference, or external assets.
+A public OxMark template for building an interactive, fully procedural underwater ecosystem. The [candidate prompt](../prompts/abyssal-bloom.md) is embedded in the template. The [workspace fixture](../fixtures/abyssal-bloom/README.md) provides Three.js r187 and OrbitControls, but no starter scene, reference, or external assets.
 
 | Contract | Value |
 |---|---|

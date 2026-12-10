@@ -168,6 +168,37 @@ describe("bench cell transcript — watch", () => {
   });
 });
 
+it("joins the snapshot after subscription readiness and folds only newer deltas", async () => {
+  const oldView = state.viewMode;
+  state.viewMode = "benchmark-cell";
+  let resolveSeed;
+  const seedSpy = vi.spyOn(api, "fetchLiveTurn").mockReturnValue(new Promise((resolve) => {
+    resolveSeed = resolve;
+  }));
+  try {
+    openBenchmarkTranscript({ sessionId: CELL });
+    await flush();
+    const [, attach] = invokeMock.mock.calls.find(([cmd]) => cmd === "stream_oxloop_events");
+    expect(attach.path).toContain("attach_ready=1");
+    expect(seedSpy).not.toHaveBeenCalled();
+    attach.onEvent.onmessage({ type: "activity", payload: { attach_ready: true } });
+    expect(seedSpy).toHaveBeenCalledWith(CELL);
+    const deliver = (sequence, delta) => attach.onEvent.onmessage({ type: "activity", payload: {
+      run_id: "run-a", sequence, transcript_attempt: 2,
+      activity: { type: "content_delta", delta, delta_only: true },
+    } });
+    deliver(7, "prefix");
+    deliver(8, " tail");
+    resolveSeed({ run_id: "run-a", phase: "writing", sequence: 7, rows: [
+      { kind: "content", text: "prefix", transcript_attempt: 2 },
+    ] });
+    await flush();
+    expect(benchTranscriptStream().events.map((row) => row.text)).toEqual(["prefix tail"]);
+  } finally {
+    state.viewMode = oldView;
+  }
+});
+
 describe("bench cell transcript — the hand-back when the run ends", () => {
   it("stops watching and re-reads the persisted rows exactly once more", async () => {
     openBenchmarkTranscript({ sessionId: CELL });

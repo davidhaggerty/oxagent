@@ -544,31 +544,37 @@ describe("contextMeter (header ring)", () => {
   });
 });
 
-describe("streamingUsageLine cost bit", () => {
-  it("renders a fully-priced total beside the cache fact", () => {
+describe("streamingUsageLine never prices a run", () => {
+  // The line reports measured facts — tokens and the cache rate. A dollar
+  // figure would be a list-price estimate, and the harness cannot know what a
+  // provider actually billed, so cost fields on a usage object (stale callers,
+  // older payloads) reach no pixel.
+  it("keeps the token and cache facts but draws no $ for a priced object", () => {
     const line = streamingUsageLine({
       total: 1200, prompt: 900, completion: 300, cached: 800, retries: 0,
       costUsd: 1.25, pricedCalls: 3, calls: 3,
     });
-    expect(line).toContain("$1.2500");
-    expect(line).not.toContain("$1.2500+");
+    expect(line).toContain("1.2k tokens");
+    expect(line).toContain("cache 89%");
+    expect(line).not.toContain("$");
   });
 
-  it("marks a partial price as a floor with +", () => {
+  it("draws no $ for a partially priced object either", () => {
     const line = streamingUsageLine({
       total: 1200, prompt: 900, completion: 300, cached: 0, retries: 0,
       costUsd: 0.5, pricedCalls: 2, calls: 3,
     });
-    expect(line).toContain("$0.5000+");
+    expect(line).not.toContain("$");
+    // The old partial-price floor marker is gone with the figure.
+    expect(line).not.toContain("0.5000");
   });
 
-  it("renders no $ when nothing was priced — absence, never $0", () => {
+  it("draws no $ when nothing was priced, and none for legacy usage objects", () => {
     const bare = streamingUsageLine({
       total: 1200, prompt: 900, completion: 300, cached: 0, retries: 0,
       costUsd: null, pricedCalls: 0, calls: 3,
     });
     expect(bare).not.toContain("$");
-    // Legacy usage objects (no cost fields at all) stay clean too.
     const legacy = streamingUsageLine({ total: 5, prompt: 3, completion: 2, retries: 0 });
     expect(legacy).not.toContain("$");
   });

@@ -1193,6 +1193,7 @@ pub(super) async fn stream_message(
         };
         if !chat_text.is_empty() {
             let activity_event = shared::activity::AgentActivityEvent {
+                transcript_attempt: None,
                 schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
                 sequence: 0,
                 session_id: session_id.as_str().into(),
@@ -1221,6 +1222,7 @@ pub(super) async fn stream_message(
         // closed with the client still in a live status, which the
         // drop-detection path correctly flagged.
         let completed_event = shared::activity::AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 1,
             session_id: session_id.as_str().into(),
@@ -1625,6 +1627,7 @@ mod tests {
     #[test]
     fn delta_mode_blanks_the_snapshot_and_marks_the_frame() {
         let mut event = AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 3,
             session_id: "s1".into(),
@@ -1687,6 +1690,7 @@ mod tests {
 
     fn delta_event(session: &str, delta: &str) -> AgentActivityEvent {
         AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 0,
             session_id: session.into(),

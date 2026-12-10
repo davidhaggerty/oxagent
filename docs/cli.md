@@ -4,6 +4,11 @@
 
 Use the `oxagent` command for terminal chats, scripts, and repeatable model tests.
 
+`oxagent agent --full-access` still auto-runs ordinary approved work. It does not
+supply one-time human consent for writes to persistent instructions or for gated
+web requests. The unattended CLI declines those calls; use a session with an
+interactive approval surface when you want to review them.
+
 ## Install and configure
 
 From a source checkout, follow the [developer build steps](../CONTRIBUTING.md#building-from-source)

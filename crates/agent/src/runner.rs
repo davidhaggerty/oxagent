@@ -1409,7 +1409,8 @@ impl Agent {
         .await;
         trajectory.steps.push(final_step);
 
-        self.memory
+        if let Some(message_id) = self
+            .memory
             .append_message(
                 request.session_id,
                 Message {
@@ -1428,7 +1429,13 @@ impl Agent {
                     origin: None,
                 },
             )
-            .await;
+            .await
+        {
+            emitter.emit(AgentActivity::TranscriptCommitted {
+                message_id,
+                tool_call_id: None,
+            });
+        }
 
         *final_response = AgentResponse {
             content: content.clone(),
@@ -1962,6 +1969,10 @@ impl Agent {
         // "already served, unchanged" from "the run edited it" — the latter
         // earns a refresh injection (dsh refreshes instructions after edits).
         let mut injected_instructions: HashSet<PathBuf> = HashSet::new();
+        // The clock the on-demand injector compares an instruction file's
+        // timestamp against: any untracked AGENTS.md written after this instant
+        // is unreviewed content, not operator instruction.
+        let run_started = std::time::SystemTime::now();
         let mut injected_instruction_hashes: std::collections::HashMap<PathBuf, u64> =
             std::collections::HashMap::new();
         for path in injected_instruction_paths {
@@ -2385,6 +2396,7 @@ impl Agent {
             // context-overflow compaction, malformed tool arguments, and the
             // transient retry — as one named phase, so the orchestrator reads
             // as: prepare, fetch, account, branch.
+            emitter.begin_transcript_attempt();
             let mut provider_call = ProviderCallContext {
                 request: &request,
                 iteration,
@@ -2656,6 +2668,7 @@ impl Agent {
                     injected_instructions: &mut injected_instructions,
                     injected_instruction_hashes: &mut injected_instruction_hashes,
                     ondemand_instruction_budget: &mut ondemand_instruction_budget,
+                    run_started,
                     inspection_nudge_after,
                     inspection_repeat_nudge_after,
                     inspection_grace_started,
@@ -2724,6 +2737,7 @@ impl Agent {
             break;
         }
 
+        emitter.begin_transcript_attempt();
         self.post_loop_audit(
             &request,
             turn_source.as_ref(),

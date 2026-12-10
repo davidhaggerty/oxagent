@@ -25,9 +25,6 @@ const THREAD_ACTIONS = new Set([
   "fork-session",
   "workspace",
   "session-settings",
-  // Bench Mode's alternate path (the calm-by-default plan): the composer pill
-  // hides in Simple, so the menu item is the level-independent toggle.
-  "toggle-benchmark-mode",
   "clear-conversation",
   // The transfer group collapsed behind one drill-down: the raw
   // export/copy actions live in exportModal, not the shared menus.
@@ -239,7 +236,7 @@ describe("export drill-down", () => {
     }
   });
 
-  it("Full Access, System Prompt…, and Compact Conversation are unconditional menu rows", () => {
+  it("Full Access and System Prompt… are unconditional menu rows", () => {
     // The interface-level split is gone: the thread tree renders every leaf at
     // the single level, so the danger composition and the operator long-tail
     // ops must not disappear behind any level gate.
@@ -247,12 +244,14 @@ describe("export drill-down", () => {
     const simple = flattenedThreadActions();
     expect(simple).toContain("full-access");
     expect(simple).toContain("open-system-prompt-modal");
-    expect(simple).toContain("compact-session");
+    // Compaction is not a menu row: the context window's "Compact now" is the
+    // desktop door, beside the pressure reading that motivates it.
+    expect(simple).not.toContain("compact-session");
     state.uiLevel = "advanced";
     const advanced = flattenedThreadActions();
     expect(advanced).toContain("full-access");
     expect(advanced).toContain("open-system-prompt-modal");
-    expect(advanced).toContain("compact-session");
+    expect(advanced).not.toContain("compact-session");
     state.uiLevel = "simple";
   });
 });

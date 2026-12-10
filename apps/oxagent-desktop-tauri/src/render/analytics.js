@@ -5,9 +5,9 @@
 //     /usage-stats) and the interactive run telemetry (GET /agent-analytics).
 //     This is the default view: "how were my agent runs going" is the question
 //     the tab is opened for. The rollup's estimated-cost fields stay
-//     server-side and deliberately render nowhere: list-price estimates read
-//     as billed cost next to provider dashboards, and the models in use
-//     resolve no price at all.
+//     server-side and render nowhere — in this view or any other: a list-price
+//     estimate is not what a provider bills, so the app reports tokens, cache
+//     rate, and time instead.
 //   • Benchmarks — the OxMark side: the 4-card score dashboard (GET
 //     /benchmark-analytics), the pivot explorer (POST
 //     /benchmark-analytics/pivot), and the all-runs explorer (paged through

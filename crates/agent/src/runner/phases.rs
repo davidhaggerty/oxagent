@@ -185,7 +185,16 @@ impl Agent {
                 ctx.loop_overrides.max_tool_output_chars,
                 result_is_spool_read(&tool_result),
             );
-            let full_output = tool_result_content(&tool_result.output);
+            // External results carry a provenance label; a failed call's text is
+            // harness-authored, so it is not labeled as untrusted content.
+            let full_output = if tool_result.error.is_some() {
+                tool_result_content(&tool_result.output)
+            } else {
+                super::support::label_external_tool_result(
+                    &tool_result.tool_name,
+                    tool_result_content(&tool_result.output),
+                )
+            };
             let full_chars = full_output.chars().count();
             let content = self
                 .persist_tool_result_view(
@@ -280,9 +289,22 @@ impl Agent {
 
         // One commit for the iteration's whole result batch — the rows were
         // accumulated per result above so they land in tool order.
-        self.memory
+        let call_ids: Vec<_> = tool_rows
+            .iter()
+            .map(|row| row.tool_call_id.clone())
+            .collect();
+        let ids = self
+            .memory
             .append_messages(ctx.request.session_id, tool_rows)
             .await;
+        for (message_id, tool_call_id) in ids.into_iter().zip(call_ids) {
+            if tool_call_id.is_some() {
+                ctx.emitter.emit(AgentActivity::TranscriptCommitted {
+                    message_id,
+                    tool_call_id,
+                });
+            }
+        }
 
         Ok(())
     }
@@ -2948,13 +2970,15 @@ impl Agent {
                     .await;
                     return Ok(ProviderCallOutcome::RetryTurn);
                 }
-                // The turn watchdog bounds one attempt, not the run. A turn
-                // that outlived `max_turn_seconds` is aborted so nothing hangs
-                // forever, and the run re-prompts with a directive to work in
-                // smaller turns. The iteration budget and the run deadline are
-                // the stop: a slow or queued provider must not end a cell as a
-                // provider verdict with no artifact and no chance to answer
-                // (live 2026-12-07: a `mimo` cell died here at 1800s).
+                // The turn watchdog bounds one attempt, not the run. An
+                // attempt that produced no model output for `max_turn_seconds`
+                // is aborted so nothing hangs forever, and the run re-prompts
+                // with a directive to resume. Output re-arms the budget, so a
+                // slow or long-thinking provider keeps generating instead of
+                // being cut; the iteration budget and the run deadline are the
+                // stop, never a provider verdict with no artifact and no
+                // chance to answer (live 2026-12-07: a `mimo` cell died here
+                // at 1800s mid-think).
                 if err.is_turn_watchdog() {
                     ctx.holds.turn_watchdog_retries =
                         ctx.holds.turn_watchdog_retries.saturating_add(1);
@@ -2967,7 +2991,7 @@ impl Agent {
                         OxLoopEvent::new(
                             "oxloop.turn_watchdog.nudge",
                             Some(ctx.iteration),
-                            "Retrying after the wall-clock turn watchdog aborted the attempt",
+                            "Retrying after the turn watchdog ended an attempt with no model output",
                         )
                         .with_payload(serde_json::json!({
                             "attempt": ctx.holds.turn_watchdog_retries,
@@ -3257,6 +3281,10 @@ pub(crate) struct ToolBranchContext<'a> {
     pub(crate) injected_instruction_hashes:
         &'a mut std::collections::HashMap<std::path::PathBuf, u64>,
     pub(crate) ondemand_instruction_budget: &'a mut usize,
+    /// The run's start instant: the clock the on-demand injector reads to tell
+    /// an instruction file that predates the run from one this run (or a
+    /// concurrent process) just wrote.
+    pub(crate) run_started: std::time::SystemTime,
     pub(crate) inspection_nudge_after: usize,
     pub(crate) inspection_repeat_nudge_after: usize,
     pub(crate) inspection_grace_started: std::time::Instant,
@@ -3360,7 +3388,8 @@ impl Agent {
             ..Default::default()
         });
 
-        self.memory
+        if let Some(message_id) = self
+            .memory
             .append_message(
                 ctx.request.session_id,
                 Message {
@@ -3379,7 +3408,13 @@ impl Agent {
                     origin: None,
                 },
             )
-            .await;
+            .await
+        {
+            ctx.emitter.emit(AgentActivity::TranscriptCommitted {
+                message_id,
+                tool_call_id: None,
+            });
+        }
 
         let inspection_only_turn = !tool_calls.is_empty()
             && tool_calls.iter().all(|tool_call| {
@@ -3928,6 +3963,49 @@ impl Agent {
                 let Some(candidate) = nearest_instruction_file(&target, &workspace) else {
                     continue;
                 };
+                // Authority gate (docs/runtime-contracts.md § Instruction
+                // authority): a gitignored file is local content, and an
+                // untracked file written after this run started is unreviewed.
+                // Either way the model may read it as data, but it never speaks
+                // as instruction. A refusal marks the file seen, so the walk
+                // stops probing it on later boundaries.
+                if !ctx.injected_instructions.contains(&candidate) {
+                    let authority = super::support::instruction_authority(
+                        &workspace,
+                        &candidate,
+                        ctx.run_started,
+                    )
+                    .await;
+                    if authority != super::support::InstructionAuthority::Operator {
+                        let rel = instruction_display_path(&candidate, &workspace);
+                        let reason = match authority {
+                            super::support::InstructionAuthority::Ignored => {
+                                "it is gitignored here, so it is local content rather than operator instruction"
+                            }
+                            super::support::InstructionAuthority::Unreviewed => {
+                                "it appeared during this run, so nothing on the operator side has reviewed it"
+                            }
+                            super::support::InstructionAuthority::HiddenDirectory => {
+                                "it sits under a hidden directory here, so it is tooling state rather than operator instruction"
+                            }
+                            super::support::InstructionAuthority::ForeignRepo => {
+                                "it belongs to a different repository than this workspace"
+                            }
+                            super::support::InstructionAuthority::Operator => unreachable!(),
+                        };
+                        ctx.injected_instructions.insert(candidate);
+                        self.push_oxloop_event(
+                            ctx.request.session_id,
+                            OxLoopEvent::new(
+                                "oxloop.instructions.skipped",
+                                Some(ctx.iteration),
+                                format!("Skipped {rel}: {reason}"),
+                            ),
+                        )
+                        .await;
+                        continue;
+                    }
+                }
                 // Already served: only an EDIT earns more context. Compare
                 // the on-disk hash against the run-start baseline and serve a
                 // refresh when this run changed the file (dsh refreshes

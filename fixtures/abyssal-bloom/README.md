@@ -1,6 +1,11 @@
 # Abyssal Bloom fixture
 
-This workspace starts with only these instructions, a `.gitignore`, and the pinned Three.js r169 module, its optional matching OrbitControls addon, and license notices. Put `abyssal-bloom.html` at the workspace root. Do not edit `vendor/` or load external assets. Use local module paths, for example:
+This workspace starts with only these instructions, a `.gitignore`, and the
+pinned Three.js r187 build: `vendor/three.module.js` plus the
+`vendor/three.core.js` core module it re-exports (both files must stay there),
+its optional matching OrbitControls addon, and license notices. Put
+`abyssal-bloom.html` at the workspace root. Do not edit `vendor/` or load
+external assets. Use local module paths, for example:
 
 ```html
 <script type="importmap">

@@ -26,7 +26,6 @@ import {
   getComposingSlashCommand,
   getComposingSlashLabel,
   midRunSendBehavior,
-  getBenchmarkMode,
   approvalsForSession,
   chat,
   humanDuration,
@@ -53,7 +52,7 @@ import { createScrollPin, DEFAULT_NEAR_BOTTOM_PX, isScrollIntentKey } from "../s
 import { createReadingAnchor, ANCHOR_DRIFT_EPSILON_PX } from "../state/reading-anchor.js";
 import { absoluteHistoryLength, absoluteIndexOf, messageAtIndex } from "../state/history-window.js";
 import { isRunStalled } from "../state/run-watch.js";
-import { guardTranscriptRepaint } from "../transcript-repaint.js";
+import { guardTranscriptRepaint, noteTranscriptPaint } from "../transcript-repaint.js";
 import { isRunDismissed } from "../state/run-dismissals.js";
 import { isAutoDerivedWorkspace } from "./nav.js";
 import { icon, loadingSpinner } from "../lib/icons.js";
@@ -75,7 +74,6 @@ import { renderAnsiToHtml } from "../lib/ansi.js";
 import { swarmHint, swarmReadiness, swarmBanner, swarmEmptyNudge, planModeToggle, agentsPill, chatSubagentsStrip, wavesBlock } from "./swarm.js";
 import { runViewActive, delegationMirrorLive } from "../state/run-view.js";
 import { sidePanelVisible } from "../state/side-panel.js";
-import { benchmarkModeHint } from "./benchmark-mode.js";
 import { goalModeToggle } from "./goal-mode.js";
 import { routerBanner } from "./router.js";
 import { skillsTab } from "./skills.js";
@@ -701,6 +699,10 @@ export function renderTranscript({ full = false } = {}) {
   if (!full && state.streaming?.sessionId === state.selectedSessionId) {
     const bubble = section.querySelector('[data-tkey="live-bubble"]');
     if (bubble) {
+      // The fast path returns before the section-level guard below, so feed the
+      // paint-pressure clock here: a run's deltas are exactly the repaint load
+      // whose stale surfaces the lull rebuild exists to discard.
+      noteTranscriptPaint(section);
       patchStreamingBubble(bubble);
       // A mid-stream phase flip (thinking → responding → running <tool>)
       // must reach the composer's run activity strip without widening this
@@ -1624,9 +1626,9 @@ function bannerRunDetail(status, run) {
   return ended ? `Ended ${ended}.` : "";
 }
 
-/// Operator-driven context compaction moved into the thread overflow menu
-/// ("Compact Conversation…" in threadMenuItems) so the header stays clean —
-/// the run-active gate now lives in the compact-session action handler.
+/// Context compaction lives in the context window behind the composer's
+/// gauge — the surface that shows the pressure that motivates it — never the
+/// header; the run-active gate sits in the compact-session handler.
 
 // Composer action-button enable gates — the single source of truth shared by
 // the template (render time) and syncComposerSendState (typing time), so the
@@ -1799,7 +1801,6 @@ function chatTab() {
   const composerClass = launchArmed && !busy
     ? "composer centered composer--swarm"
     : "composer centered";
-  const benchOn = getBenchmarkMode(state.selectedSessionId);
   const composing = getComposingSlashCommand(state.selectedSessionId);
   const composingLabel = getComposingSlashLabel(state.selectedSessionId);
   // The one action pill's run kind — the footer's whole send/stop surface
@@ -1821,9 +1822,7 @@ function chatTab() {
     ? "Swarm goal — the picked model plans, worker children execute"
     : autoArmed
       ? "Message OxAgent — Auto picks the best brain for this turn, then pins it"
-      : benchOn
-        ? "Message OxAgent — Bench mode: author, run, and analyze benchmarks"
-        : session ? "Message OxAgent" : "Message OxAgent — a new thread starts on send";
+      : session ? "Message OxAgent" : "Message OxAgent — a new thread starts on send";
   const sendLabel = runKind ? "Send" : launchArmed ? "Launch swarm" : editing ? "Resend" : "Send";
   // While the Progress HUD is open it owns the chat's top-right corner — the
   // float host (z 80+) paints above the goal overlay's grid cell (z 40), and
@@ -1863,7 +1862,6 @@ function chatTab() {
         ${attachmentTiles()}
         ${!busy ? parkedGoalHint(state.selectedSessionId, goalForSession(state.selectedSessionId)) : ""}
         ${launchArmed && !busy ? swarmHint(state.selectedSessionId) : ""}
-        ${!busy ? benchmarkModeHint(state.selectedSessionId) : ""}
       </div>
       <div class="composer-input-row" data-node-key="composer-input-row">
         <span class="composer-prompt" aria-hidden="true">❯</span>
@@ -1982,7 +1980,8 @@ function cellPersistedRowsHtml(messages, sessionId) {
   if (memo.messages === messages && memo.sessionId === sessionId && memo.theme === state.theme) {
     return memo.html;
   }
-  const html = transcriptBlocksHtml(historyBlocks(messages), {
+  const { blocks } = cellTranscriptComposition(messages, null);
+  const html = transcriptBlocksHtml(blocks, {
     theme: state.theme,
     session: sessionId,
   });
@@ -1990,12 +1989,65 @@ function cellPersistedRowsHtml(messages, sessionId) {
   return html;
 }
 
+// A tool result belongs to the assistant call preceding it, not the newest
+// result with that provider ID (providers can reuse call_0 on the next turn).
+export function cellTranscriptComposition(messages, stream) {
+  const calls = new Map();
+  const results = new Map();
+  for (const message of messages) {
+    const emitted = message.tool_calls?.length ? message.tool_calls : message.tool_call ? [message.tool_call] : [];
+    for (const call of emitted) calls.set(call.id, call);
+    if (message.role === "tool" && calls.has(message.tool_call_id)) {
+      results.set(calls.get(message.tool_call_id), message);
+    }
+  }
+  const blocks = historyBlocks(messages, { resultsById: new Map() });
+  const covered = new Map();
+  const assistantIds = new Map();
+  for (const row of stream?.events || []) {
+    if ((row.kind === "text" || row.kind === "reasoning") && row.messageId != null) {
+      assistantIds.set(row.attempt, row.messageId);
+    }
+  }
+  const liveCalls = new Map();
+  for (const row of stream?.events || []) {
+    if (row.kind !== "tool") continue;
+    const id = row.assistantMessageId ?? assistantIds.get(row.attempt);
+    if (id == null) continue;
+    const ids = liveCalls.get(id) || new Set();
+    ids.add(row.toolCallId);
+    liveCalls.set(id, ids);
+  }
+  const ownedBlocks = blocks.filter((block) => {
+    if (block.kind === "tool") {
+      block.result = results.get(block.toolCall);
+      if (block.result?.id != null) covered.set(block.result.id, new Set(["tool"]));
+      // A saved tool request is not a saved result. Prefer the live row to
+      // an unresolved placeholder, including when its completion is in flight.
+      return block.result || !liveCalls.get(messages[block.messageIndex]?.id)?.has(block.toolCall.id);
+    }
+    if (block.message?.id == null) return true;
+    const kinds = new Set();
+    if (block.kind === "message" && block.message.role === "assistant") kinds.add("text");
+    if ((block.kind === "message" || block.kind === "reasoning") && reasoningTextOf(block.message)) {
+      kinds.add("reasoning");
+    }
+    covered.set(block.message.id, kinds);
+    return true;
+  });
+  const tail = stream?.events?.filter((row) =>
+    (row.kind === "tool" && !row.done) || !covered.get(row.messageId)?.has(row.kind));
+  return { blocks: ownedBlocks, tail };
+}
+
 /// The live tail of a watched cell — the SAME bubble the chat pane draws for a
 /// running turn, keyed the same way, so a cell being watched reads exactly like a
 /// thread being watched. Derived from the cell's own stream, never from
 /// `state.streaming`: the chat pane's live bubble belongs to the viewed thread.
-function cellLiveTailHtml(stream) {
+function cellLiveTailHtml(stream, tail) {
   if (!stream) return "";
+  if (stream.events?.length && tail?.length === 0) return "";
+  if (tail && tail.length !== stream.events.length) stream = { ...stream, events: tail };
   const alive = activeStreamStatus(stream.status);
   if (!alive && !stream.content && !(stream.events || []).length) return "";
   return `<article class="message assistant streaming" data-tkey="live-bubble">${streamingBubbleContent(stream)}</article>`;
@@ -2013,14 +2065,17 @@ function cellTranscriptSection() {
   if (transcript.pending) {
     // The cell's session does not exist until the runner reaches it — say that,
     // rather than showing a load failure for a cell that simply has not started.
-    return `<p class="empty">This cell has not started yet — its transcript opens here the moment it does.</p>`;
+    return `<p class="empty">${transcript.samples > 1 ? "This sample has no transcript yet." : "This cell has not started yet — its transcript opens here the moment it does."}</p>`;
   }
   if (transcript.error) {
     return `<p class="empty">Couldn't load this cell's transcript — ${esc(transcript.error)}</p>`;
   }
   const live = benchTranscriptStream();
-  const tail = cellLiveTailHtml(live);
-  const rows = transcript.messages.length ? cellPersistedRowsHtml(transcript.messages, transcript.sessionId) : "";
+  const composition = live ? cellTranscriptComposition(transcript.messages, live) : null;
+  const tail = cellLiveTailHtml(live, composition?.tail);
+  const rows = composition
+    ? transcriptBlocksHtml(composition.blocks, { theme: state.theme, session: transcript.sessionId })
+    : (transcript.messages.length ? cellPersistedRowsHtml(transcript.messages, transcript.sessionId) : "");
   // The run ended (the reducer finalized its stream) but the cell's own re-read
   // has not returned yet: say so rather than letting the last answer vanish for
   // the couple of seconds the read takes.
@@ -2062,6 +2117,12 @@ function cellTranscriptTab() {
     : liveness === "reconnecting"
       ? `<span class="pill cell-transcript-reconnecting">reconnecting live feed…</span>`
       : "";
+  const selected = Number(transcript?.sessionId?.match(/:s(\d+)$/)?.[1]);
+  const samples = transcript?.samples > 1
+    ? `<div class="chat-controls" role="group" aria-label="Sample transcripts">${Array.from({ length: transcript.samples }, (_, index) =>
+        `<button type="button" class="btn small${index === selected ? " primary" : ""}" aria-pressed="${index === selected}" data-action="switch-benchmark-sample" data-index="${index}">Sample ${index + 1}</button>`,
+      ).join("")}</div>`
+    : "";
   return `<header class="chat-header centered">
       <div class="chat-heading">
         <h2 class="chat-title">${esc(title)}</h2>
@@ -2069,7 +2130,7 @@ function cellTranscriptTab() {
       </div>
       <div class="chat-controls">${watching}<button type="button" data-action="back-to-lab">← Back to ${backLabel()}</button></div>
     </header>
-    <section id="transcript" class="transcript transcript-benchmarks" data-bench-cell="true">${cellTranscriptSection()}</section>${liveness === "live" ? runActivityStrip(transcript?.sessionId || "") : ""}`;
+    ${samples}<section id="transcript" class="transcript transcript-benchmarks" data-bench-cell="true">${cellTranscriptSection()}</section>${liveness === "live" ? runActivityStrip(transcript?.sessionId || "") : ""}`;
 }
 
 // The (session, title, meta, liveness) of the pane currently painted in full. A
@@ -3375,13 +3436,11 @@ export function streamingUsageLine(u) {
   if (u.retries > 0) {
     bits.push(`retried ${u.retries}×`);
   }
-  // Spend beside the cache fact — priced by the emit site's [cost]
-  // resolution. Partial pricing renders a floor (trailing +); no priced
-  // call renders nothing (absence, never $0).
-  if (u.costUsd != null && u.pricedCalls > 0) {
-    const floor = u.pricedCalls < u.calls ? "+" : "";
-    bits.push(`$${u.costUsd.toFixed(4)}${floor}`);
-  }
+  // No spend figure. The only number this surface could print is a list-price
+  // estimate, and the harness cannot know what the provider actually bills
+  // (peak tiers, cache-write premiums, plan quotas, free models) — so the line
+  // keeps the measured facts, tokens and cache rate, and leaves money to the
+  // provider's own dashboard.
   const breakdown = [
     `prompt ${formatTokens(u.prompt)}`,
     `completion ${formatTokens(u.completion)}`,

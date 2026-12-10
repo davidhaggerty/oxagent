@@ -24,7 +24,7 @@
 use std::collections::{hash_map::DefaultHasher, VecDeque};
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -437,11 +437,7 @@ pub fn unservable_import(
                 if specifier.to_ascii_lowercase().contains("favicon") {
                     continue;
                 }
-                let candidate = if specifier.starts_with("../") {
-                    page_dir.join(&specifier)
-                } else {
-                    page_dir.join(specifier.trim_start_matches("./"))
-                };
+                let candidate = resolve_local(&page_dir, &specifier);
                 if !workspace.join(&candidate).is_file() {
                     return Some(format!(
                         "the page imports {specifier}, which is not in the workspace — \
@@ -481,6 +477,92 @@ pub fn unservable_import(
         }
     }
     None
+}
+
+/// Where a local specifier lands, relative to the document that names it.
+fn resolve_local(page_dir: &Path, specifier: &str) -> PathBuf {
+    if specifier.starts_with("../") {
+        page_dir.join(specifier)
+    } else {
+        page_dir.join(specifier.trim_start_matches("./"))
+    }
+}
+
+/// A workspace-relative path with `.`/`..` resolved lexically, or `None` when it
+/// climbs out of the workspace. A capture stores the path it will serve back, so
+/// a page under `src/` that imports `../vendor/three.js` contributes
+/// `vendor/three.js` and not a path with a `..` in it.
+fn normalize_relative(path: &Path) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => parts.push(part.to_string_lossy().replace('\\', "/")),
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// The local files a document names, resolved to workspace-relative paths:
+/// module specifiers, `src=`/`href=` references and import-map targets, scanned
+/// line by line the same way [`unservable_import`] reads them. Files that do not
+/// exist are left out — that function is the diagnostic for those.
+///
+/// This is the "must travel with the page" list a capture needs: a viewer that
+/// stores the HTML but not the library it imports shows a blank pane.
+pub fn local_dependencies(workspace: &Path, body: &str, page: &str) -> Vec<String> {
+    let page_dir = Path::new(page)
+        .parent()
+        .unwrap_or(Path::new(""))
+        .to_path_buf();
+    let lower_page = page.to_ascii_lowercase();
+    let document = lower_page.ends_with(".html") || lower_page.ends_with(".htm");
+    let mut inside_importmap = false;
+    let mut found: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let lower = line.to_ascii_lowercase();
+        let carries_specifiers = if document {
+            if lower.contains("<script") && lower.contains("importmap") {
+                inside_importmap = true;
+            }
+            inside_importmap
+                || lower.contains(" from ")
+                || lower.contains("import")
+                || lower.contains("src=")
+                || lower.contains("href=")
+        } else {
+            // A source file names its siblings on an import, a require, or a
+            // `url(...)`; prose in a comment is not a dependency worth budget.
+            lower.contains("import")
+                || lower.contains(" from ")
+                || lower.contains("require")
+                || lower.contains("url(")
+        };
+        if carries_specifiers {
+            for specifier in quoted_local_specifiers(line) {
+                if specifier.to_ascii_lowercase().contains("favicon") {
+                    continue;
+                }
+                let candidate = resolve_local(&page_dir, &specifier);
+                if !workspace.join(&candidate).is_file() {
+                    continue;
+                }
+                if let Some(path) = normalize_relative(&candidate) {
+                    found.push(path);
+                }
+            }
+        }
+        if document && lower.contains("</script>") {
+            inside_importmap = false;
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// The `http(s)` specifiers a single line quotes.
@@ -1043,6 +1125,52 @@ import * as THREE from 'three';
         let html = "<html><body><!-- palette notes: ./docs/missing.md --><p>hi</p></body></html>";
         std::fs::write(workspace.path().join("page.html"), html).unwrap();
         assert!(unservable_import(workspace.path(), html, "page.html", &[]).is_none());
+        assert!(local_dependencies(workspace.path(), html, "page.html").is_empty());
+    }
+
+    #[test]
+    fn local_dependencies_normalizes_a_parent_hop() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+        std::fs::write(workspace.path().join("three.js"), "").unwrap();
+        let body = "<script type=\"module\">import '../three.js';</script>";
+        assert_eq!(
+            local_dependencies(workspace.path(), body, "src/page.html"),
+            vec!["three.js".to_string()],
+            "a parent hop resolves to the path the capture stores and serves"
+        );
+        assert_eq!(
+            local_dependencies(
+                workspace.path(),
+                "<p>import '../../escape.js'</p>",
+                "src/page.html"
+            ),
+            Vec::<String>::new(),
+            "a path above the workspace is not a dependency the capture can carry"
+        );
+    }
+
+    #[test]
+    fn local_dependencies_lists_the_files_a_page_loads() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::write(workspace.path().join("three.js"), "").unwrap();
+        std::fs::create_dir_all(workspace.path().join("src")).unwrap();
+        std::fs::write(workspace.path().join("src/main.js"), "").unwrap();
+        let body = concat!(
+            "<script type=\"importmap\">{\"imports\":{\"three\":\"./three.js\"}}</script>\n",
+            "<script type=\"module\">import './src/main.js';</script>"
+        );
+        assert_eq!(
+            local_dependencies(workspace.path(), body, "page.html"),
+            vec!["src/main.js".to_string(), "three.js".to_string()],
+            "an import-map target and a module specifier are both dependencies"
+        );
+        std::fs::remove_file(workspace.path().join("three.js")).unwrap();
+        assert_eq!(
+            local_dependencies(workspace.path(), body, "page.html"),
+            vec!["src/main.js".to_string()],
+            "a missing file is unservable_import's report, not a dependency to carry"
+        );
     }
 
     #[test]

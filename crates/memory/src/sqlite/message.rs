@@ -26,11 +26,12 @@ impl SqliteMemoryStore {
         read_held_message_refs(&conn, limit)
     }
 
-    pub fn append_message(&self, session_id: &SessionId, message: &Message) -> Result<()> {
+    pub fn append_message(&self, session_id: &SessionId, message: &Message) -> Result<i64> {
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(sqlite_err)?;
         ensure_session_exists(&tx, session_id, &message.timestamp)?;
         insert_message(&tx, session_id, message)?;
+        let id = tx.last_insert_rowid();
         // Bump the session's `updated_at` in the same transaction so list views
         // reorder without a second commit. Folding this in halves the write
         // count on the hottest path (every message append in the agent loop).
@@ -38,7 +39,8 @@ impl SqliteMemoryStore {
             .map_err(sqlite_err)?
             .execute(params![timestamp_string(&message.timestamp), session_id])
             .map_err(sqlite_err)?;
-        tx.commit().map_err(sqlite_err)
+        tx.commit().map_err(sqlite_err)?;
+        Ok(id)
     }
 
     /// The per-iteration batch: every tool-result row of one iteration in a
@@ -47,15 +49,21 @@ impl SqliteMemoryStore {
     /// `append_message`'s shape; batching them is what bounds the commit
     /// count by the iteration, not by the tool-call count, so the WAL stops
     /// rewriting the same pages once per tiny transaction.
-    pub fn append_messages(&self, session_id: &SessionId, messages: &[Message]) -> Result<()> {
+    pub fn append_messages(
+        &self,
+        session_id: &SessionId,
+        messages: &[Message],
+    ) -> Result<Vec<i64>> {
         let Some(first) = messages.first() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let mut conn = self.conn()?;
         let tx = conn.transaction().map_err(sqlite_err)?;
         ensure_session_exists(&tx, session_id, &first.timestamp)?;
+        let mut ids = Vec::with_capacity(messages.len());
         for message in messages {
             insert_message(&tx, session_id, message)?;
+            ids.push(tx.last_insert_rowid());
         }
         // List views order by the newest row, so the batch touches with the
         // last message's timestamp — the same value the per-row path leaves.
@@ -66,7 +74,8 @@ impl SqliteMemoryStore {
                 session_id
             ])
             .map_err(sqlite_err)?;
-        tx.commit().map_err(sqlite_err)
+        tx.commit().map_err(sqlite_err)?;
+        Ok(ids)
     }
 
     pub fn read_messages(&self, session_id: &SessionId) -> Result<Vec<Message>> {

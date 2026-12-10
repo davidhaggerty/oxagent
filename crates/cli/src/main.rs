@@ -108,7 +108,7 @@ struct Cli {
     verbose: bool,
 
     /// Skip confirmation prompts (answer yes). For non-interactive / scripted
-    /// / agentic use — destructive commands run without asking.
+    /// / agentic use. Actions requiring one-time operator consent are declined.
     #[arg(short = 'y', long = "yes", global = true)]
     yes: bool,
 }

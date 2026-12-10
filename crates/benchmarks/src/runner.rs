@@ -543,12 +543,69 @@ impl<'a> LiveCellGuard<'a> {
         }
         Self { live, ordinal }
     }
+
+    fn set_active_sample(&self, session_id: &str) {
+        if let Ok(mut entries) = self.live.0.lock() {
+            if let Some((_, entry)) = entries
+                .iter_mut()
+                .find(|(ordinal, _)| *ordinal == self.ordinal)
+            {
+                entry["sample_session_id"] = serde_json::json!(session_id);
+            }
+        }
+    }
 }
 
 impl Drop for LiveCellGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut entries) = self.live.0.lock() {
             entries.retain(|(ordinal, _)| *ordinal != self.ordinal);
+        }
+    }
+}
+
+/// Capture before the next sample resets the workspace. The artifact ID is an
+/// opaque key used by the existing manifest and ticketed Canvas readers.
+async fn capture_sample_artifact(
+    root: &std::path::Path,
+    run_id: &str,
+    artifact_id: &str,
+    workspace: &crate::PreparedWorkspace,
+    fixture_ref: Option<&str>,
+) -> bool {
+    let (root, run_id, artifact_id) = (
+        root.to_path_buf(),
+        run_id.to_owned(),
+        artifact_id.to_owned(),
+    );
+    let workspace_path = std::path::PathBuf::from(&workspace.workspace_path);
+    let base_revision = workspace.base_revision.clone();
+    let fixture_ref = fixture_ref.map(str::to_owned);
+    let capture = tokio::task::spawn_blocking(move || {
+        let files = crate::collect_changed_files_since(
+            &workspace_path.to_string_lossy(),
+            base_revision.as_deref(),
+        )?;
+        let fixtures = crate::artifacts::fixture_file_list(&workspace_path, fixture_ref.as_deref());
+        crate::artifacts::capture_cell_artifacts(
+            &root,
+            &run_id,
+            &artifact_id,
+            Some(&workspace_path),
+            &files,
+            &fixtures,
+        )
+    })
+    .await;
+    match capture {
+        Ok(Ok(_)) => true,
+        Ok(Err(error)) => {
+            tracing::warn!(error = %error, "benchmark artifact capture failed");
+            false
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "benchmark artifact capture task failed");
+            false
         }
     }
 }
@@ -769,7 +826,7 @@ async fn execute_benchmark_run(
                 );
                 // Registered for the whole cell so the run's live-progress
                 // metadata can name every cell in flight, not just one.
-                let _live = LiveCellGuard::register(
+                let live_cell = LiveCellGuard::register(
                     live_ref,
                     ordinal,
                     serde_json::json!({
@@ -919,6 +976,7 @@ async fn execute_benchmark_run(
                 // sample's finished answer). The cell passes when a majority of
                 // samples pass. For k=1 this reduces to the original single-shot path.
                 let mut sample_outcomes: Vec<SampleOutcome> = Vec::new();
+                let mut sample_executions = Vec::new();
                 // The last successfully scored BenchmarkTaskRun from the sample loop;
                 // used as the base for the cell's final task_run (its metadata,
                 // token counts, receipt_id, etc. carry forward, with `passed` and
@@ -1022,7 +1080,22 @@ async fn execute_benchmark_run(
                     } else {
                         execution_session_id.clone()
                     };
+                    live_cell.set_active_sample(&sample_session_id);
+                    let artifact_id = if sample_count > 1 {
+                        uuid::Uuid::new_v4().to_string()
+                    } else {
+                        format!("{}:{}:{}", run_id_ref, target, task.name)
+                    };
+                    let capture_artifact = || async {
+                        match (ctx.artifacts_root.as_deref(), prepared_workspace.as_ref()) {
+                            (Some(root), Some(workspace)) => capture_sample_artifact(
+                                root, run_id_ref, &artifact_id, workspace, task.fixture_ref.as_deref(),
+                            ).await.then_some(artifact_id.as_str()),
+                            _ => None,
+                        }
+                    };
                     let sample_cancellation = cell_cancellation.child_token();
+
                     let invocation = ctx.invoker.process_benchmark_message(
                             sample_session_id.clone(),
                             &prompt,
@@ -1050,6 +1123,10 @@ async fn execute_benchmark_run(
                     let (selected, mut response) = match tokio::time::timeout(task_timeout, &mut invocation).await {
                         Ok(Ok(result)) => result,
                         Ok(Err(error)) => {
+                            sample_executions.push(serde_json::json!({
+                                "index": sample_idx, "session_id": sample_session_id,
+                                "artifact_id": capture_artifact().await,
+                            }));
                             sample_outcomes.push(SampleOutcome {
                                 passed: false,
                                 failure_category: Some(FAILURE_CATEGORY_ERROR.to_string()),
@@ -1070,64 +1147,10 @@ async fn execute_benchmark_run(
                             if tokio::time::timeout(std::time::Duration::from_secs(5), &mut invocation).await.is_err() {
                                 tracing::warn!(session = %sample_session_id, "benchmark sample did not acknowledge deadline cancellation");
                             }
-                            // A timed-out cell still owns real filesystem work in its
-                            // isolated workspace; capture it before `continue` skips
-                            // the receipt/artifact collection on the success path.
-                            if let Some(workspace) = &prepared_workspace {
-                                let collect_workspace = workspace.workspace_path.clone();
-                                let base_revision = workspace.base_revision.clone();
-                                let changed_files = tokio::task::spawn_blocking(move || {
-                                    crate::collect_changed_files_since(
-                                        &collect_workspace,
-                                        base_revision.as_deref(),
-                                    )
-                                })
-                                .await
-                                .ok()
-                                .and_then(|result| result.ok())
-                                .unwrap_or_default();
-                                if let Some(artifacts_root) = ctx.artifacts_root.clone() {
-                                    if !changed_files.is_empty() {
-                                        let capture_run = run_id_ref.to_string();
-                                        let capture_cell = format!("{}:{}:{}", run_id_ref, target, task.name);
-                                        let capture_workspace = std::path::PathBuf::from(&workspace.workspace_path);
-                                        let capture_files = changed_files.clone();
-                                        let capture_fixture_ref = task.fixture_ref.clone();
-                                        let captured = tokio::task::spawn_blocking(move || {
-                                            // The fixture's files travel with the
-                                            // artifact: a page that imports its
-                                            // vendored library is only viewable
-                                            // if the bytes sit beside it.
-                                            let fixtures = crate::artifacts::fixture_file_list(
-                                                &capture_workspace,
-                                                capture_fixture_ref.as_deref(),
-                                            );
-                                            crate::artifacts::capture_cell_artifacts(
-                                                &artifacts_root,
-                                                &capture_run,
-                                                &capture_cell,
-                                                Some(&capture_workspace),
-                                                &capture_files,
-                                                &fixtures,
-                                            )
-                                        })
-                                        .await;
-                                        match captured {
-                                            Ok(Ok(manifest)) => tracing::warn!(
-                                                run_id = %run_id_ref,
-                                                task = task.name,
-                                                files = manifest.files.len(),
-                                                "captured artifacts for a timed-out benchmark cell"
-                                            ),
-                                            otherwise => tracing::warn!(
-                                                run_id = %run_id_ref,
-                                                task = task.name,
-                                                "artifact capture after timeout failed: {otherwise:?}"
-                                            ),
-                                        }
-                                    }
-                                }
-                            }
+                            sample_executions.push(serde_json::json!({
+                                "index": sample_idx, "session_id": sample_session_id,
+                                "artifact_id": capture_artifact().await,
+                            }));
                             sample_outcomes.push(SampleOutcome {
                                 passed: false,
                                 failure_category: Some(FAILURE_CATEGORY_TIMEOUT.to_string()),
@@ -1215,51 +1238,6 @@ async fn execute_benchmark_run(
                                     "changed-file collection task panicked: {join_error}"
                                 ))
                             })??;
-                        if let Some(artifacts_root) = ctx.artifacts_root.clone() {
-                            let capture_root = artifacts_root;
-                            let capture_run = run_id_ref.to_string();
-                            let capture_cell = format!("{}:{}:{}", run_id_ref, target, task.name);
-                            let capture_workspace =
-                                std::path::PathBuf::from(&workspace.workspace_path);
-                            let capture_files = changed_files.clone();
-                            let capture_fixture_ref = task.fixture_ref.clone();
-                            let captured = tokio::task::spawn_blocking(move || {
-                                // Fixture files travel with the artifact so a
-                                // page's `./vendor/...` imports resolve beside it.
-                                let fixtures = crate::artifacts::fixture_file_list(
-                                    &capture_workspace,
-                                    capture_fixture_ref.as_deref(),
-                                );
-                                crate::artifacts::capture_cell_artifacts(
-                                    &capture_root,
-                                    &capture_run,
-                                    &capture_cell,
-                                    Some(&capture_workspace),
-                                    &capture_files,
-                                    &fixtures,
-                                )
-                            })
-                            .await;
-                            match captured {
-                                Ok(Ok(manifest)) => tracing::debug!(
-                                    run_id = %run_id_ref,
-                                    task = %task.name,
-                                    files = manifest.files.len(),
-                                    skipped = manifest.skipped.len(),
-                                    "captured benchmark cell artifacts"
-                                ),
-                                Ok(Err(error)) => tracing::warn!(
-                                    run_id = %run_id_ref,
-                                    task = %task.name,
-                                    "artifact capture failed: {error}"
-                                ),
-                                Err(join_error) => tracing::warn!(
-                                    run_id = %run_id_ref,
-                                    task = %task.name,
-                                    "artifact capture task panicked: {join_error}"
-                                ),
-                            }
-                        }
                         if let Some(receipt) = &mut receipt {
                             receipt.workspace_path = Some(workspace.workspace_path.clone());
                             receipt.branch_name = workspace.branch_name.clone();
@@ -1406,6 +1384,7 @@ async fn execute_benchmark_run(
                             }
                         }
                     }
+                    let captured_artifact = capture_artifact().await;
                     let mut scored = crate::score_response(
                         run_id_ref,
                         task,
@@ -1479,6 +1458,11 @@ async fn execute_benchmark_run(
                             .and_then(|origin| origin.as_str())
                             .map(str::to_string),
                     });
+                    sample_executions.push(serde_json::json!({
+                        "index": sample_idx, "session_id": sample_session_id,
+                        "artifact_id": captured_artifact, "receipt_id": scored.receipt_id,
+                        "passed": scored.passed, "failure_reason": scored.failure_reason,
+                    }));
                     // Keep the first scored task_run as the base for the cell.
                     if base_scored.is_none() {
                         base_scored = Some(scored);
@@ -1532,6 +1516,10 @@ async fn execute_benchmark_run(
                         })
                     }).collect::<Vec<_>>(),
                 });
+
+                if sample_count > 1 {
+                    scored.scoring_details["sample_executions"] = serde_json::json!(sample_executions);
+                }
 
                 fill_agent_facts(&mut scored, agent_facts);
                 stamp_cell_efficiency(ctx, &mut scored, base_thread.as_ref()).await?;

@@ -1,6 +1,6 @@
 [package]
 name = "oxagent-desktop-tauri"
-version = "0.5.1"
+version = "0.5.2"
 description = "OxAgent desktop shell"
 edition = "2021"
 rust-version = "1.96"
@@ -20,7 +20,7 @@ serde = { version = "1", features = ["derive"] }
 # raw_value: the SSE bridge forwards each event's `data` JSON to the webview
 # verbatim (Box<RawValue>) — validate without building a DOM tree, serialize
 # without re-rendering the text.
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 rfd = "0.15"
 # Clipboard paste-to-attach: decode the composer's base64 file payload.
 base64 = "0.22"

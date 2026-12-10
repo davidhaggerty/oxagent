@@ -7,6 +7,7 @@ import {
   isMissingPathError,
   projectDiffCacheKey,
 } from "./state/project-diff.js";
+import { notifyPanelScopeChanged, panelSessionId } from "./state/panel-session.js";
 import { showToast } from "./render/_internal.js";
 import { isViewableImagePath, isPlayableAudioPath } from "./render/project.js";
 import { base64ToBytes } from "./lib/base64.js";
@@ -335,8 +336,8 @@ export async function hydrateLoopPosture(sessionId) {
   }
 }
 
-/// The deferred hydration tail: benchmark-mode, temperature, reasoning
-/// effort, and the access mirrors feed only composer pills and modals —
+/// The deferred hydration tail: temperature, reasoning effort, and the access
+/// mirrors feed only composer pills and modals —
 /// nothing the operator can click within the first paint of a thread depends
 /// on them, so they settle after first paint (one parallel burst, then a
 /// chat-scoped render to land the pills).
@@ -344,7 +345,6 @@ function deferPillHydration(sessionId) {
   whenIdle(async () => {
     if (state.selectedSessionId !== sessionId) return;
     await Promise.allSettled([
-      hydrateBenchmarkMode(sessionId),
       hydrateLoopPosture(sessionId),
       hydrateOverride("temperatureOverrides", sessionId, getTemperature),
       hydrateOverride("reasoningOverrides", sessionId, getReasoningEffort),
@@ -461,7 +461,7 @@ export async function loadSession({ skeleton = true, paint = "full" } = {}) {
     // failed run on cold load — otherwise a restarted-gateway death reads as a
     // transcript that just stops mid-task with no explanation.
     state.lastRun = Array.isArray(oxloop.runs) && oxloop.runs.length ? oxloop.runs[0] : null;
-    // Durable per-run cost lines, keyed by each run's own answer row (the row
+    // Durable per-run usage lines, keyed by each run's own answer row (the row
     // its `final_message_id` names). The payload's runs are bounded (20), so this map stays
     // small; a run that produced no answer text carries no message_id and
     // contributes nothing rather than hanging its line on a neighbouring turn.
@@ -897,127 +897,6 @@ export async function setSessionSystemPrompt(sessionId, systemPrompt) {
     method: "PATCH",
     body: { system_prompt: systemPrompt },
   });
-}
-
-/* ─── Benchmark mode (the "Bench" composer pill) ───
- *
- * The mode is a system-prompt layer, not a dispatch path: ON pins the seeded
- * `benchmark-engineer` preset body as the session override (the same write
- * the System Prompt modal makes), OFF clears it — but only when the override
- * still IS the preset body. Both safety rules mirror `/benchmark-mode`
- * (runtime::slash): a custom override is never silently replaced (the toggle
- * confirms first) and never silently destroyed (off is a string-equality
- * clear). The pill's active state is hydrated by the same equality.
- */
-
-const BENCHMARK_PRESET_ID = "benchmark-engineer";
-
-/// Resolve the seeded preset body from the prompt catalog, loading the
-/// catalog lazily (it is otherwise fetched only when the Providers modal
-/// opens). Null when the preset is missing — callers surface the error.
-/// The miss path force-refetches once before giving up: a cached list
-/// (an empty array included — it is truthy) fetched from a since-replaced
-/// gateway must not poison every later toggle, so a miss reads the gateway's
-/// live catalog before declaring the preset gone.
-async function benchmarkPresetBody() {
-  let presets = state.promptPresets || await loadPromptPresets();
-  let body = (presets || []).find((p) => p.id === BENCHMARK_PRESET_ID)?.body || null;
-  if (!body) {
-    presets = await loadPromptPresets();
-    body = (presets || []).find((p) => p.id === BENCHMARK_PRESET_ID)?.body || null;
-  }
-  return body;
-}
-
-/// The session's current system-prompt override body (null when none) — the
-/// toggle's "don't silently clobber a custom prompt" probe.
-export async function currentSystemPromptOverride(sessionId) {
-  const override = await getSessionSystemPrompt(sessionId);
-  return override?.system_prompt || null;
-}
-
-/// Hydrate the benchmark-mode mirror: on iff the override body equals the
-/// seeded preset body. Best-effort like the plan-mode hydration beside it —
-/// a fetch failure leaves the mirror at its last known value. Never throws.
-export async function hydrateBenchmarkMode(sessionId) {
-  if (!sessionId) return;
-  try {
-    const [override, body] = await Promise.all([
-      getSessionSystemPrompt(sessionId),
-      benchmarkPresetBody().catch(() => null),
-    ]);
-    if (!state.benchmarkMode) state.benchmarkMode = {};
-    state.benchmarkMode[sessionId] = Boolean(body) && override?.system_prompt === body;
-  } catch {
-    /* leave existing mirror */
-  }
-}
-
-/// Turn benchmark mode ON: pin the seeded preset body as the session's
-/// system-prompt override. The caller is responsible for the custom-override
-/// confirm (see the toggle handler) — this writes unconditionally, the
-/// desktop equivalent of an explicit `/benchmark-mode on`.
-export async function enableBenchmarkMode(sessionId) {
-  const body = await benchmarkPresetBody();
-  if (!body) {
-    throw new Error(`The ${BENCHMARK_PRESET_ID} preset is missing from the prompt catalog — the gateway may be stale or pointed at an older build; restart it (cargo build --release -p oxagent && gateway start), re-run npm run prepare:gateway for the desktop app, and check the gateway URL.`);
-  }
-  await setSessionSystemPrompt(sessionId, body);
-  return body;
-}
-
-const benchPriorKey = (sessionId) => `oxagent.benchPrior.${sessionId}`;
-
-/// Snapshot the operator's custom system-prompt override just before Bench
-/// mode replaces it, so turning Bench off restores the session to where it
-/// was instead of leaving it prompt-less. localStorage keeps the snapshot
-/// across app restarts (the override itself lives server-side).
-export function snapshotBenchPrior(sessionId, body) {
-  try {
-    localStorage.setItem(benchPriorKey(sessionId), body);
-  } catch {
-    /* storage unavailable — fall back to clear-on-disable */
-  }
-}
-
-/// Drop a stale snapshot (fresh enable over no override — nothing to restore).
-export function clearBenchPrior(sessionId) {
-  try {
-    localStorage.removeItem(benchPriorKey(sessionId));
-  } catch {
-    /* ignore */
-  }
-}
-
-function readBenchPrior(sessionId) {
-  try {
-    return localStorage.getItem(benchPriorKey(sessionId));
-  } catch {
-    return null;
-  }
-}
-
-/// Turn benchmark mode OFF: the override is only touched when it is still the
-/// preset body (string-equality). A foreign override that appeared from
-/// another surface (the System Prompt modal, the CLI) is left untouched.
-/// When Bench mode was enabled over a custom prompt, the snapshotted body is
-/// restored instead of clearing; otherwise the override clears to none.
-/// Returns true when the override was cleared or restored, false when there
-/// was nothing safe to touch (the caller re-hydrates in that case).
-export async function disableBenchmarkMode(sessionId) {
-  const [override, body] = await Promise.all([
-    getSessionSystemPrompt(sessionId).catch(() => null),
-    benchmarkPresetBody().catch(() => null),
-  ]);
-  if (!body || override?.system_prompt !== body) return false;
-  const prior = readBenchPrior(sessionId);
-  if (prior !== null) {
-    await setSessionSystemPrompt(sessionId, prior);
-    clearBenchPrior(sessionId);
-  } else {
-    await setSessionSystemPrompt(sessionId, null);
-  }
-  return true;
 }
 
 /// Remove one session-feedback entry (DELETE .../session-feedback/:id).
@@ -1690,6 +1569,44 @@ export async function previewPrompt(compactMode, systemPromptIds) {
  */
 /* ─── Project Explorer API ─── */
 
+/// The session every Project Explorer read answers for — the watched
+/// benchmark cell when the Bench pane holds one, else the selected thread
+/// (state/panel-session.js) — with the panel's caches re-stamped first when
+/// that changed. A cell's workspace is its own fixture copy, so its rows name
+/// paths (`.oxagent/render/_diag26.png`, `clockwork-cascade.html`) that only
+/// resolve against the cell.
+function explorerSession() {
+  notifyPanelScopeChanged();
+  return panelSessionId();
+}
+
+// Project roots already read for the panel's scope, keyed by session id. A
+// cell's workspace is fixed for the cell's life, so one read answers every
+// later resolve.
+const sessionRoots = new Map();
+
+/// The session's declared project root — the absolute `oxagent.project_root`
+/// its tools ran in (`GET /sessions/:id/project`) — or "" when the session
+/// declares none or the read fails. For the selected thread this is the repo
+/// the operator picked; for a watched benchmark cell it is that cell's own
+/// fixture copy, which no thread-level root can spell.
+export async function sessionProjectRoot(sessionId) {
+  if (!sessionId) return "";
+  if (sessionRoots.has(sessionId)) return sessionRoots.get(sessionId);
+  try {
+    const result = await gateway(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/project`
+    );
+    const root = typeof result?.project_root === "string" ? result.project_root.trim() : "";
+    if (root) sessionRoots.set(sessionId, root);
+    return root;
+  } catch {
+    // A session with no declared root (a plain chat thread) is not a failure:
+    // callers fall back to the composed-workspace default they already have.
+    return "";
+  }
+}
+
 // Child-fetches currently in flight, keyed by directory path. The sweep below
 // fires un-awaited, so this is what keeps a tree fetch and a children fetch
 // landing in the same tick from issuing the same request twice.
@@ -1714,7 +1631,7 @@ function fetchMissingExplorerChildren(entries) {
 
 /// Fetch the project tree for the active session. Cached in state.
 export async function loadProjectTree(path = "") {
-  const id = encodeURIComponent(state.selectedSessionId || "");
+  const id = encodeURIComponent(explorerSession());
   if (!id) return null;
   state.projectTreeLoading = true;
   state.projectTreeError = null;
@@ -1741,7 +1658,7 @@ export async function loadProjectTree(path = "") {
 /// root listing. Lazy-loaded on expand and cached thereafter; cleared on
 /// refresh-project-tree.
 export async function loadProjectTreeChildren(dirPath) {
-  const id = encodeURIComponent(state.selectedSessionId || "");
+  const id = encodeURIComponent(explorerSession());
   if (!id || !dirPath) return null;
   try {
     const query = `?path=${encodeURIComponent(dirPath)}`;
@@ -1767,12 +1684,13 @@ export async function loadProjectTreeChildren(dirPath) {
 /// No requestRender() here — the picker is an imperative surface that
 /// re-renders itself when the promise resolves.
 export async function loadProjectFileIndex() {
-  const id = encodeURIComponent(state.selectedSessionId || "");
+  const scope = explorerSession();
+  const id = encodeURIComponent(scope);
   if (!id) return null;
   try {
     const result = await gateway(`/api/v1/sessions/${id}/project/files`);
     state.projectFileIndex = {
-      sessionId: state.selectedSessionId,
+      sessionId: scope,
       entries: result.entries || [],
       truncated: !!result.truncated,
     };
@@ -1780,16 +1698,16 @@ export async function loadProjectFileIndex() {
   } catch {
     // Failure keeps the previous (possibly absent) index; the picker shows
     // its own empty hint rather than a toast per keystroke.
-    state.projectFileIndex = state.projectFileIndex?.sessionId === state.selectedSessionId
+    state.projectFileIndex = state.projectFileIndex?.sessionId === scope
       ? state.projectFileIndex
-      : { sessionId: state.selectedSessionId, entries: [], truncated: false };
+      : { sessionId: scope, entries: [], truncated: false };
     return state.projectFileIndex;
   }
 }
 
 /// Fetch file content from the gateway. Caches by path in projectFileCache.
 export async function loadProjectFile(filePath) {
-  const id = encodeURIComponent(state.selectedSessionId || "");
+  const id = encodeURIComponent(explorerSession());
   if (!id || !filePath) return null;
   state.projectFileLoading = true;
   state.projectFileError = null;
@@ -1853,7 +1771,7 @@ export function revokeProjectMedia(entry) {
 /// masked state (403), and each is worth showing once rather than refetching on
 /// every render tick.
 export async function loadProjectMedia(filePath) {
-  const id = encodeURIComponent(state.selectedSessionId || "");
+  const id = encodeURIComponent(explorerSession());
   if (!id || !filePath) return null;
   const audio = isPlayableAudioPath(filePath);
   try {
@@ -1909,7 +1827,7 @@ export async function fetchSessionTextFile(filePath) {
 /// states belong to a first load — a failed refresh must not replace a diff the
 /// operator is reading with an error panel.
 export async function loadProjectDiff(filePath = null) {
-  const id = encodeURIComponent(state.selectedSessionId || "");
+  const id = encodeURIComponent(explorerSession());
   if (!id) return null;
   const cacheKey = projectDiffCacheKey(filePath);
   const firstLoad = !hasProjectDiff(filePath);

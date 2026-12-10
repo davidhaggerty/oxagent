@@ -349,21 +349,22 @@ export function benchmarkMatrix(run) {
     finished.find((cell) => cell.task_id === taskId && (cell.target_agent || "") === model) ||
     (single ? finished.find((cell) => cell.task_id === taskId) : null);
   const liveAt = (model, taskId) =>
-    inFlight.some((cell) => cell.task_id === taskId && (cell.target || "") === model) ||
-    (single && inFlight.some((cell) => cell.task_id === taskId));
+    inFlight.find((cell) => cell.task_id === taskId && (cell.target || "") === model) ||
+    (single ? inFlight.find((cell) => cell.task_id === taskId) : null);
   const lanes = models.map((model, modelIndex) => {
     const slots = taskIds.map((taskId) => {
       const cell = finishedAt(model, taskId);
+      const live = liveAt(model, taskId);
       return {
         taskId,
-        state: cell ? cellState(cell) : liveAt(model, taskId) ? "running" : "pending",
+        state: cell ? cellState(cell) : live ? "running" : "pending",
         cell: cell || null,
         // The session this cell ran in, so a surface can open its transcript.
         // Only derivable when the run names its targets AND the definition
         // supplies the task's launch ordinal — the id embeds both ordinals, and
         // a guess would open some other cell's transcript.
         sessionId: run.run_id && targets.length
-          ? benchmarkCellSession(run, targets[modelIndex], taskId)
+          ? live?.sample_session_id || benchmarkCellSession(run, targets[modelIndex], taskId)
           : null,
       };
     });
@@ -408,13 +409,13 @@ export function isBenchmarkSessionId(sessionId) {
     && (sessionId.startsWith("benchmark:") || sessionId.startsWith("benchmark-task:"));
 }
 
-/// The session one cell ran in. The runner names the cell's shell
+/// The default transcript session for a cell. The runner names the cell's shell
 /// `benchmark-task:<run>:<target ordinal>:<task ordinal>` — but a cell executed
 /// more than once (the default is `samples = 3`) runs each sample in its OWN
 /// `<cell>:s<k>` session, and the plain id is only the supervisor's bookkeeping
 /// row: no messages, no live run. So this returns the session the AGENT wrote
 /// to — the first sample when the run repeats, the plain id when it does not —
-/// which is what the pane must read and attach.
+/// unless the live snapshot names a different active sample.
 ///
 /// `null` when the ordinals cannot be resolved: a guessed id opens a different
 /// cell, which is worse than no link.
@@ -427,9 +428,29 @@ export function benchmarkCellSession(run, targetAgent, taskId) {
   if (taskOrdinal < 0) return null;
   const base = `benchmark-task:${run.run_id}:${targetOrdinal}:${taskOrdinal}`;
   // Legacy rows carry no stamp and were run at the old default (3).
-  const stamped = Number(run.metadata?.samples);
-  const samples = Number.isFinite(stamped) ? Math.max(1, stamped) : 3;
-  return samples > 1 ? `${base}:s0` : base;
+  return benchmarkSampleCount(run) > 1 ? `${base}:s0` : base;
+}
+
+export function benchmarkSampleCount(run) {
+  const count = Number(run?.metadata?.samples ?? 3);
+  return Number.isInteger(count) ? Math.min(8, Math.max(1, count)) : 1;
+}
+
+// A legacy cell has a single unlabelled capture even if it ran several times.
+// Never pass that capture off as the output of a specific sample.
+export function benchmarkCellExecutions(cell) {
+  const samples = cell.scoring_details?.sample_executions;
+  if (Array.isArray(samples) && samples.length) {
+    return samples.map((sample) => ({
+      index: sample.index,
+      artifactId: sample.artifact_id,
+      sessionId: sample.session_id,
+      cell: { ...cell, receipt_id: sample.receipt_id,
+        passed: cell.review_state ? null : sample.passed,
+        failure_reason: sample.failure_reason, score: null, duration_ms: null, review_state: null },
+    }));
+  }
+  return [{ index: null, artifactId: cell.task_run_id, cell }];
 }
 
 // A finished cell's slice state, in the same vocabulary the failure bands and
@@ -482,22 +503,18 @@ export function benchmarkLiveSummary(run, now = Date.now()) {
     },
     { prompt: 0, completion: 0, total: 0 },
   );
-  let costUsd = 0;
-  let unpricedCells = 0;
   let cachedTokens = 0;
   let missTokens = 0;
   for (const cell of cells) {
-    if (typeof cell.estimated_cost_usd === "number") costUsd += cell.estimated_cost_usd;
-    else unpricedCells += 1;
     cachedTokens += Number(cell.cached_input_tokens) || 0;
     missTokens += Number(cell.cache_miss_tokens) || 0;
   }
-  let cacheDenominator = cachedTokens + missTokens;
+  const cacheDenominator = cachedTokens + missTokens;
   // A running cell has no task_runs row yet, so its spend lives only in the
   // per-iteration steps checkpoint — the gateway stamps that sum onto the run as
   // `metadata.live_tokens`. Prefer it while it is there: it is the only figure
   // that moves during the cell. The finished-cell sum stays the fallback (and the
-  // basis for cost/cache, which the stamp does not carry).
+  // basis for the cache rate, which the stamp does not carry).
   const liveStamp = run.metadata?.live_tokens;
   const liveTotal = Number(liveStamp?.total_tokens) || 0;
   return {
@@ -528,10 +545,7 @@ export function benchmarkLiveSummary(run, now = Date.now()) {
       : done
         ? tokens
         : null,
-    costUsd: done && unpricedCells === 0 ? costUsd : done && costUsd > 0 ? costUsd : null,
-    unpricedCells,
-    cacheHitRate: cacheDenominator > 0 ? cachedTokens / cacheDenominator : null,
-    lastCell: cells.length ? cells[cells.length - 1] : null,
+    cacheHitRate: cacheDenominator > 0 ? cachedTokens / cacheDenominator : null,    lastCell: cells.length ? cells[cells.length - 1] : null,
   };
 }
 

@@ -12660,6 +12660,7 @@ async fn test_swarm_run_events_stream_forwards_activity_and_closes() {
         // sink serializes it: the full envelope under `oxloop.event`, parent
         // scalars, `swarm: null`.
         let parent = shared::activity::AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 1,
             session_id: "big-1".into(),
@@ -12689,6 +12690,7 @@ async fn test_swarm_run_events_stream_forwards_activity_and_closes() {
         // the child frame is keyed on `swarm.swarm_run_id`, not on the
         // (child) session id.
         let child = shared::activity::AgentActivityEvent {
+            transcript_attempt: None,
             schema_version: shared::activity::AGENT_ACTIVITY_SCHEMA_VERSION,
             sequence: 3,
             session_id: "child-sess-1".into(),

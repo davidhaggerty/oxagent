@@ -85,6 +85,25 @@ For technical details, see [how delegation works](runtime-contracts.md#grug-swar
 and the [`[swarm]` settings reference](config-reference.md#swarm). Use
 `oxagent sessions swarm-board <session>` to read the channel from a terminal.
 
+## What a worker can use
+
+A worker's tool surface follows its seat, not the thread's. A read-only worker
+gets investigation tools only — no `workspace_patch`, no `edit`, no `write`. A
+worker with write access on its own worktree gets `read`, `grep`, `glob`,
+`process_exec`, `process_control`, `todo`, the context and web tools, and the
+patch pair (`workspace_patch`/`apply_patch`), because its output is a diff the
+lead applies. A worker writing your **real** workspace — the full-access seat,
+with no worktree and no apply step — swaps the patch pair for `edit` and
+`write`: it is the final editor of those files, so it edits them the way chat
+does instead of hand-authoring a patch for a change nothing will capture.
+
+Every seat also carries the repo index (`repo_context`, `repo_symbols`,
+`repo_map`) when `[agent.loop] repo_index` is on and the workspace is a Git
+repository. The task is bounded, not the tree: without the index a worker
+answers "where is this written" one `grep` at a time, and on a large repository
+that walk is where its budget goes. Delegation tools (`swarm_*`, `consult`,
+`grug_agent`) never ride a worker's surface.
+
 ## Child time limit
 
 Open **Settings → Advanced → Swarm Settings → Child time limit (minutes)**.

@@ -296,9 +296,14 @@ export function liveToolRow(row, sessionId, innerOnly = false) {
   // running-only, the affordance is failure-only.
   const failAffordance = failAffordanceHtml(failed ? row.error : "");
   const runUnit = (label) => (running ? `<span class="tc-run-unit">${label}</span>` : label);
-  const summaryLabel = refinedTarget || row.summary
+  // A seeded live row (a mid-turn attach) carries the host's own summary and no
+  // raw arguments — the seed never ships a call's arguments. With nothing to
+  // derive a target from, the verb heuristic can only guess ("glob found
+  // files"), so the host's sentence ("Listed 12 files") is the truthful label.
+  const hostSummaryOnly = row.seeded === true && !row.argumentsJson && Boolean(row.summary);
+  const summaryLabel = !hostSummaryOnly && (refinedTarget || row.summary)
     ? runUnit(`${idMark}${badge}${verbText}${refinedTarget ? ` ${targetChip(rawName, args, refinedTarget, row.toolCallId)}` : ""}${statChip}`) + failAffordance
-    : runUnit(`${idMark}${badge}<span class="tc-verb-text">${esc(row.summary || rawName || "running")}</span>${statChip}`) + failAffordance;
+    : runUnit(`${idMark}${badge}<span class="tc-verb-text">${esc(hostSummaryOnly ? row.summary : rawName || "running")}</span>${statChip}`) + failAffordance;
   const key = `tool:live:${sessionId}:${row.toolCallId}`;
   const errorBlock = row.error
     ? `<div class="tc-error-line">${esc(row.error)}</div>`

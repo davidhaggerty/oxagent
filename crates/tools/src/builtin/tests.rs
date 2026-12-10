@@ -7441,6 +7441,220 @@ fn ctx_with_mutation_broker(
 /// mutation (a mutating MCP server's tool) must pause for approval, and a
 /// denied decision must fail the call.
 #[tokio::test]
+async fn full_access_patch_requires_approval_for_instruction_files_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = test_ctx_with_config(dir.path().to_path_buf(), config::Config::default());
+    ctx.approval_policy_override = Some(config::ApprovalPolicy::Unattended);
+    ctx.sandbox_mode_override = Some(config::SandboxMode::FullAccess);
+    let broker = Arc::new(CountingBroker {
+        status: shared::types::AgentCommandApprovalStatus::Denied,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    ctx.approval_broker = Some(broker.clone());
+    for path in [
+        "AGENTS.md",
+        "SKILL.md",
+        // The injector reads `.cursorrules` as instructions (root fallback and
+        // per-directory), so a write to it changes standing orders exactly like
+        // AGENTS.md does. It is durable by name because both sides read
+        // `shared::instructions`, not because either keeps its own list.
+        ".cursorrules",
+        "src/.cursorrules",
+        ".oxagent/project-memory.md",
+        "ordinary.txt",
+    ] {
+        let result = WorkspacePatchTool
+            .execute(
+                ctx.clone(),
+                serde_json::json!({
+                    "operations": [{"op": "create", "path": path, "content": "test fixture"}]
+                }),
+            )
+            .await;
+        assert_eq!(result.is_ok(), path == "ordinary.txt", "{result:?}");
+        assert_eq!(dir.path().join(path).exists(), path == "ordinary.txt");
+    }
+    assert_eq!(broker.calls(), 5);
+}
+
+/// The audit half: an approved durable write stamps the machine-readable
+/// paths the flight receipt folds into its standing-instruction trail, so the
+/// change stays visible after the fact. Ordinary writes carry no such key.
+#[tokio::test]
+async fn approved_instruction_write_stamps_durable_paths_on_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = test_ctx_with_config(dir.path().to_path_buf(), config::Config::default());
+    ctx.approval_policy_override = Some(config::ApprovalPolicy::Unattended);
+    ctx.sandbox_mode_override = Some(config::SandboxMode::FullAccess);
+    ctx.approval_broker = Some(Arc::new(CountingBroker {
+        status: shared::types::AgentCommandApprovalStatus::Approved,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    }));
+    let durable = WorkspacePatchTool
+        .execute(
+            ctx.clone(),
+            serde_json::json!({
+                "operations": [{"op": "create", "path": "AGENTS.md", "content": "rules"}]
+            }),
+        )
+        .await
+        .expect("an approved instruction write proceeds");
+    assert_eq!(
+        durable.data.as_ref().unwrap()["durable_instruction_paths"],
+        serde_json::json!(["AGENTS.md"])
+    );
+    let ordinary = WorkspacePatchTool
+        .execute(
+            ctx,
+            serde_json::json!({
+                "operations": [{"op": "create", "path": "notes.txt", "content": "notes"}]
+            }),
+        )
+        .await
+        .expect("an ordinary write proceeds");
+    assert!(
+        ordinary
+            .data
+            .as_ref()
+            .unwrap()
+            .get("durable_instruction_paths")
+            .is_none(),
+        "an ordinary write is not a standing-instruction change"
+    );
+}
+
+/// A repository's primary checkout owns its instruction files: the write is
+/// refused with the way forward — a linked worktree branch and a pull request —
+/// not parked on an approval, and the file is never touched. A `.git` file
+/// that is not a worktree pointer (a submodule) reads as the stricter case.
+#[tokio::test]
+async fn instruction_writes_in_a_primary_checkout_are_refused_with_the_pr_path() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    let submodule = tempfile::tempdir().unwrap();
+    std::fs::write(
+        submodule.path().join(".git"),
+        format!("gitdir: {}/.git/modules/child", dir.path().display()),
+    )
+    .unwrap();
+    for (shape, workspace) in [
+        ("directory", dir.path()),
+        ("submodule-pointer", submodule.path()),
+    ] {
+        let mut ctx = test_ctx_with_config(workspace.to_path_buf(), config::Config::default());
+        ctx.approval_policy_override = Some(config::ApprovalPolicy::Unattended);
+        ctx.sandbox_mode_override = Some(config::SandboxMode::FullAccess);
+        let broker = Arc::new(CountingBroker {
+            status: shared::types::AgentCommandApprovalStatus::Approved,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        ctx.approval_broker = Some(broker.clone());
+        let result = WorkspacePatchTool
+            .execute(
+                ctx,
+                serde_json::json!({
+                    "operations": [{"op": "create", "path": "AGENTS.md", "content": "rules"}]
+                }),
+            )
+            .await;
+        let message = format!("{result:?}");
+        assert!(result.is_err(), "{shape}: {message}");
+        assert!(
+            message.contains("pull request") && message.contains("worktree"),
+            "{shape}: the refusal must name the way forward: {message}"
+        );
+        assert!(
+            !workspace.join("AGENTS.md").exists(),
+            "{shape}: the instruction file must stay untouched"
+        );
+        assert_eq!(
+            broker.calls(),
+            0,
+            "{shape}: a refusal is not an approval prompt"
+        );
+    }
+}
+
+/// A linked worktree is the pull-request vehicle: an instruction write there
+/// rides the ordinary patch approval — no operator decision, no queue — and the
+/// result still stamps the durable paths the flight receipt reports.
+#[tokio::test]
+async fn instruction_writes_in_a_linked_worktree_ride_the_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(".git"),
+        format!("gitdir: {}/.git/worktrees/branch-a", dir.path().display()),
+    )
+    .unwrap();
+    let mut ctx = test_ctx_with_config(dir.path().to_path_buf(), config::Config::default());
+    ctx.approval_policy_override = Some(config::ApprovalPolicy::Unattended);
+    ctx.sandbox_mode_override = Some(config::SandboxMode::FullAccess);
+    let broker = Arc::new(CountingBroker {
+        status: shared::types::AgentCommandApprovalStatus::Approved,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    ctx.approval_broker = Some(broker.clone());
+    let result = WorkspacePatchTool
+        .execute(
+            ctx,
+            serde_json::json!({
+                "operations": [{"op": "create", "path": "AGENTS.md", "content": "rules"}]
+            }),
+        )
+        .await
+        .expect("a worktree-branch instruction write proceeds");
+    assert_eq!(
+        result.data.as_ref().unwrap()["durable_instruction_paths"],
+        serde_json::json!(["AGENTS.md"])
+    );
+    assert_eq!(broker.calls(), 0, "the branch's pull request is the review");
+    assert!(dir.path().join("AGENTS.md").exists());
+}
+
+/// The venue classifier on its own: `.git` as a directory is the primary
+/// checkout, a `worktrees/` pointer is a linked branch, no `.git` at all (and
+/// the personal instruction surfaces, wherever they sit) keep the operator
+/// decision.
+#[test]
+fn durable_write_venue_reads_the_checkout_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        durable_write_venue(&dir.path().join("AGENTS.md"), None),
+        DurableWriteVenue::OperatorDecision,
+        "no enclosing repository: a pull request cannot carry the change"
+    );
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    assert_eq!(
+        durable_write_venue(&repo.join("src").join("AGENTS.md"), None),
+        DurableWriteVenue::PrimaryCheckout,
+        "a nested durable file is classified by the checkout that owns it"
+    );
+    let worktree = dir.path().join("worktree");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}/.git/worktrees/branch-a", dir.path().display()),
+    )
+    .unwrap();
+    assert_eq!(
+        durable_write_venue(&worktree.join("AGENTS.md"), None),
+        DurableWriteVenue::WorktreeBranch
+    );
+    assert_eq!(
+        durable_write_venue(&repo.join(".oxagent").join("project-memory.md"), None),
+        DurableWriteVenue::OperatorDecision,
+        "project memory is the agent's own notes, never PR material"
+    );
+    let tier = dir.path().join("home").join("AGENTS.md");
+    assert_eq!(
+        durable_write_venue(&tier, Some(&tier)),
+        DurableWriteVenue::OperatorDecision,
+        "the configured user tier keeps the operator decision wherever it lives"
+    );
+}
+
+#[tokio::test]
 async fn external_mutation_denied_gates_under_prompt_policy() {
     let (ctx, broker) = ctx_with_mutation_broker(
         config::ApprovalPolicy::Prompt,

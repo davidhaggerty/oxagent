@@ -1,9 +1,13 @@
 # OxAgent 0.5.2
 
-Sixty-one commits since `v0.5.1`: instruction files became operator-owned, a model turn is now
+Sixty-two commits since `v0.5.1`: instruction files became operator-owned, a model turn is now
 bounded by silence instead of wall clock, the paired-browser client finally streamed live,
 the benchmark lab gained three offline showcase suites and artifact viewing, and the
 desktop transcript was rebuilt around committed message ids.
+
+This version was re-cut after its first publication: Harmonic Wonderland no longer ships a
+supplied virtual-idol cast, so the installers, the source archive, and the mirror carry the
+smaller fixture tree and template revision 5.
 
 ---
 
@@ -25,9 +29,11 @@ desktop transcript was rebuilt around committed message ids.
   allowlists and per-call approval, and web/MCP output is labeled untrusted before it
   re-enters the prompt.
 - **Benchmarks.** Three new offline showcase suites — **Harmonic Wonderland**, **Abyssal
-  Bloom**, **Clockwork Cascade** — with vendored three.js fixtures; cells expose their
-  sample transcripts and captured artifacts (viewable in Canvas); scorecards report
-  execution statistics.
+  Bloom**, **Clockwork Cascade** — with a vendored three.js build shared by every showcase
+  scaffold; Harmonic Wonderland's playable lead is authored in code rather than shipped as
+  a model, so its fixture is the library and nothing else; cells expose their sample
+  transcripts and captured artifacts (viewable in Canvas); scorecards report execution
+  statistics.
 - **Desktop transcript.** Live rows carry their own tool rows and per-row spans, history
   hand-off is keyed by committed message id, the raster rebuilds at a lull and on width
   settle, the Explorer holds one panel session, and the cost line reports tokens, cache, and
@@ -267,3 +273,4 @@ signatures for in-app updates.
 59. benchmarks: keep an artifact viewable, and say when it cannot be (#2298)
 60. release: make plan a direct dependency of the desktop job (#2297)
 61. shared: refuse an artifact that imports a host the run cannot reach (#2296)
+62. benchmarks: author the musical lead instead of shipping Vita (#2361)

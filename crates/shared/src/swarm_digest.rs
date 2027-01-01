@@ -9,11 +9,11 @@
 use crate::swarm::{GrubRunResult, GrubRunStatus};
 
 /// Cap on the child's final-answer text included in the Big-Brain summary. The
-/// full answer lives in the child's flight receipt; the Big Brain only needs
-/// enough to integrate/compare, not the whole paragraph. Sized so a real
-/// "here's what I did and the result" answer fits, but a child that dumped a
-/// multi-KB file body into its final text is truncated.
-const SUMMARY_FINAL_ANSWER_CAP: usize = 1500;
+/// full answer lives in the child's flight receipt and the digest points at it
+/// when the text is cut; the cap is generous enough for a research report with
+/// its evidence table, and still bounds a child that dumped a multi-KB file
+/// body into its final text.
+const SUMMARY_FINAL_ANSWER_CAP: usize = 4000;
 
 /// Cap on the number of changed-file paths listed per child. A child that
 /// touched hundreds of files (e.g. a bulk reformat) would otherwise dominate
@@ -33,8 +33,9 @@ const COMPACT_ERROR_CAP: usize = 200;
 
 /// Wave-2+ compact tier: one-line answer cap. Later waves only need to know
 /// each sibling's outcome, not reread its full report (whose context the
-/// planner still carries from wave 1).
-const COMPACT_ANSWER_CAP: usize = 300;
+/// planner still carries from wave 1). Wide enough for the outcome plus its
+/// numbers and paths; a cut answer carries the receipt pointer below.
+const COMPACT_ANSWER_CAP: usize = 800;
 
 /// Wave-2+ compact tier: changed-file paths cap. Paths only — the planner
 /// integrating later waves needs locations, not commentary.
@@ -210,6 +211,9 @@ fn write_child_summary(
                         if truncated { " (truncated)" } else { "" },
                         text
                     ));
+                    if truncated {
+                        write_full_answer_pointer(out, result);
+                    }
                 } else {
                     let (text, truncated) = truncate_str_mark(answer, SUMMARY_FINAL_ANSWER_CAP);
                     out.push_str(&format!(
@@ -217,6 +221,9 @@ fn write_child_summary(
                         if truncated { " (truncated)" } else { "" },
                         text.trim_end()
                     ));
+                    if truncated {
+                        write_full_answer_pointer(out, result);
+                    }
                 }
             }
         }
@@ -297,6 +304,18 @@ fn write_child_summary(
             }
         }
     }
+}
+
+/// A truncated answer's way back to the whole text: the complete copy lives
+/// on the child's flight receipt (`agent_flight_receipts.final_response`),
+/// keyed by the child session id — the one id a completed child's block would
+/// otherwise omit. Emitted only when the answer was actually cut, so a
+/// fitting report pays nothing.
+fn write_full_answer_pointer(out: &mut String, result: &GrubRunResult) {
+    out.push_str(&format!(
+        "full_answer: session {} — agent_flight_receipts.final_response via memory_query\n",
+        result.session_id
+    ));
 }
 
 /// F-SWARM-09 (Kimi's `<resume_hint>`): a child whose run did not finish —
@@ -643,14 +662,30 @@ mod tests {
     #[test]
     fn summary_truncates_long_final_answers() {
         // A child that dumped a multi-KB blob into its final text must be
-        // truncated, with a marker.
+        // truncated, with a marker and a pointer to the full text.
         let mut child = completed_child_with_work();
         child.final_response = Some("X".repeat(SUMMARY_FINAL_ANSWER_CAP * 3));
+        let session_id = child.session_id.clone();
         let summary = summarize_for_big_brain(&[child], 1);
         assert!(
-            summary.contains("(truncated)"),
+            summary.contains("final_answer (truncated)"),
             "long final answer must be marked truncated: {summary}"
         );
+        assert!(
+            summary.contains(&format!(
+                "full_answer: session {session_id} — agent_flight_receipts.final_response"
+            )),
+            "a truncated answer must point at the full text on its receipt: {summary}"
+        );
+    }
+
+    #[test]
+    fn a_fitting_answer_carries_no_receipt_pointer() {
+        // The pointer costs a line per child, so it appears only when the
+        // answer was actually cut.
+        let child = completed_child_with_work();
+        let summary = summarize_for_big_brain(&[child], 1);
+        assert!(!summary.contains("full_answer:"), "{summary}");
     }
 
     #[test]
@@ -883,14 +918,14 @@ mod tests {
         // by child_index + commit, so that block is a contract, not prose.
         let wave1 = completed_child_with_work();
         let mut wave2_child = completed_child_with_work();
-        wave2_child.final_response = Some(
+        wave2_child.final_response = Some(format!(
             "Done. The verification command `cargo test` passed with 12 green tests. \
              I also refactored two helpers and updated the docs, then re-ran the whole \
              suite to confirm nothing else broke, and finally tidied the imports across \
-             the three modules I touched before committing, pushing the branch, and \
-             writing up the follow-up notes for whoever picks up the integration work."
-                .to_string(),
-        );
+             the three modules I touched before committing and pushing the branch. {} \
+             follow-up notes for whoever picks up the integration work.",
+            "Detail line. ".repeat(60)
+        ));
         let w1_summary = summarize_for_big_brain(std::slice::from_ref(&wave1), 1);
         let w2_summary = summarize_for_big_brain(std::slice::from_ref(&wave2_child), 2);
 
@@ -904,6 +939,13 @@ mod tests {
         assert!(
             w2_summary.contains("final_answer (truncated):"),
             "a long multi-line answer is collapsed and marked: {w2_summary}"
+        );
+        assert!(
+            w2_summary.contains(&format!(
+                "full_answer: session {} — agent_flight_receipts.final_response",
+                wave2_child.session_id
+            )),
+            "a compact-tier truncated answer points at its receipt: {w2_summary}"
         );
         let answer_line = w2_summary
             .lines()

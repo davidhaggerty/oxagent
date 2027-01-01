@@ -1812,15 +1812,16 @@ pub(super) mod background_update_injection_tests {
             "injection stays bounded: {}",
             body.chars().count()
         );
-        // Finished digests never carry the session id (the resume-hint
-        // contract), so identify survivors by count: 4 of the 8 fit.
+        // The answers fit the cap, so none is truncated and no digest carries
+        // a session id (or a receipt pointer); identify survivors by count:
+        // two 2.5K answers fit the 8K budget.
         assert_eq!(
             body.matches("--- Child 1 ---").count(),
-            4,
+            2,
             "the newest digests survive the budget: {body}"
         );
         assert!(
-            body.contains("(4 earlier update(s) omitted"),
+            body.contains("(6 earlier update(s) omitted"),
             "omissions are named, never silent: {body}"
         );
     }

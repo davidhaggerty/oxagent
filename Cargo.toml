@@ -24,7 +24,7 @@ resolver = "2"
 # desktop app, CLI) with the OxMark eval harness.
 # Public repository: https://github.com/oxagent/oxagent
 [workspace.package]
-version = "0.6.32"
+version = "0.6.33"
 edition = "2021"
 rust-version = "1.96"
 authors = ["David J Haggerty"]

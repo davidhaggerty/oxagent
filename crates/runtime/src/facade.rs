@@ -308,8 +308,11 @@ impl SwarmFactory {
     /// configured Small Brains → else, when no Small Brain is configured,
     /// every configured profile (a single-model setup self-delegates; a
     /// fresh child context is still a fresh context). Name-sorted for
-    /// deterministic rotation; width is `[swarm] default_workers` clamped to
-    /// `max_workers`. Child lifetime belongs to the WAVE, never to the turn
+    /// deterministic rotation; width is the session roster's `worker_count`
+    /// when set, else `[swarm] default_workers`, clamped to `max_workers` —
+    /// the UI's worker-slot dial persists onto the roster so it reaches
+    /// delegated waves, not just explicit launches. Child lifetime belongs to
+    /// the WAVE, never to the turn
     /// that spawned it: `parent_turn` is accepted only as provenance, and the
     /// context carries a fresh wave token no parent-turn cancel can reach. A
     /// superseded turn, a dropped stream, or an await-point drop therefore
@@ -461,10 +464,12 @@ impl SwarmFactory {
                     shared::ReasoningEffort::parse(&level).map(|effort| (id, effort))
                 })
                 .collect();
-        let worker_count = self
-            .config
-            .default_workers
-            .clamp(1, self.config.max_workers) as usize;
+        let worker_count = roster
+            .as_ref()
+            .and_then(|roster| roster.worker_count)
+            .map(|count| count as usize)
+            .unwrap_or(self.config.default_workers as usize)
+            .clamp(1, self.config.max_workers as usize);
         // The two operator arms. `direct_writes` is the roster flag verbatim.
         // `full_access_children` follows the parent session's own Full Access
         // posture: a Full Access run hands its reach to every child it spawns
@@ -570,6 +575,10 @@ impl SwarmEventSink for RuntimeSwarmEventSink {
         // work forever on children that will never be applied.
         let (artifact_ref, artifact_commit, integration_state) =
             artifact_row_fields(event.artifact.as_ref());
+        // A terminal child can be the last one working on a wave whose
+        // delegating turn has already ended — that turn's own settle already
+        // ran, so this write is the only chance to close the row.
+        let child_terminal = !matches!(event.phase, shared::swarm::SwarmPhase::Started);
         tokio::spawn(async move {
             let child = store
                 .upsert_swarm_child(
@@ -642,7 +651,42 @@ impl SwarmEventSink for RuntimeSwarmEventSink {
                     tracing::warn!(error = %error, run_id = %event.swarm_run_id, child = %child_session_id, "failed to persist swarm child progress");
                 }
             }
+            if child_terminal {
+                settle_delegated_wave_after_child(&store, &event.swarm_run_id).await;
+            }
         });
+    }
+}
+
+/// Close a `delegated` wave row once its last child is terminal. A child's
+/// lifetime belongs to the wave, not the turn that delegated it: the turn's
+/// own finalize can find children still working and leave the row `running`,
+/// and nothing else would ever close it — the snapshot poll would never
+/// finalize, and startup recovery would read the run as interrupted. The row's
+/// outcome is the delegating run's terminal status, so nothing settles while
+/// that run is still live (it may open another wave).
+async fn settle_delegated_wave_after_child(store: &Store, run_id: &str) {
+    let Ok(Some(run)) = store.get_swarm_run(run_id).await else {
+        return;
+    };
+    if run.origin != "delegated" || !matches!(run.status.as_str(), "queued" | "running") {
+        return;
+    }
+    let Ok(Some(delegating_run)) = store.get_agent_run(run_id).await else {
+        return;
+    };
+    let Some(status) = shared::swarm::wave_status_for_run(&delegating_run.status) else {
+        return;
+    };
+    if let Err(error) = store
+        .settle_delegated_wave_if_finished(run_id, status, delegating_run.error.as_deref())
+        .await
+    {
+        tracing::warn!(
+            error = %error,
+            run_id,
+            "failed to settle the delegated wave row after its last child"
+        );
     }
 }
 
@@ -2597,6 +2641,8 @@ mod tests {
         // The router is one of the generation-owned extensions under test,
         // and Auto routing is opt-in by default — enable it explicitly.
         config.brain_router.enabled = true;
+        // Consult is opt-in by default too — arm it so its broker is under test.
+        config.consult.enabled = true;
 
         let runtime = RuntimeBuilder::new(config.clone())
             .await
@@ -2935,8 +2981,8 @@ mod tests {
         let mut config = Config::default();
         config.agent.workspace = workspace.path().to_path_buf();
         config.agent.memory_path = PathBuf::from("memory.db");
-        // A Small brain would arm consult and swarm children by default — the
-        // flags, not the roster, must be what suppresses them here.
+        // A Small brain would arm swarm children by default; consult and the
+        // router are opt-in. Explicit flags keep every extension off here.
         let mut small = config.multi_agent.agents["local"].clone();
         small.role = llm_providers::AgentRole::Small;
         config.multi_agent.agents.insert("small".to_string(), small);
@@ -3020,7 +3066,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn feature_flags_defaults_arm_everything_but_opt_in_router() {
+    async fn feature_flags_defaults_arm_swarm_and_benchmarks_but_not_opt_in_consult_or_router() {
         let workspace = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.agent.workspace = workspace.path().to_path_buf();
@@ -3036,16 +3082,16 @@ mod tests {
             .await
             .unwrap();
         let generation = runtime.generation();
-        // Auto routing is opt-in: default flags must NOT wire a router, so a
-        // send the operator aimed at a pin is never re-routed (#1209).
+        // Auto routing and Consult are opt-in: default flags must NOT wire
+        // either, so a send the operator aimed at a pin is never re-routed
+        // (#1209) and no Small Brain reaches up until explicitly armed.
         assert!(generation.router.is_none());
-        assert!(generation.consult.is_some());
+        assert!(generation.consult.is_none());
         assert!(generation.benchmark.is_some());
         for tool in [
             "swarm_spawn",
             "swarm_apply",
             "grug_agent",
-            "consult",
             "benchmark_query",
             "recall_sessions",
             "summarize_paths",
@@ -3058,6 +3104,10 @@ mod tests {
                 "tool `{tool}` must be present under default feature flags"
             );
         }
+        assert!(
+            !generation.tools.has("consult"),
+            "consult is opt-in and must not be registered under default flags"
+        );
     }
 
     #[tokio::test]
@@ -3321,6 +3371,37 @@ mod tests {
             "the session roster names any configured profile"
         );
 
+        // The session roster's worker_count sizes the delegated wave — the
+        // worker-slot dial persists here so the knob matches a chat-path wave.
+        runtime
+            .store()
+            .update_session_metadata(&session_id, |meta| {
+                shared::types::apply_grug_roster(
+                    meta,
+                    Some(shared::types::GrugRoster {
+                        worker_count: Some(6),
+                        ..Default::default()
+                    }),
+                );
+            })
+            .await
+            .unwrap();
+        let orchestrator = generation
+            .swarm
+            .for_chat_run(
+                "chat-parent",
+                "run-10b",
+                &config.security,
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .expect("binding still armed");
+        assert_eq!(
+            orchestrator.run_context().worker_count,
+            6,
+            "the session roster's worker_count sizes the delegated wave"
+        );
+
         // The full-access arm: the roster flag alone stays inert under a
         // prompt-approval session; unattended + full-access resolves it.
         let arm_roster = shared::types::GrugRoster {
@@ -3536,5 +3617,187 @@ mod tests {
             resolve_preferred_big_brain(&config, &sorted_big_brains(&config)).as_deref(),
             Some("beta_big")
         );
+    }
+
+    fn run_record(run_id: &str, session_id: &str, status: &str) -> memory::AgentRunRecord {
+        memory::AgentRunRecord {
+            run_id: run_id.to_string(),
+            session_id: session_id.to_string(),
+            channel: "api".to_string(),
+            user_id: None,
+            model: "m".to_string(),
+            thread_id: session_id.to_string(),
+            route_mode: None,
+            requested_agent: None,
+            selected_agent: None,
+            status: status.to_string(),
+            started_at: chrono::Utc::now(),
+            finished_at: Some(chrono::Utc::now()),
+            final_response: None,
+            final_reasoning: None,
+            error: None,
+            total_tool_calls: 0,
+            harness_snapshot_id: None,
+            steps: Vec::new(),
+            events: Vec::new(),
+            command_approvals: Vec::new(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            reported_reasoning_tokens: 0,
+            reasoning_tokens_complete: false,
+            estimated_reasoning_tokens: 0,
+            usage_source: "unknown".to_string(),
+            provider_attempts: None,
+            provider_retry_count: None,
+            provider_attempts_complete: false,
+            cached_input_tokens: 0,
+            cache_write_tokens: 0,
+            cache_miss_tokens: 0,
+            cache_breakdown_calls: 0,
+            prompt_section_sizes: Vec::new(),
+            tool_surface_bytes: None,
+            thinking_style: None,
+            reasoning_effort: None,
+            final_message_id: None,
+        }
+    }
+
+    async fn seed_delegated_wave(store: &memory::Store, run_id: &str) {
+        store
+            .create_session("parent".to_string(), shared::types::SessionMetadata::new())
+            .await
+            .unwrap();
+        store
+            .upsert_swarm_run(
+                run_id,
+                "parent",
+                "wave goal",
+                "running",
+                2,
+                "workspace",
+                &chrono::Utc::now(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .set_swarm_run_origin(run_id, "delegated")
+            .await
+            .unwrap();
+        store
+            .upsert_swarm_child(
+                run_id,
+                "child-1",
+                1,
+                1,
+                "w1",
+                "task",
+                "completed",
+                None,
+                None,
+                "no_changes",
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .upsert_swarm_child(
+                run_id,
+                "child-2",
+                1,
+                2,
+                "w2",
+                "task",
+                "started",
+                None,
+                None,
+                "pending_review",
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// A child outlives the chat turn that delegated it, so the turn's own
+    /// finalize found it still working and left the delegated row `running`.
+    /// The last child's terminal write closes it with the delegating run's
+    /// outcome — the row otherwise reads RUNNING forever.
+    #[tokio::test]
+    async fn delegated_wave_row_settles_when_its_last_child_finishes_after_the_turn() {
+        let (_runtime, store) = crate::test_support::test_runtime().await;
+        let run_id = "wave-late-child";
+        seed_delegated_wave(&store, run_id).await;
+        store
+            .record_agent_run(run_record(run_id, "parent", "llm_error"))
+            .await
+            .unwrap();
+
+        // One child still working: the row must stay open.
+        settle_delegated_wave_after_child(&store, run_id).await;
+        let row = store.get_swarm_run(run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, "running");
+
+        store
+            .upsert_swarm_child(
+                run_id,
+                "child-2",
+                1,
+                2,
+                "w2",
+                "task",
+                "completed",
+                None,
+                None,
+                "no_changes",
+                Some(4),
+            )
+            .await
+            .unwrap();
+        settle_delegated_wave_after_child(&store, run_id).await;
+
+        let row = store.get_swarm_run(run_id).await.unwrap().unwrap();
+        assert_eq!(
+            row.status, "failed",
+            "the delegating run's outcome owns the wave row"
+        );
+        assert!(row.finished_at.is_some());
+    }
+
+    /// A delegating run that is still live may open another wave: an
+    /// all-terminal wave never settles its row on its own.
+    #[tokio::test]
+    async fn delegated_wave_row_stays_open_while_the_delegating_run_is_live() {
+        let (_runtime, store) = crate::test_support::test_runtime().await;
+        let run_id = "wave-live-turn";
+        seed_delegated_wave(&store, run_id).await;
+        store
+            .record_agent_run(run_record(run_id, "parent", "running"))
+            .await
+            .unwrap();
+        store
+            .upsert_swarm_child(
+                run_id,
+                "child-2",
+                1,
+                2,
+                "w2",
+                "task",
+                "completed",
+                None,
+                None,
+                "no_changes",
+                None,
+            )
+            .await
+            .unwrap();
+
+        settle_delegated_wave_after_child(&store, run_id).await;
+
+        let row = store.get_swarm_run(run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, "running");
+        assert!(row.finished_at.is_none());
     }
 }

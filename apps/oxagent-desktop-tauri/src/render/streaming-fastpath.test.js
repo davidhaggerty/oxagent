@@ -10,6 +10,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { state, chat } from "../test/_harness.js";
 import { renderChat, renderTranscript, reasoningPreviewText } from "./chat.js";
+import { renderStreamingMarkdown } from "../lib/markdown-blocks.js";
+import * as internal from "./_internal.js";
 import { markLiveTraceOpen } from "../state/live-trace-open.js";
 
 beforeEach(() => {
@@ -45,7 +47,80 @@ async function seededStream() {
   return { s, feed };
 }
 
+async function frozenAnswer() {
+  const { s } = await seededStream();
+  s.status = "streaming";
+  const row = s.events.at(-1);
+  row.text = "Stable prefix.\n\nSecond.\n\nThird.\n\nFourth.";
+  row.streamState = renderStreamingMarkdown(row.text).state;
+  renderChat();
+  renderTranscript();
+  renderTranscript();
+  return { row, node: chat.querySelector('[data-rrow="3"]') };
+}
+
 describe("streaming render fast paths", () => {
+  it("keeps settled blocks out of delta patches even when the freeze advances", async () => {
+    const { row, node } = await frozenAnswer();
+    const first = node.firstElementChild;
+    const patch = vi.spyOn(internal, "patch");
+    try {
+      row.text += " **new**\n\nFifth.";
+      renderTranscript();
+      const dirty = node.innerHTML;
+      expect(node.querySelector("strong").textContent).toBe("new");
+      row.streamState = renderStreamingMarkdown(row.text, row.streamState).state;
+      renderTranscript();
+      expect(node.innerHTML).toBe(dirty);
+      row.text += " More.";
+      renderTranscript();
+      expect(node.querySelectorAll("p")).toHaveLength(5);
+      expect(node.lastElementChild.classList.contains("stream-caret")).toBe(true);
+      expect(node.textContent).toContain("Fifth. More.");
+      expect(node.firstElementChild).toBe(first);
+      expect(patch.mock.calls.some(([, html]) => html.includes("Stable prefix."))).toBe(false);
+    } finally {
+      patch.mockRestore();
+    }
+  });
+
+  it("replaces stale blocks after a snapshot and a full section paint", async () => {
+    const { row, node } = await frozenAnswer();
+    const original = row.text;
+    row.text = "Replacement.\n\nTwo.\n\nThree.\n\nFour.";
+    renderTranscript();
+    expect(node.textContent).not.toContain("Stable prefix.");
+    row.streamState = renderStreamingMarkdown(row.text, row.streamState).state;
+    renderTranscript();
+    expect(node.textContent).toContain("Replacement.");
+    row.text = original;
+    row.streamState = renderStreamingMarkdown(original).state;
+    renderTranscript({ full: true });
+    expect(node.textContent).toContain("Stable prefix.");
+    renderTranscript();
+    row.text += " Again.";
+    renderTranscript();
+    expect(node.textContent).not.toContain("Replacement.");
+    expect(node.textContent).toContain("Fourth. Again.");
+  });
+
+  it("keeps formatted prefixes and evolving code fences identical to a full paint", async () => {
+    const { row, node } = await frozenAnswer();
+    row.text = "**First.**\n\nSecond.\n\nThird.\n\n```js\nconst n = 1;";
+    row.streamState = renderStreamingMarkdown(row.text).state;
+    renderTranscript();
+    const first = node.querySelector("strong");
+    row.text += "\nconst m = 2;\n```\n\n*Last.*";
+    renderTranscript();
+    const delta = node.innerHTML;
+    expect(first.textContent).toBe("First.");
+    expect(node.querySelector("strong")).toBe(first);
+    expect(node.querySelectorAll(".code-block")).toHaveLength(1);
+    expect(node.querySelector("em").textContent).toBe("Last.");
+    renderTranscript({ full: true });
+    expect(node.innerHTML).toBe(delta);
+  });
+
   it("a delta paint touches only the last row — settled rows keep node identity", async () => {
     const { s, feed } = await seededStream();
     renderChat();

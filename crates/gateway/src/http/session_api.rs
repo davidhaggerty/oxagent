@@ -1082,8 +1082,8 @@ mod tests {
         let candidates = planner_failover_candidates(&config, "alpha");
         assert_eq!(candidates.first().map(String::as_str), Some("alpha"));
         // The roster is primary-first regardless of the primary's own role
-        // (the launch handler only ever passes a resolved Big Brain, but the
-        // function itself does not re-filter the primary).
+        // (any resolved profile can lead a swarm; the function itself does
+        // not re-filter the primary).
         assert_eq!(
             planner_failover_candidates(&config, "grug"),
             vec!["grug".to_string(), "alpha".to_string(), "zeta".to_string()]

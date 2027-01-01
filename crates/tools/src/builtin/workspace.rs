@@ -129,7 +129,7 @@ fn pattern_required_depth(pattern: &str) -> usize {
     if trimmed.contains("**") {
         return 20;
     }
-    let separators = trimmed.chars().filter(|c| *c == '/').count();
+    let separators = trimmed.chars().filter(|c| *c == '/' || *c == '\\').count();
     (separators + 2).min(20)
 }
 
@@ -176,7 +176,10 @@ fn glob_alternative_regex(pattern: &str) -> String {
             }
             '*' => expression.push_str("[^/]*"),
             '?' => expression.push_str("[^/]"),
-            '/' => expression.push('/'),
+            // Both separators in a pattern name one path boundary: the
+            // candidates are rendered with `/` on every OS, so a Windows
+            // caller's `src\render\*` reaches the same entries as `src/render/*`.
+            '/' | '\\' => expression.push('/'),
             '[' => expression.push_str("\\["),
             ']' => expression.push_str("\\]"),
             '(' => expression.push_str("\\("),
@@ -187,7 +190,6 @@ fn glob_alternative_regex(pattern: &str) -> String {
             '^' => expression.push_str("\\^"),
             '$' => expression.push_str("\\$"),
             '|' => expression.push_str("\\|"),
-            '\\' => expression.push_str("\\\\"),
             character => expression.push(character),
         }
     }
@@ -718,6 +720,17 @@ pub(super) fn trimmed_search_line(line: &str) -> String {
     line.chars().take(240).collect()
 }
 
+/// Model-facing workspace-relative path: components joined with `/` on every
+/// OS. The glob pattern language, the grep wire view and the tool contracts
+/// all name one separator, so a Windows candidate is rendered `src/lib.rs`,
+/// never `src\lib.rs`.
+pub(super) fn relative_display(workspace: &Path, path: &Path) -> String {
+    relative_path_from_workspace(workspace, path)
+        .display()
+        .to_string()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
 /// Whether a path's file name marks a directory the inspection walk never
 /// descends: build artifacts (`shared::workspace::BUILD_ARTIFACT_DIRS`) and
 /// VCS plumbing (`.git`). Git internals are never the answer to a workspace
@@ -780,9 +793,7 @@ fn list_workspace_entries(
                 entry.path().display()
             ))
         })?;
-        let relative_path = relative_path_from_workspace(workspace, entry.path())
-            .display()
-            .to_string();
+        let relative_path = relative_display(workspace, entry.path());
         let (kind, size) = if metadata.file_type().is_symlink() {
             ("symlink", None)
         } else if metadata.is_dir() {
@@ -849,9 +860,7 @@ pub(super) fn search_workspace_entries(
             Ok(content) => content,
             Err(_) => continue,
         };
-        let relative_path = relative_path_from_workspace(workspace, path)
-            .display()
-            .to_string();
+        let relative_path = relative_display(workspace, path);
         // Context lines need the file's lines indexed by position; the
         // per-file size cap bounds the materialization.
         let lines: Vec<&str> = if context > 0 {
@@ -1557,9 +1566,7 @@ impl InspectionEngine {
                         metadata.len()
                     )));
                 }
-                let relative_path = relative_path_from_workspace(&ctx.workspace, &full_path)
-                    .display()
-                    .to_string();
+                let relative_path = relative_display(&ctx.workspace, &full_path);
                 // A read of the tool-result spool is the overflow copy of an
                 // earlier truncation; the mark lets the truncation sites serve
                 // this row past the inline cap instead of capping it again and
@@ -2297,5 +2304,26 @@ impl WorkspacePatchTool {
             error: None,
             data: Some(data),
         })
+    }
+}
+
+#[cfg(test)]
+mod separator_tests {
+    use super::*;
+
+    #[test]
+    fn relative_display_uses_forward_slashes_the_globs_match() {
+        let workspace = Path::new("ws");
+        let file = workspace.join("src").join("render").join("entities.js");
+        let display = relative_display(workspace, &file);
+        assert_eq!(display, "src/render/entities.js");
+        assert!(glob_pattern_regex("src/render/*")
+            .expect("pattern")
+            .is_match(&display));
+        // A Windows-style pattern names the same boundary.
+        assert!(glob_pattern_regex("src\\render\\*")
+            .expect("pattern")
+            .is_match(&display));
+        assert_eq!(pattern_required_depth("src\\render\\*"), 4);
     }
 }

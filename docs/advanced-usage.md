@@ -122,7 +122,8 @@ For worker selection and permissions, see [Grug Swarm](grug-swarm.md).
 ### Consult
 
 A worker-role model can ask a lead-role model for advice using **Consult** when
-both roles are configured and Consult is enabled. The larger model investigates
+both roles are configured and Consult is enabled. Consult is off by default;
+turn it on with `[consult] enabled = true` or Settings → Advanced → Consult. The larger model investigates
 in the same workspace and returns its answer to the smaller model; there is no
 separate patch to apply. The answering model is read-only by default. The
 default limits are 24 iterations and 600 seconds per consultation, and eight
@@ -140,9 +141,12 @@ there's no speech") tends to take it, so give it a job rather than an option.
   AAC, FLAC, OGG, Opus, WebM) attaches and plays in the Files panel, then is
   refused at send with the conversion it needs (`ffmpeg -i in.ogg out.mp3`).
   One clip may be up to 10 MiB.
-- **The model has to accept audio.** A text-only model answers with an error
-  naming the part; the run reports that instead of pretending the clip was read.
-  Pick an audio-capable model for that thread.
+- **The model has to accept audio.** A text-only model that rejects the part
+  produces an operator-visible note and the run retries without audio (images
+  stay intact), so the thread is not lost; that run cannot actually hear the
+  clip. Pick an audio-capable model for that thread, then attach the clip again
+  or ask it to call `listen_audio` again — audio parts are not persisted across
+  runs. A model switch applies to the next run.
 - **Audio is billed by the clip.** A one-second mono clip is a few hundred
   tokens; a minute of CD-quality WAV is several thousand, so trim or compress
   long files first.
@@ -174,7 +178,10 @@ Scored benchmark runs disable MCP.
 ## Built-in templates
 
 Open **Bench** for built-in suites or use `oxagent benchmark authoring` to see
-what the installed build supports.
+what the installed build supports. To make your own, describe it in the
+benchmark-mode chat from **New Benchmark** — the agent drafts the suite for you
+to review — or open the editor with **Build by hand** to write the exact task
+fields yourself.
 
 | Template | Tasks | What it tests |
 |---|---:|---|
@@ -184,6 +191,10 @@ what the installed build supports.
 | `clockwork-cascade` | 1 | Building an animated Three.js marble machine; see the [task guide](clockwork-cascade-benchmark.md) |
 | `abyssal-bloom` | 1 | Building a living, explorable Three.js reef; see the [task guide](abyssal-bloom-benchmark.md) |
 | `harmonic-wonderland` | 1 | Building an original musical game with WASD exploration around a character the model authors itself; see the [task guide](harmonic-wonderland-benchmark.md) |
+
+New suites shipped by a later build are installed into an existing profile on
+the next gateway start. A suite you delete stays deleted; the installer records
+that this profile has already seen that template id.
 
 Each run keeps a copy of its suite definition and works in separate task
 folders. One sample per task and model is the default. Repeated samples give a

@@ -90,7 +90,7 @@ describe("streaming render scope", () => {
     emit({ type: "reasoning_delta", accumulated: "thinking" }, 1);
     emit({ type: "content_delta", accumulated: "Hello" }, 2);
     emit({ type: "content_delta", accumulated: "Hello world" }, 3);
-    await tick(250); // > STREAM_RENDER_MIN_MS (100ms) + rAF
+    await tick(250); // > STREAM_RENDER_MIN_MS (32ms) + rAF
     expect(scopedRenders).toHaveBeenCalled();
     expect(fullRenders.mock.calls.length).toBe(fullAfterSend);
 

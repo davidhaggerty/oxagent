@@ -227,6 +227,24 @@ pub fn validate_canvas_url(raw: &str, allowed_hosts: &[String]) -> Result<String
     Ok(parsed.to_string())
 }
 
+/// The default tab label for a browser URL: `host[:port]` plus the path when
+/// it is not the root, so two tabs on one dev server (`127.0.0.1:4173/oxagent`,
+/// `127.0.0.1:4173/preview.html`) read apart in the strip. Capped at
+/// [`CANVAS_MAX_TITLE_CHARS`].
+pub fn default_browser_title(parsed: &url::Url) -> String {
+    let host = match parsed.port() {
+        Some(port) => format!("{}:{port}", parsed.host_str().unwrap_or("browser")),
+        None => parsed.host_str().unwrap_or("browser").to_string(),
+    };
+    let path = parsed.path().trim_end_matches('/');
+    let title = if path.is_empty() {
+        host
+    } else {
+        format!("{host}{path}")
+    };
+    title.chars().take(CANVAS_MAX_TITLE_CHARS).collect()
+}
+
 /// Classify a file's canvas kind by extension. Unknown extensions stay
 /// visible as a `file` tab (metadata + external open) rather than erroring —
 /// the office-document row: honest scope, no in-app render.
@@ -388,6 +406,22 @@ mod tests {
                 "symlink escapes must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn default_browser_title_names_the_path_beside_host_port() {
+        let title = |raw: &str| default_browser_title(&url::Url::parse(raw).unwrap());
+        assert_eq!(title("http://127.0.0.1:4173"), "127.0.0.1:4173");
+        assert_eq!(title("http://127.0.0.1:4173/"), "127.0.0.1:4173");
+        assert_eq!(
+            title("http://127.0.0.1:4173/oxagent"),
+            "127.0.0.1:4173/oxagent"
+        );
+        assert_eq!(title("https://localhost:8080/app/"), "localhost:8080/app");
+        assert_eq!(title("http://[::1]:3000/x"), "[::1]:3000/x");
+        // A long path cannot blow the tab-title cap.
+        let long = format!("http://localhost:9/{}", "a".repeat(500));
+        assert_eq!(title(&long).chars().count(), CANVAS_MAX_TITLE_CHARS);
     }
 
     #[test]

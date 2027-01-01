@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One-command version bump across all eight tracked locations, so the release
-# step is mechanical and its result is checkable.
+# One-command version bump across all eight tracked locations, run on every PR
+# (the patch component counts merged work) and checked at release time.
 #
 # Why eight? The five manifests (workspace Cargo.toml, Tauri shell Cargo.toml,
 # tauri.conf.json, package.json, package-lock.json) PLUS the two tracked
@@ -13,7 +13,7 @@
 # location.
 #
 # Usage:
-#   scripts/bump-version.sh 0.3.187   # bump all eight locations
+#   scripts/bump-version.sh 0.5.3     # advance the patch for a PR
 #   scripts/bump-version.sh --check   # verify all eight agree (no changes)
 #
 # The lockfile edits are plain version-line replacements (a version-only bump
@@ -51,6 +51,18 @@ if [[ "${1:-}" == "--check" ]]; then
     echo "version drift: $V expected in all eight locations, missing in:" >&2
     printf '  - %s\n' "${failures[@]}" >&2
     exit 1
+  fi
+  if [[ $# -gt 1 ]]; then
+    python3 - "$V" "$2" <<'PYEOF'
+import re
+import sys
+
+current, base = sys.argv[1:]
+if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", base):
+    sys.exit("expected a base version x.y.z")
+if tuple(map(int, current.split("."))) <= tuple(map(int, base.split("."))):
+    sys.exit(f"workspace version {current} must advance past {base}")
+PYEOF
   fi
   echo "all eight version locations agree: $V"
   exit 0

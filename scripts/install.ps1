@@ -1,33 +1,30 @@
-# OxAgent Windows Installer
+# Install the published Windows x64 desktop bundle (not a source build).
+$ErrorActionPreference = 'Stop'
 $Repo = "davidhaggerty/oxagent"
 $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
-
-Write-Host "==> OxAgent installer" -ForegroundColor Cyan
-Write-Host "==> Fetching latest release..." -ForegroundColor Cyan
-
-$Release = Invoke-RestMethod -Uri $ApiUrl -Headers @{ "User-Agent" = "OxAgent-Installer" }
+$Release = Invoke-RestMethod -Uri $ApiUrl -Headers @{ 'User-Agent' = 'OxAgent-Installer' }
 $Version = $Release.tag_name
-Write-Host "==> Latest version: $Version" -ForegroundColor Green
-
-$Asset = $Release.assets | Where-Object { $_.name -match "\.msi$" } | Select-Object -First 1
+if ($Version -notmatch '^v?\d+\.\d+\.\d+$') {
+    throw "Unexpected OxAgent release tag: $Version"
+}
+$AssetName = "OxAgent_$($Version.TrimStart('v'))_x64-setup.exe"
+$Asset = $Release.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
 if (-not $Asset) {
-    Write-Error "No MSI installer found in release $Version"
-    exit 1
+    throw "No $AssetName found in release $Version"
 }
 
-$AssetName = $Asset.name
-$TempFile = Join-Path $env:TEMP $AssetName
-
-Write-Host "==> Downloading $AssetName..." -ForegroundColor Cyan
-Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $TempFile -UseBasicParsing
-
-Write-Host "==> Installing OxAgent..." -ForegroundColor Cyan
-$Process = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i", "$TempFile", "/qn", "/norestart" -Wait -PassThru
-if ($Process.ExitCode -ne 0) {
-    Write-Error "Installation failed with exit code $($Process.ExitCode)"
-    exit 1
+$TempDir = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $TempDir | Out-Null
+try {
+    $TempFile = Join-Path $TempDir $AssetName
+    Write-Host "==> Downloading $AssetName..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $TempFile -UseBasicParsing
+    Write-Host '==> Installing OxAgent...' -ForegroundColor Cyan
+    $Process = Start-Process -FilePath $TempFile -ArgumentList '/S' -Wait -PassThru
+    if ($Process.ExitCode -ne 0) {
+        throw "Installation failed with exit code $($Process.ExitCode)"
+    }
+} finally {
+    Remove-Item -LiteralPath $TempDir -Recurse -Force
 }
-
-Remove-Item -Path $TempFile -Force
-Write-Host "==> Installed successfully!" -ForegroundColor Green
-Write-Host "==> Launch OxAgent from your Start Menu." -ForegroundColor Cyan
+Write-Host '==> Installed successfully! Launch OxAgent from your Start Menu.' -ForegroundColor Green

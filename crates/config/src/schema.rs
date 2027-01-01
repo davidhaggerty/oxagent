@@ -418,11 +418,13 @@ pub struct AgentConfig {
     /// Keep tools available on image turns. An inline image is context, not a
     /// restriction: the tool surface rides an image turn exactly as it rides a
     /// text turn, so "attach a screenshot, then fix what it shows" is one
-    /// agentic turn. Setting this `false` drops the whole surface for a pure
-    /// single-shot vision turn (what a benchmark cell with images asks for via
-    /// its per-task column) — the drop is consistent everywhere: the wire
-    /// `tools` array, the system-prompt tool index, and dispatch all agree.
-    #[serde(default = "default_true")]
+    /// agentic turn. Never set from TOML — interactive chats always keep the
+    /// surface; the one opt-out is a scored benchmark task's own
+    /// `allow_tools_on_image_turns` column (SQLite `benchmark_tasks`), which
+    /// `scoped_benchmark_config` copies here for that cell only. The drop is
+    /// consistent everywhere: the wire `tools` array, the system-prompt tool
+    /// index, and dispatch all agree.
+    #[serde(skip, default = "default_true")]
     pub allow_tools_on_image_turns: bool,
     /// Re-send the assistant's prior-turn reasoning/chain-of-thought to the
     /// provider so it carries earlier thinking into the next call (and so
@@ -634,12 +636,13 @@ pub struct AgentLoopConfig {
     /// covers a turn's working set without re-reading from the spool.
     #[serde(default = "default_microcompact_keep_recent")]
     pub microcompact_keep_recent: usize,
-    /// How many independent read-only tool calls one model response may run at
-    /// once. A response whose every call is a pure read (no mutation, no
-    /// approval float) dispatches as one wave at this width; a response with
-    /// anything else keeps the ordered walk, and `1` disables the wave
-    /// everywhere. Scored benchmark cells pin `1` so their durations stay
-    /// comparable across runs. Defaults to 4.
+    /// How many independent read-only tool calls one batch may run at once.
+    /// A model response is partitioned into contiguous batches: consecutive
+    /// parallel-safe invocations (a pure read, no mutation, no approval float,
+    /// or a per-invocation classification such as a read-only `process_exec`)
+    /// share a wave at this width; any other call is its own ordered batch.
+    /// `1` disables every wave. Scored benchmark cells pin `1` so their
+    /// durations stay comparable across runs. Defaults to 4.
     #[serde(default = "default_parallel_tool_call_width")]
     pub parallel_tool_call_width: usize,
     /// Bounded re-prompt budget when the model returns a tool call whose
@@ -833,7 +836,7 @@ pub struct AgentLoopConfig {
     /// Commit attribution for session workspaces (`[agent.loop]
     /// commit_attribution`). A managed `prepare-commit-msg` hook rewrites
     /// commit messages before they land: `strip` drops model-vendor
-    /// `Co-Authored-By` trailers (Claude, GPT, Gemini, … — a model's own
+    /// `Co-Authored-By` trailers (GPT, Gemini, … — a model's own
     /// training habit, not anything OxAgent writes); `oxagent` also appends
     /// `Co-Authored-By: OxAgent <noreply@oxagent.dev>` so the platform, not
     /// the model, owns the attribution line. `off` restores stock git
@@ -1056,15 +1059,6 @@ pub struct AgentLoopConfig {
     /// wire surface (smaller, gate-shaped tool list at the cost of a cache
     /// miss per gate transition). Default on.
     pub stable_tool_surface: bool,
-    /// `cache_control` breakpoints (
-    /// `cache: "auto"` parity): on the `messages` wire path, place
-    /// `{"type": "ephemeral"}` on the last system block, the last tool
-    /// definition, and the last content block of the latest user message, so
-    /// the stable prefix stays cached across turns on Messages-compatible
-    /// endpoints (GLM/Z.ai, DeepSeek's Messages route, …). OpenAI-compatible
-    /// endpoints (incl. DeepSeek native) are never marked — their caching is
-    /// automatic and markers would be ignored. Default on.
-    pub cache_control_breakpoints: bool,
 }
 
 fn default_compaction_reserve_tokens() -> usize {
@@ -1120,7 +1114,7 @@ impl Default for AgentLoopConfig {
             inspection_nudge_after: 4,
             inspection_grace_seconds: 30,
             inspection_max_turns: None,
-            compression_threshold: 0.50,
+            compression_threshold: 0.80,
             protect_last_n: 20,
             compaction_strategy: CompactionStrategy::default(),
             compaction_resummary_delta: 8,
@@ -1185,7 +1179,6 @@ impl Default for AgentLoopConfig {
             inspection_guard: None,
             post_run_hook: None,
             stable_tool_surface: true,
-            cache_control_breakpoints: true,
         }
     }
 }
@@ -1844,7 +1837,7 @@ pub enum ApprovalPolicy {
 /// # Field bounds (enforced in `validate`)
 /// - `default_workers` in `[2, max_workers]` — a single-worker swarm has no
 ///   hierarchy.
-/// - `max_workers <= 64` — hard cap; larger values are almost certainly a typo.
+/// - `max_workers <= 2048` — hard cap; larger values are almost certainly a typo.
 /// - `max_total_tokens > 0` when set — a zero budget forbids every wave.
 /// - `max_task_chars` in `[200, 100_000]` — the child-contract cap must
 ///   actually bound something without forbidding every contract.
@@ -1855,6 +1848,9 @@ pub struct SwarmConfig {
     /// composer mode, the swarm tools, and the orchestrator wiring all read
     /// it). Default on.
     pub enabled: bool,
+    /// Allow delegation on ordinary chats without a per-session On/Off choice.
+    /// This neither launches a swarm nor enables a disabled swarm subsystem.
+    pub default_on: bool,
     /// Default worker slot count for a launched swarm. Defaults to **3** —
     /// the audited sweet spot: planner overhead amortizes over 2–3 real work
     /// units, while more slots multiply per-child repo re-exploration and (on
@@ -1887,9 +1883,13 @@ pub struct SwarmConfig {
     /// Independent wall-clock limit for a child execution attempt.
     pub child_wall_clock_seconds: u64,
     /// Cap on the number of numbered waves a single swarm run may fan out.
-    /// Defaults to **4** — the planner prompt advertises the budget ("you may
-    /// run up to N waves") so multi-wave decomposition is sanctioned behavior
-    /// with a ceiling, and the orchestrator rejects a `swarm_spawn` beyond it.
+    /// Defaults to **64** — high enough that a long-horizon run never hits a
+    /// wave wall, while still bounding a runaway planner that would otherwise
+    /// spawn without end (concurrency stays bounded by `max_workers`; both are
+    /// configurable in `[swarm]` and Swarm settings). The planner prompt
+    /// advertises the budget ("you may run up to N waves") so multi-wave
+    /// decomposition is sanctioned behavior with a ceiling, and the
+    /// orchestrator rejects a `swarm_spawn` beyond it. Validated `> 0`.
     #[serde(default = "default_swarm_max_waves")]
     pub max_waves: usize,
     /// Run-wide token budget (planner + children combined) for a single
@@ -1991,6 +1991,7 @@ impl Default for SwarmConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            default_on: false,
             default_workers: 3,
             max_workers: 64,
             default_approval_policy: ApprovalPolicy::Workspace,
@@ -2018,7 +2019,7 @@ fn default_loop_max_turn_seconds() -> Option<u64> {
 }
 
 fn default_swarm_max_waves() -> usize {
-    4
+    64
 }
 
 fn default_swarm_max_total_tokens() -> Option<u64> {
@@ -2069,17 +2070,18 @@ pub enum ConsultAccess {
 /// work *down* to Small-Brain children, `[consult]` configures a Small Brain
 /// reaching *up* to a Big Brain for guidance mid-turn.
 ///
-/// Defaults apply when the section is absent (`enabled = true`,
+/// Defaults apply when the section is absent (`enabled = false`,
 /// `big_brain_access = "read_only"`, no iteration cap, and no explicit Big
 /// Brain target, with unlimited consults per turn). A missing section is
-/// always valid; the feature simply isn't armed until both a Big and a Small
-/// brain are configured (the gateway's `wire_consult_broker` no-ops otherwise).
+/// always valid; the feature stays inert until `enabled = true` and both a
+/// Big and a Small brain are configured (the gateway's `wire_consult_broker`
+/// no-ops otherwise).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ConsultConfig {
-    /// Whether Small-Brain agents get the `consult` tool at all. Default `true`
-    /// — the feature is opt-out, not opt-in, but it stays inert until a Big
-    /// Brain is configured. Set `false` to disable entirely.
+    /// Whether Small-Brain agents get the `consult` tool at all. Default `false`
+    /// — the feature is opt-in, and stays inert until a Big Brain is
+    /// configured. Set `true` (or Settings → Advanced → Consult) to arm it.
     pub enabled: bool,
     /// What the Big Brain may do during a consult. Default `read_only`
     /// (investigate only). Set `workspace_write` to let the Big Brain draft
@@ -2144,7 +2146,7 @@ pub struct ConsultConfig {
 impl Default for ConsultConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             big_brain_access: ConsultAccess::ReadOnly,
             big_brain_profile: None,
             // Bounded-by-default: every cap ships a safe default —

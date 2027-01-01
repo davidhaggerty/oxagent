@@ -213,6 +213,25 @@ pub const RETIRED_CONFIG_KEYS: &[RetiredKey] = &[
         note: "delegated Grug runs no longer have a wall-clock limit",
         moves_to: None,
     },
+    RetiredKey {
+        path: &["agent", "allow_tools_on_image_turns"],
+        note: "not a config-file knob: interactive runs always keep the tool \
+               surface on image turns; a scored benchmark task opts out through \
+               its own persisted per-task column (desktop benchmark editor)",
+        moves_to: None,
+    },
+    RetiredKey {
+        path: &["multi_agent", "routing"],
+        note: "the default-chat auto heuristic folded its `enabled` and \
+               `prefer_local` knobs into `[brain_router]`, leaving one routing \
+               surface",
+        moves_to: None,
+    },
+    RetiredKey {
+        path: &["agent", "loop", "cache_control_breakpoints"],
+        note: "supported transports manage prompt caching without explicit breakpoints",
+        moves_to: None,
+    },
 ];
 
 /// A retired key lifted out of a document: its dotted name (the parked key
@@ -242,7 +261,68 @@ pub fn relocate_with(document: &mut DocumentMut, registry: &[RetiredKey]) -> Vec
             note: key.note,
         });
     }
+    retire_provider_values(root, &mut entries);
     entries
+}
+
+// Provider ids are dynamic. Only retire the two exact enum values, never a
+// similarly named option, unknown dialect, or a key under request_options.
+fn retire_provider_values(root: &mut dyn TableLike, entries: &mut Vec<RetiredEntry>) {
+    let Some(multi) = root
+        .get_mut("multi_agent")
+        .and_then(Item::as_table_like_mut)
+    else {
+        return;
+    };
+    for kind in ["connections", "agents"] {
+        let Some(rows) = multi.get_mut(kind).and_then(Item::as_table_like_mut) else {
+            continue;
+        };
+        for (id, row) in rows.iter_mut() {
+            let (target, suffix) = if kind == "agents" {
+                (row.get_mut("provider"), ".provider")
+            } else {
+                (Some(row), "")
+            };
+            let Some(provider) = target.and_then(Item::as_table_like_mut) else {
+                continue;
+            };
+            let prefix = format!(
+                "multi_agent.{kind}.{}{suffix}",
+                toml_edit::Key::new(id.get())
+            );
+            retire_transport(provider, &prefix, entries);
+        }
+    }
+}
+
+fn retire_transport(provider: &mut dyn TableLike, prefix: &str, entries: &mut Vec<RetiredEntry>) {
+    for (key, value, note) in [
+        (
+            "api_mode",
+            "messages",
+            "transport disabled; select a supported provider before use",
+        ),
+        (
+            "thinking_style",
+            "messages_budget",
+            "retired thinking style; inherit the provider default",
+        ),
+    ] {
+        if provider.get(key).and_then(Item::as_str) != Some(value) {
+            continue;
+        }
+        if let Some(item) = provider.remove(key) {
+            if key == "api_mode" {
+                provider.insert(key, toml_edit::value("disabled"));
+            }
+            entries.push(RetiredEntry {
+                dotted: format!("{prefix}.{key}"),
+                item,
+                note,
+            });
+        }
+    }
 }
 
 /// The production-registry lift used by both the loader (warn + drop) and
@@ -435,6 +515,51 @@ mod tests {
     }
 
     #[test]
+    fn retired_multi_agent_routing_table_boots_and_unknown_keys_still_fail() {
+        // A legacy profile may still carry the removed [multi_agent.routing]
+        // table. It must lift with a retirement warning instead of dying to
+        // `unknown field `routing``; an unknown sibling stays a hard error.
+        let mut document = full_default_doc();
+        document["multi_agent"]["routing"] = toml_edit::table();
+        document["multi_agent"]["routing"]["enabled"] = toml_edit::value(true);
+        document["multi_agent"]["routing"]["prefer_local"] = toml_edit::value(false);
+        let original = document.to_string();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, &original).unwrap();
+
+        crate::Config::load_from_path(&path).expect("legacy profile boots");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let preflight =
+            crate::preflight::check_config(&path).expect("config check tolerates the retired key");
+        assert!(preflight
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("multi_agent.routing")));
+        let entries = relocate(&mut document);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| e.dotted.as_str())
+                .collect::<Vec<_>>(),
+            vec!["multi_agent.routing"]
+        );
+        park(&mut document, &entries);
+        // The parked form must still parse and keep the value under [legacy].
+        let parked: crate::Config =
+            toml::from_str(&document.to_string()).expect("parked form parses");
+        assert!(parked.legacy.contains_key("multi_agent.routing"));
+        assert_eq!(parked_names(&document), vec!["multi_agent.routing"]);
+
+        let mut typo = doc(&original);
+        typo["multi_agent"]["routeing"] = toml_edit::value(true);
+        let error =
+            crate::Config::parse_text(&typo.to_string(), std::path::Path::new("config.toml"))
+                .expect_err("an unregistered typo must still be rejected");
+        assert!(error.to_string().contains("routeing"));
+    }
+
+    #[test]
     fn every_swept_retired_key_lifts_parks_and_parses() {
         // The registry sweep: every key
         // the schema lost must lift, park under [legacy], and leave a
@@ -445,6 +570,7 @@ mod tests {
             &["security", "allow_audio_commands"],
             &["agent", "loop", "phase_gate_turns"],
             &["agent", "loop", "cache_priming"],
+            &["agent", "loop", "cache_control_breakpoints"],
             &["agent", "loop", "cache_priming_idle_minutes"],
             &["agent", "loop", "parallel_tool_calls"],
             &["agent", "loop", "budget_awareness_threshold"],
@@ -470,6 +596,8 @@ mod tests {
             &["features", "post_run_hook"],
             &["features", "recall"],
             &["features", "summarize"],
+            &["agent", "allow_tools_on_image_turns"],
+            &["multi_agent", "routing"],
         ];
         for path in swept {
             let mut document = full_default_doc();

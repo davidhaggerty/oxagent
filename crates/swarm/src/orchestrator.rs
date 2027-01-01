@@ -280,10 +280,9 @@ pub struct PoolOrchestrator {
     /// plus the roster cascade defaults. `Empty` (the default in tests)
     /// resolves only built-ins and workspace/user file definitions.
     agent_types: Arc<config::GrugAgentsConfig>,
-    /// Per-run subagent counter for `grug_agent` calls: assigns each call's
-    /// 1-based `child_index` (the `swarm_apply`/capture-ref key space) and
-    /// advances the roster rotation. Shared across the per-child clones;
-    /// fresh per run (`new`/`for_run`) like the budget window.
+    /// Shared by both launch paths, including seats not persisted yet.
+    child_high_water: Arc<Mutex<usize>>,
+    /// Single-call roster rotation stays independent of wave width.
     next_subagent_index: Arc<std::sync::atomic::AtomicU64>,
     /// Live child cancellation handles, keyed by 1-based child index — the
     /// `swarm_steer { action: "stop" }` path. Each entry is that child run's
@@ -404,6 +403,7 @@ struct ChildCaptureInput<'a> {
 #[derive(Default)]
 struct ChildCaptureOutcome {
     worktree_seat: Option<git::Worktree>,
+    capture_failure: Option<String>,
     pr_failure_note: Option<String>,
     changed_files: Vec<String>,
     artifact_summary: Option<shared::swarm::SwarmArtifactSummary>,
@@ -890,7 +890,7 @@ impl PoolOrchestrator {
             // skip this entirely.
             let _process_permit = if self.process_flow {
                 Some(
-                    crate::flow::process_flow(&self.config)
+                    crate::flow::process_flow(&self.config, self.generation_id)
                         .acquire(std::time::Instant::now())
                         .await?,
                 )
@@ -1275,7 +1275,7 @@ impl PoolOrchestrator {
         };
         let capture_eligible =
             capture_is_worthwhile(run_result, request.read_only(), worktree_seat.is_some());
-        let mut preserve_after_capture_failure = false;
+        let mut capture_failure = None;
         let mut captured_changed_files: Option<Vec<String>> = None;
         let mut artifact_summary = if capture_eligible {
             let worktree = worktree_seat
@@ -1301,8 +1301,19 @@ impl PoolOrchestrator {
                     // revisions, and the durable ref. The receipt was written
                     // by `persist_agent_run_audit` inside the child run; this
                     // second upsert layers the artifact data onto it.
-                    if let Err(error) =
-                        enrich_child_receipt(pool, child_session, &artifact, run_ctx, request).await
+                    let finished_run_id = match run_result {
+                        Ok((_, trajectory)) => Some(trajectory.run_id.as_str()),
+                        Err(_) => None,
+                    };
+                    if let Err(error) = enrich_child_receipt(
+                        pool,
+                        child_session,
+                        &artifact,
+                        run_ctx,
+                        request,
+                        finished_run_id,
+                    )
+                    .await
                     {
                         tracing::warn!(
                             ?error,
@@ -1332,18 +1343,12 @@ impl PoolOrchestrator {
                     })
                 }
                 Err(error) => {
-                    preserve_after_capture_failure = cancelled;
-                    tracing::warn!(
-                        ?error,
-                        child = %child_session,
-                        worktree = %worktree.path.display(),
-                        "{}",
-                        if cancelled {
-                            "swarm: cancelled seat capture failed; preserving worktree"
-                        } else {
-                            "swarm: artifact capture failed; changes will be lost on dispose"
-                        }
-                    );
+                    tracing::warn!(?error, child = %child_session,
+                        worktree = %worktree.path.display(), "swarm: artifact capture failed");
+                    capture_failure = Some(format!(
+                        "[capture] artifact capture failed; recover edits from {} before orphan cleanup",
+                        worktree.path.display()
+                    ));
                     None
                 }
             }
@@ -1470,7 +1475,7 @@ impl PoolOrchestrator {
             }
         }
 
-        let worktree_seat = if preserve_after_capture_failure {
+        let worktree_seat = if capture_failure.is_some() {
             if let Some(worktree) = worktree_seat {
                 worktree.preserve();
             }
@@ -1480,6 +1485,7 @@ impl PoolOrchestrator {
         };
         Ok(ChildCaptureOutcome {
             worktree_seat,
+            capture_failure,
             pr_failure_note,
             changed_files,
             artifact_summary,
@@ -1516,6 +1522,7 @@ impl PoolOrchestrator {
             child_token_spend: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             background: Arc::new(BackgroundState::new()),
             roster: Arc::new(LiveRoster::new()),
+            child_high_water: Arc::default(),
             next_subagent_index: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             child_cancels: Arc::new(Mutex::new(std::collections::HashMap::new())),
             process_flow: false,
@@ -2355,6 +2362,14 @@ impl PoolOrchestrator {
                 Ok(grub)
             }
         };
+        // Include the recovery path even when a deadline ended the run without
+        // a trajectory. Lead with it so a long answer cannot hide it in a digest.
+        if let (Ok(grub), Some(note)) = (&mut result, capture.capture_failure) {
+            grub.final_response = Some(match grub.final_response.take() {
+                Some(text) => format!("{note}\n\n{text}"),
+                None => note,
+            });
+        }
         // Close the roster entry with the same terminal word the digest reports,
         // so a later `swarm_status` never shows a finished seat as running — and
         // names the clock when the clock is what ended it.
@@ -2538,38 +2553,11 @@ pub(crate) struct ResumeChild {
 /// One seat per wave member: a fresh task or a validated resume. The seat
 /// order (fresh tasks first, then resumes, in input order) feeds the
 /// round-robin specialist rotation; the child INDEX it carries comes from
-/// [`allocate_child_indices`] and is run-scoped.
+/// [`PoolOrchestrator::reserve_wave`] and is run-scoped.
 #[derive(Debug, Clone)]
 enum WaveSeat {
     Fresh(SwarmSpawnTask),
     Resume(ResumeChild),
-}
-
-/// Allocate stable `child_index` values for one wave's seats. Fresh seats —
-/// and resumes whose original row is gone — take run-monotonic values past
-/// every recorded row; a resume with a recorded row keeps that row's index,
-/// so one child session stays one `swarm_children` row (and one artifact-ref
-/// path) across attempts. Wave-scoped numbering restarted at 1 every wave and
-/// the `(run_id, child_index)` OR REPLACE upsert silently deleted earlier
-/// waves' rows — observed live when a resumed child overwrote a completed
-/// sibling's history.
-fn allocate_child_indices(recorded_max: Option<usize>, seats: &[WaveSeat]) -> Vec<usize> {
-    let mut next = recorded_max.map_or(1, |max| max + 1);
-    seats
-        .iter()
-        .map(|seat| match seat {
-            WaveSeat::Resume(target) => target.child_index.unwrap_or_else(|| {
-                let index = next;
-                next += 1;
-                index
-            }),
-            WaveSeat::Fresh(_) => {
-                let index = next;
-                next += 1;
-                index
-            }
-        })
-        .collect()
 }
 
 /// Truncate a task for the event preview so a long task body doesn't bloat
@@ -2924,6 +2912,10 @@ impl SwarmOrchestrator for PoolOrchestrator {
         self.background.drain()
     }
 
+    async fn wait_background_updates(&self) -> Vec<shared::swarm::BackgroundUpdate> {
+        self.background.wait_updates().await
+    }
+
     fn live_children(&self) -> Vec<shared::swarm::LiveChild> {
         self.roster.snapshot()
     }
@@ -3053,23 +3045,31 @@ impl SwarmOrchestrator for PoolOrchestrator {
     /// board is broadcast by design (every child reads every note), so a
     /// targeted steer carries `@child N:` — the target child sees it at its
     /// next boundary, and its siblings see the plan change too, which is the
-    /// coordination the board exists for.
-    async fn steer_children(&self, child_index: Option<usize>, message: &str) -> usize {
+    /// coordination the board exists for. A refusal carries the board's own
+    /// reason so the planner can fix the note instead of the wave.
+    async fn steer_children(
+        &self,
+        child_index: Option<usize>,
+        message: &str,
+    ) -> shared::swarm::SteerOutcome {
         let Some(registry) = self.wave_registry.as_ref() else {
-            return 0;
+            return shared::swarm::SteerOutcome::default();
         };
         let message = match child_index {
             Some(index) => format!("@child {index}: {message}"),
             None => message.to_string(),
         };
-        registry
-            .post_note(
+        let report = registry
+            .post_note_report(
                 &self.run_context.parent_session_id,
                 crate::channel::PLANNER_STEER_AUTHOR,
                 &message,
             )
-            .await
-            .len()
+            .await;
+        shared::swarm::SteerOutcome {
+            landed: report.landings.len(),
+            rejections: report.rejections,
+        }
     }
 
     fn cancel_children(&self, child_index: Option<usize>) -> usize {
@@ -3108,6 +3108,7 @@ impl SwarmOrchestrator for PoolOrchestrator {
             child_token_spend: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             background: Arc::new(BackgroundState::new()),
             roster: Arc::new(LiveRoster::new()),
+            child_high_water: Arc::default(),
             next_subagent_index: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             // Fresh per run: a child index is meaningful only inside the run
             // that spawned it, so a stop must never reach another run's seat.
@@ -3237,35 +3238,14 @@ impl SwarmOrchestrator for PoolOrchestrator {
             .map(WaveSeat::Fresh)
             .chain(resume_targets.into_iter().map(WaveSeat::Resume))
             .collect();
-        // Child-index allocation is run-scoped, never wave-scoped: the
-        // `(run_id, child_index)` OR REPLACE upsert would silently delete an
-        // earlier wave's row (observed live: a resumed wave-2 child overwrote
-        // a completed wave-1 sibling's history). Recorded rows come from the
-        // durable store; without one nothing persists, so starting at 1 is
-        // harmless.
-        let recorded_max = match pool.memory_handle() {
-            Some(memory) => memory
-                .list_swarm_children(&run_ctx.swarm_run_id)
-                .await
-                .map_err(|error| {
-                    Error::Agent(format!(
-                        "swarm_spawn: reading recorded children failed: {error}"
-                    ))
-                })?
-                .iter()
-                .map(|child| child.child_index as usize)
-                .max(),
-            None => None,
-        };
-        let allocated_indices = allocate_child_indices(recorded_max, &seats);
+        let recorded_max = self.recorded_max(&pool).await?;
+        let allocated_indices = self.reserve_wave(recorded_max, &seats)?;
         // F-SWARM-13: a background launch (`swarm_spawn { background: true }`)
         // validates exactly like a blocking wave, then detaches — the drain
         // and settle run on their own task, results reach the planner through
         // the background stream (drained + injected at iteration boundaries),
         // and this call returns immediately with the wave's seat manifest.
         let background_mode = request.background;
-        // The seat manifest, built for BOTH modes: a foreground wave that
-        // outlives its wait bound reports its survivors through it.
         // Resolve every seat's access BEFORE anything spawns: an explicit tier
         // wins, an omitted one inherits the session's, and an unarmed
         // escalation is refused here instead of being silently downgraded.
@@ -3357,12 +3337,9 @@ impl SwarmOrchestrator for PoolOrchestrator {
                 );
                 view
             });
-            // Every wave child reports into the completion stream, whichever
-            // mode the wave launched in: the detached path injects those
-            // updates as notes, and a foreground wave that outlives its wait
-            // bound becomes exactly that. In-flight accounting is per child
-            // either way (`launch` up front, one `push_finished` per child).
-            let background_stream = Some(Arc::clone(&self.background));
+            // Register before spawn: a fast child can finish during the ramp.
+            // Blocking waves return inline and must not drain another wave's notes.
+            let background_stream = background_mode.then(|| self.background.register_child());
             let bg_stream = background_stream.clone();
             let specialist_for_error = specialist.clone();
             let task_for_error = task.clone();
@@ -3433,10 +3410,6 @@ impl SwarmOrchestrator for PoolOrchestrator {
         // the pool only weakly: a gateway shutdown that drops the pool fails
         // the still-running children (startup recovery sweeps the rows)
         // instead of pinning the process open.
-        // In-flight accounting starts here, for both modes: each child's
-        // wrapper pushes exactly one `Finished`, so the count reaches zero
-        // only when the last child reports.
-        self.background.launch(scheduled);
         if background_mode {
             let settler = Arc::new(self.share_state());
             let settle_board = wave_board.clone();
@@ -3472,10 +3445,6 @@ impl SwarmOrchestrator for PoolOrchestrator {
         // collected so the Big Brain sees what landed before the stop.
         let _wave_keepalive = wave_registration;
         let (results, first_error) = drain_wave(&mut result_rx, scheduled).await;
-        // The children that reported pushed `Finished` into
-        // the completion stream; their digests are in `results` already, so
-        // drop those updates — a later boundary must not repeat them.
-        let _reported_inline = self.background.drain();
         if first_error.is_some() {
             // The wave-level stop: cancel the survivors' own tokens. Their
             // tasks stay alive to finalize, so each still writes a terminal
@@ -3616,13 +3585,7 @@ impl SwarmOrchestrator for PoolOrchestrator {
             || (access == SwarmTaskAccess::WorkspaceWrite
                 && request.worktree == Some(false)
                 && resume.is_none());
-        // The 1-based child index (the capture-ref / `swarm_apply` key space)
-        // and the roster rotation share one counter: per-run, monotonic,
-        // race-free on uniqueness.
-        let seat_no = self
-            .next_subagent_index
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let child_index = seat_no as usize + 1;
+        let (seat_no, child_index) = self.reserve_single(self.recorded_max(&pool).await?)?;
         // Specialist: the named Small Brain, the type's pinned profile, or
         // roster rotation when omitted (same rule as a wave seat, advanced
         // per call).
@@ -3713,9 +3676,8 @@ impl SwarmOrchestrator for PoolOrchestrator {
         // push (exactly once per child) and the spend fold; the result
         // reaches the planner through the same background stream the runner
         // drains at iteration boundaries.
-        self.background.launch(1);
+        let background = self.background.register_child();
         let this = Arc::new(self.share_state());
-        let background = Arc::clone(&this.background);
         let specialist_for_error = specialist.clone();
         let task_for_error = task.clone();
         let specialist_for_task = specialist.clone();
@@ -4055,6 +4017,70 @@ impl PoolOrchestrator {
         }
     }
 
+    async fn recorded_max(&self, pool: &AgentPool) -> Result<Option<usize>> {
+        let Some(memory) = pool.memory_handle() else {
+            return Ok(None);
+        };
+        let children = memory
+            .list_swarm_children(&self.run_context.swarm_run_id)
+            .await
+            .map_err(|error| Error::Agent(format!("reading recorded children failed: {error}")))?;
+        children
+            .iter()
+            .map(|child| child.child_index)
+            .max()
+            .map(|index| {
+                usize::try_from(index)
+                    .map_err(|_| Error::Agent("invalid recorded child index".into()))
+            })
+            .transpose()
+    }
+
+    // Reserve before setup. A failed launch can leave a gap, never a reusable id.
+    fn reserve_indices(
+        &self,
+        recorded_max: Option<usize>,
+        count: usize,
+    ) -> Result<std::ops::RangeInclusive<usize>> {
+        let mut high = self
+            .child_high_water
+            .lock()
+            .map_err(|_| Error::Agent("child index allocator poisoned".into()))?;
+        let floor = (*high).max(recorded_max.unwrap_or_default());
+        let end = floor
+            .checked_add(count)
+            .filter(|end| i64::try_from(*end).is_ok())
+            .ok_or_else(|| Error::Agent("child index exhausted".into()))?;
+        *high = end;
+        Ok(floor.saturating_add(1)..=end)
+    }
+
+    fn reserve_single(&self, recorded_max: Option<usize>) -> Result<(u64, usize)> {
+        let child_index = *self.reserve_indices(recorded_max, 1)?.end();
+        let seat_no = self
+            .next_subagent_index
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok((seat_no, child_index))
+    }
+
+    fn reserve_wave(&self, recorded_max: Option<usize>, seats: &[WaveSeat]) -> Result<Vec<usize>> {
+        let existing = |seat: &WaveSeat| match seat {
+            WaveSeat::Resume(target) => target.child_index,
+            WaveSeat::Fresh(_) => None,
+        };
+        let floor = seats.iter().filter_map(existing).chain(recorded_max).max();
+        let count = seats.iter().filter(|seat| existing(seat).is_none()).count();
+        let mut fresh = self.reserve_indices(floor, count)?;
+        seats
+            .iter()
+            .map(|seat| {
+                existing(seat)
+                    .or_else(|| fresh.next())
+                    .ok_or_else(|| Error::Agent("missing child reservation".into()))
+            })
+            .collect()
+    }
+
     /// A per-child / per-detached-task view sharing every `Arc`ed field of
     /// this orchestrator (the pool stays weak; the run context is per-run
     /// immutable and cheap to clone).
@@ -4075,6 +4101,7 @@ impl PoolOrchestrator {
             child_token_spend: Arc::clone(&self.child_token_spend),
             background: Arc::clone(&self.background),
             roster: Arc::clone(&self.roster),
+            child_high_water: Arc::clone(&self.child_high_water),
             next_subagent_index: Arc::clone(&self.next_subagent_index),
             child_cancels: Arc::clone(&self.child_cancels),
             process_flow: self.process_flow,
@@ -4477,6 +4504,94 @@ mod tests {
         (repo, pool, orchestrator)
     }
 
+    #[tokio::test]
+    async fn capture_failure_keeps_edits_but_success_releases_the_tree() {
+        let (fixture, pool, orchestrator) = seat_base_fixture().await;
+        let repo = fixture.path().join("checkout");
+        let request = ChildRequest {
+            specialist: "local".into(),
+            task: "do the thing".into(),
+            parent_session_id: orchestrator.run_context.parent_session_id.clone(),
+            wave_index: 1,
+            child_index: 1,
+            wave_size: 1,
+            access: SwarmTaskAccess::WorkspaceWrite,
+            shared_tree: false,
+            base_sha: None,
+            resume: None,
+            wave_channel: None,
+            background: None,
+            tool_allowlist: None,
+            type_instructions: None,
+            direct_write: false,
+            subagent: false,
+            sandbox_override: None,
+        };
+        for (status, fault) in [
+            ("completed", "index"),
+            ("completed", "index.lock"),
+            ("cancelled", "index.lock"),
+            ("completed", ""),
+        ] {
+            let session = uuid::Uuid::new_v4().to_string();
+            let tree = git::Worktree::create(&repo, &session, None).await.unwrap();
+            let path = tree.path.clone();
+            std::fs::write(path.join("child.txt"), "recoverable").unwrap();
+            // Corrupt only this checkout's index (status fails), or lock it (staging fails).
+            let fail = !fault.is_empty();
+            if fail {
+                let file = seat_base_git(&path, &["rev-parse", "--git-path", fault]);
+                std::fs::write(file, "").unwrap();
+            }
+            let mut trajectory = agent::TrajectoryRecord::new(
+                session.clone(),
+                "swarm-task",
+                None,
+                "edit",
+                "local",
+                None,
+            );
+            trajectory.status = status.into();
+            let mut outcome = orchestrator
+                .capture_child_artifact(ChildCaptureInput {
+                    pool: &pool,
+                    request: &request,
+                    seat: ChildSeat::Worktree(tree, git::CarriedChanges::default()),
+                    resolved: "local",
+                    run_result: &Ok(("local".into(), trajectory)),
+                    child_session: &session,
+                    direct_write_checkpoint: &None,
+                })
+                .await
+                .unwrap();
+            if fail {
+                let disposable = outcome.worktree_seat.is_some();
+                let recovered = outcome.worktree_seat.take();
+                let recovered = match recovered {
+                    Some(tree) => tree,
+                    None => git::Worktree::attach(&repo, &path).await.unwrap(),
+                };
+                let bytes = std::fs::read_to_string(path.join("child.txt")).unwrap();
+                recovered.dispose().await.unwrap();
+                assert!(
+                    !disposable,
+                    "{status} capture failure sent edits for disposal"
+                );
+                assert_eq!(bytes, "recoverable");
+                assert!(outcome.artifact_summary.is_none());
+                assert!(outcome
+                    .capture_failure
+                    .unwrap()
+                    .contains(&path.display().to_string()));
+            } else {
+                assert!(outcome.capture_failure.is_none());
+                outcome.worktree_seat.unwrap().dispose().await.unwrap();
+                assert_eq!(outcome.artifact_summary.unwrap().status, "captured");
+            }
+            assert!(!path.exists());
+        }
+    }
+
     async fn assert_seat_base(base_ref: Option<&str>, expected_ref: &str) {
         let (fixture, pool, orchestrator) = seat_base_fixture().await;
         let repo = fixture.path().join("checkout");
@@ -4807,6 +4922,111 @@ mod tests {
             total_tokens: 0,
             blocked: None,
         }
+    }
+
+    // Exercise the launch gate and background stream without a provider, pool,
+    // worktrees or launch pacing. No worker can finish before all hold permits.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "manual wide-wave capacity probe"]
+    async fn mock_grug_capacity() {
+        for width in [64, 1_000, 2_048] {
+            let config = config::SwarmConfig {
+                max_workers: width as u32,
+                ..Default::default()
+            };
+            let gate = flow_gate(&config, width);
+            for _ in 0..3 {
+                tokio::time::timeout(std::time::Duration::from_secs(10), mock_wave(&gate, width))
+                    .await
+                    .expect("workers could not overlap or drain");
+            }
+            report_wave_size(width);
+        }
+    }
+
+    async fn mock_wave(gate: &Arc<SwarmFlow>, width: usize) {
+        use shared::swarm::BackgroundUpdate;
+        use std::time::Instant;
+        let start = Instant::now();
+        let state = Arc::new(BackgroundState::new());
+        let barrier = Arc::new(tokio::sync::Barrier::new(width + 1));
+        let mut tasks = tokio::task::JoinSet::new();
+        for index in 1..=width {
+            let worker = state.register_child();
+            let gate = gate.clone();
+            let barrier = barrier.clone();
+            tasks.spawn(async move {
+                let _permit = gate.acquire(Instant::now()).await.unwrap();
+                let mut result = minimal_grub_result();
+                result.session_id = format!("child-{index}");
+                worker.push_started(index, &result.specialist, &result.session_id);
+                barrier.wait().await;
+                worker.push_finished(result);
+            });
+        }
+        barrier.wait().await;
+        let admitted = start.elapsed();
+        while let Some(join) = tasks.join_next().await {
+            join.unwrap();
+        }
+        assert_eq!(state.in_flight(), 0);
+        let mut sessions = std::collections::HashSet::new();
+        let updates = state.drain();
+        assert_eq!(updates.len(), 2 * width);
+        for (i, update) in updates.into_iter().enumerate() {
+            match update {
+                BackgroundUpdate::Started { session_id, .. } => {
+                    assert!(i < width && sessions.insert(session_id))
+                }
+                BackgroundUpdate::Finished { result } => {
+                    assert!(i >= width && sessions.remove(&result.session_id))
+                }
+            }
+        }
+        assert!(sessions.is_empty());
+        eprintln!(
+            "overlap={width} admitted={admitted:?} drained={:?}",
+            start.elapsed()
+        );
+    }
+
+    fn report_wave_size(width: usize) {
+        use shared::swarm::{
+            child_name, SwarmLedger, SwarmLedgerChild, SwarmLedgerWave, SWARM_LEDGER_MAX_BYTES,
+        };
+        let names: std::collections::HashSet<_> =
+            (1..=width).map(|i| child_name("probe", i)).collect();
+        let children = (1..=width)
+            .map(|child_index| SwarmLedgerChild {
+                child_index,
+                specialist: "worker".into(),
+                task_preview: format!("Review file {child_index}"),
+                status: shared::swarm::GrubRunStatus::Completed,
+                changed_files: 0,
+                total_tokens: 100,
+                channel_posts: 0,
+                channel_reads: 0,
+                channel_automatic_deliveries: 0,
+            })
+            .collect();
+        let mut meta = shared::types::SessionMetadata::new();
+        SwarmLedger::record_wave(
+            &mut meta,
+            "probe",
+            SwarmLedgerWave {
+                wave_index: 1,
+                children,
+                total_tokens: (100 * width) as u64,
+            },
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&SwarmLedger::load(&meta).unwrap())
+            .unwrap()
+            .len();
+        eprintln!(
+            "unique names={}/{width} ledger={bytes}/{SWARM_LEDGER_MAX_BYTES} bytes",
+            names.len()
+        );
     }
 
     // ---- F-SWARM-02: AIMD flow control ----
@@ -5511,7 +5731,9 @@ mod tests {
             }),
         ];
         // Wave 1 recorded children at 1..=3.
-        let indices = allocate_child_indices(Some(3), &seats);
+        let indices = budget_orchestrator(None)
+            .reserve_wave(Some(3), &seats)
+            .unwrap();
         assert_eq!(
             indices,
             vec![4, 5],
@@ -5534,7 +5756,9 @@ mod tests {
                 access: Some(SwarmTaskAccess::ReadOnly),
             }),
         ];
-        let indices = allocate_child_indices(Some(3), &seats);
+        let indices = budget_orchestrator(None)
+            .reserve_wave(Some(3), &seats)
+            .unwrap();
         assert_eq!(
             indices,
             vec![3, 4],
@@ -5543,13 +5767,82 @@ mod tests {
         );
     }
 
+    fn fresh_seat() -> WaveSeat {
+        WaveSeat::Fresh(SwarmSpawnTask {
+            task: "read".to_string(),
+            access: Some(SwarmTaskAccess::ReadOnly),
+        })
+    }
+
+    #[test]
+    fn mixed_reservations_share_identity_not_rotation() {
+        let run = budget_orchestrator(None);
+        assert_eq!(run.reserve_wave(None, &[fresh_seat()]).unwrap(), [1]);
+        assert_eq!(run.share_state().reserve_single(None).unwrap(), (0, 2));
+        assert_eq!(run.reserve_wave(None, &[fresh_seat()]).unwrap(), [3]);
+        assert_eq!(run.reserve_single(Some(20)).unwrap(), (1, 21));
+        assert_eq!(run.reserve_wave(Some(1), &[fresh_seat()]).unwrap(), [22]);
+    }
+
+    #[test]
+    fn mixed_reservations_separate_refs_and_stop_targets() {
+        let run = budget_orchestrator(None);
+        let single = run.reserve_single(None).unwrap().1;
+        let wave = run.reserve_wave(None, &[fresh_seat()]).unwrap()[0];
+        assert_ne!(
+            git::ref_name("fixture", single),
+            git::ref_name("fixture", wave)
+        );
+        let first = tokio_util::sync::CancellationToken::new();
+        let second = tokio_util::sync::CancellationToken::new();
+        let _single = ChildCancelGuard::register(run.child_cancels.clone(), single, first.clone());
+        let _wave = ChildCancelGuard::register(run.child_cancels.clone(), wave, second.clone());
+        assert_eq!(run.cancel_children(Some(single)), 1);
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+        assert!(run.reserve_single(Some(usize::MAX)).is_err());
+        assert_eq!(run.reserve_single(None).unwrap().1, 3);
+    }
+
+    #[test]
+    fn mixed_reservations_concurrent_before_persistence() {
+        let run = budget_orchestrator(None);
+        let mut ids = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|i| {
+                    let child = run.share_state();
+                    scope.spawn(move || {
+                        if i % 2 == 0 {
+                            vec![child.reserve_single(Some(7)).unwrap().1]
+                        } else {
+                            child
+                                .reserve_wave(Some(7), &[fresh_seat(), fresh_seat()])
+                                .unwrap()
+                        }
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        ids.sort_unstable();
+        assert_eq!(ids, (8..=19).collect::<Vec<_>>());
+    }
+
     #[test]
     fn first_wave_without_recorded_rows_starts_at_one() {
         let seats = vec![WaveSeat::Fresh(SwarmSpawnTask {
             task: "a".to_string(),
             access: Some(SwarmTaskAccess::ReadOnly),
         })];
-        assert_eq!(allocate_child_indices(None, &seats), vec![1]);
+        assert_eq!(
+            budget_orchestrator(None)
+                .reserve_wave(None, &seats)
+                .unwrap(),
+            vec![1]
+        );
     }
 
     #[test]

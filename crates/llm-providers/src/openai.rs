@@ -25,8 +25,8 @@ use shared::ReasoningEffort;
 mod discovery;
 #[cfg(test)]
 pub(crate) use discovery::{
-    apply_discovery_auth, endpoint_base_candidates, is_anthropic_endpoint, key_probe_target,
-    normalize_model, parse_model_entries, parse_model_ids, pick_preferred_local_model,
+    apply_discovery_auth, endpoint_base_candidates, key_probe_target, normalize_model,
+    parse_model_entries, parse_model_ids, pick_preferred_local_model,
 };
 pub use discovery::{
     fetch_available_models, fetch_available_models_detailed, fetch_chatgpt_model_catalog,
@@ -204,10 +204,6 @@ pub struct OpenAIProvider {
     /// profile or its connection). Harness-computed auth/encoding headers are
     /// inserted after these and win — see [`OpenAIProvider::build_headers`].
     custom_headers: std::collections::BTreeMap<String, String>,
-    /// `cache_control` breakpoints on the `messages`
-    /// wire path. OpenAI-compatible
-    /// endpoints are never marked — their caching is automatic.
-    cache_control_breakpoints: bool,
     /// This run's conversation-stable prompt-cache identity — the value that
     /// becomes `prompt_cache_key` and, on the plan route, the `session-id` and
     /// `thread-id` headers. Set on the per-run scoped copy only, never on the
@@ -642,99 +638,6 @@ struct ResponsesTool {
     parameters: std::sync::Arc<Value>,
 }
 
-#[derive(Debug, Serialize)]
-struct MessagesRequest {
-    model: String,
-    /// Plain string (historical shape) or a block array carrying a
-    /// `cache_control` breakpoint on the last block — the shape the Messages wire
-    /// requires for marking the system prefix cacheable.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<MessagesSystem>,
-    messages: Vec<MessagesMessage>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tools: Option<Vec<MessagesTool>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tool_choice: Option<Value>,
-    // Omitted entirely when a thinking budget is active — extended thinking
-    // rejects any temperature ≠ 1, including an explicit null.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    temperature: Option<f32>,
-    stream: bool,
-    max_tokens: usize,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-enum MessagesSystem {
-    Plain(String),
-    Blocks(Vec<MessagesSystemBlock>),
-}
-
-#[derive(Debug, Serialize)]
-struct MessagesSystemBlock {
-    #[serde(rename = "type")]
-    kind: String,
-    text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cache_control: Option<MessagesCacheControl>,
-}
-
-#[derive(Debug, Serialize)]
-struct MessagesMessage {
-    role: String,
-    content: Vec<MessagesContentBlock>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "type")]
-enum MessagesContentBlock {
-    #[serde(rename = "text")]
-    Text {
-        text: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        cache_control: Option<MessagesCacheControl>,
-    },
-    #[serde(rename = "tool_use")]
-    ToolUse {
-        id: String,
-        name: String,
-        input: Value,
-    },
-    #[serde(rename = "tool_result")]
-    ToolResult {
-        tool_use_id: String,
-        content: String,
-    },
-}
-
-#[derive(Debug, Serialize)]
-struct MessagesTool {
-    name: String,
-    description: String,
-    // `Arc<Value>` — see `OpenAIToolDefinition::parameters` for rationale.
-    input_schema: std::sync::Arc<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cache_control: Option<MessagesCacheControl>,
-}
-
-/// Messages wire prompt-cache breakpoint ( `cache: "auto"`
-/// parity): `{"type": "ephemeral"}` marks the prefix up to its position as
-/// cacheable. Only emitted on the `messages` wire path — the
-/// OpenAI-compatible providers cache automatically and ignore it.
-#[derive(Debug, Serialize)]
-struct MessagesCacheControl {
-    #[serde(rename = "type")]
-    kind: String,
-}
-
-impl MessagesCacheControl {
-    fn ephemeral() -> Self {
-        Self {
-            kind: "ephemeral".to_string(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct OpenAIMessage {
     pub(crate) role: String,
@@ -1055,7 +958,6 @@ impl OpenAIProvider {
             stream_reopen_delay: STREAM_REOPEN_DELAY,
             stream_output_char_cap: STREAM_OUTPUT_CHAR_CAP,
             stream_stall_timeout: STREAM_STALL_TIMEOUT,
-            cache_control_breakpoints: true,
             prompt_cache_scope: None,
             output_token_cap: None,
         }
@@ -1125,16 +1027,11 @@ impl OpenAIProvider {
                 .stream_stall_seconds
                 .map(Duration::from_secs)
                 .unwrap_or(STREAM_STALL_TIMEOUT),
-            cache_control_breakpoints: true,
             prompt_cache_scope: None,
             output_token_cap: None,
         }
     }
 
-    /// Override the prompt-cache breakpoint policy on this provider. The
-    /// single knob is `[agent.loop] cache_control_breakpoints` — applied here
-    /// at construction so every construction path (pool build, one-shot
-    /// summarize calls) follows the same policy.
     /// Attach a rotating credential source, superseding any static key the
     /// provider was built with. Shared with every scoped clone rather than
     /// copied, so a per-session override can never pin an expiring token.
@@ -1143,11 +1040,6 @@ impl OpenAIProvider {
         credential: Arc<dyn RotatingCredential>,
     ) -> Self {
         self.rotating_credential = Some(credential);
-        self
-    }
-
-    pub(crate) fn with_cache_control_breakpoints(mut self, enabled: bool) -> Self {
-        self.cache_control_breakpoints = enabled;
         self
     }
 
@@ -1220,7 +1112,6 @@ impl OpenAIProvider {
             stream_reopen_delay: self.stream_reopen_delay,
             stream_output_char_cap: self.stream_output_char_cap,
             stream_stall_timeout: self.stream_stall_timeout,
-            cache_control_breakpoints: self.cache_control_breakpoints,
             // Carried, not re-derived: a scoped copy is the same conversation
             // side, so it keeps the run's cache identity.
             prompt_cache_scope: self.prompt_cache_scope.clone(),
@@ -1361,22 +1252,12 @@ impl OpenAIProvider {
             headers.insert(parsed_name, parsed_value);
         }
         if !api_key.trim().is_empty() {
-            if self.api_mode == super::ApiMode::Messages {
-                headers.insert(
-                    "x-api-key",
-                    api_key
-                        .parse()
-                        .map_err(|e| Error::Llm(format!("Invalid x-api-key header: {}", e)))?,
-                );
-                headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
-            } else {
-                headers.insert(
-                    "Authorization",
-                    format!("Bearer {}", api_key)
-                        .parse()
-                        .map_err(|e| Error::Llm(format!("Invalid authorization header: {}", e)))?,
-                );
-            }
+            headers.insert(
+                "Authorization",
+                format!("Bearer {}", api_key)
+                    .parse()
+                    .map_err(|e| Error::Llm(format!("Invalid authorization header: {}", e)))?,
+            );
         }
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         // The ChatGPT plan backend derives prompt-cache affinity from the
@@ -1411,21 +1292,19 @@ impl OpenAIProvider {
         format!("{}/responses", self.base_url)
     }
 
-    fn messages_url(&self) -> String {
-        format!("{}/messages", self.base_url)
+    fn disabled_error() -> Error {
+        Error::Config(
+            "Provider transport disabled. Select a supported provider in Settings before use."
+                .into(),
+        )
     }
 
-    /// The endpoint this provider's request posts to, dispatching by wire
-    /// mode. The one dispatch both the whole-turn and the streaming paths
-    /// share: a streaming call must reach the same route a whole-turn call
-    /// would — a Responses body posted to the chat-completions endpoint is
-    /// refused at the route's admission before the body is ever read (the
-    /// ChatGPT-plan token is served by the Responses endpoint only).
-    fn request_url(&self) -> String {
+    /// Both streaming and whole-turn requests use this transport dispatch.
+    fn request_url(&self) -> Result<String> {
         match self.api_mode {
-            super::ApiMode::ChatCompletions => self.chat_url(),
-            super::ApiMode::Responses => self.responses_url(),
-            super::ApiMode::Messages => self.messages_url(),
+            super::ApiMode::ChatCompletions => Ok(self.chat_url()),
+            super::ApiMode::Responses => Ok(self.responses_url()),
+            super::ApiMode::Disabled => Err(Self::disabled_error()),
         }
     }
 
@@ -1481,54 +1360,6 @@ impl OpenAIProvider {
                 parameters: std::sync::Arc::clone(&tool.parameters),
             })
             .collect()
-    }
-
-    fn serialize_messages_tools(tools: &[ToolSchema]) -> Vec<MessagesTool> {
-        tools
-            .iter()
-            .map(|tool| MessagesTool {
-                name: tool.name.clone(),
-                description: tool.description.clone(),
-                input_schema: std::sync::Arc::clone(&tool.parameters),
-                // The breakpoint goes on the LAST tool definition only: it marks the
-                // whole tools section
-                // as the cache boundary, so system + tools stay cached while the
-                // conversation grows below them.
-                cache_control: None,
-            })
-            .collect()
-    }
-
-    /// Place the `cache_control` breakpoints ( `cache: "auto"`
-    /// parity) on an assembled Messages request: the last system block, the
-    /// last tool definition, and the latest user message's last content block.
-    /// The Messages-wire invalidation hierarchy is tools → system → messages, and
-    /// its read lookback window is 20 blocks — three trailing breakpoints
-    /// reliably cover the static prefix, and the latest-user-message boundary
-    /// slides forward each turn so intra-turn assistant/tool round-trips hit.
-    fn apply_cache_control(&self, request: &mut MessagesRequest) {
-        if !self.cache_control_breakpoints {
-            return;
-        }
-        if let Some(MessagesSystem::Blocks(blocks)) = &mut request.system {
-            if let Some(last) = blocks.last_mut() {
-                last.cache_control = Some(MessagesCacheControl::ephemeral());
-            }
-        }
-        if let Some(tools) = &mut request.tools {
-            if let Some(last) = tools.last_mut() {
-                last.cache_control = Some(MessagesCacheControl::ephemeral());
-            }
-        }
-        if let Some(last_message) = request.messages.last_mut() {
-            if last_message.role == "user" {
-                if let Some(MessagesContentBlock::Text { cache_control, .. }) =
-                    last_message.content.last_mut()
-                {
-                    *cache_control = Some(MessagesCacheControl::ephemeral());
-                }
-            }
-        }
     }
 
     fn supports_native_tool_transcript(&self) -> bool {
@@ -1746,7 +1577,7 @@ impl OpenAIProvider {
                 self.normalize_chat_completions_response(response, tools)
             }
             super::ApiMode::Responses => self.normalize_responses_response(payload),
-            super::ApiMode::Messages => self.normalize_messages_response(payload),
+            super::ApiMode::Disabled => Err(Self::disabled_error()),
         }
     }
 
@@ -1850,57 +1681,6 @@ impl OpenAIProvider {
         })
     }
 
-    fn normalize_messages_response(&self, payload: Value) -> Result<ChatResponse> {
-        let mut content_parts = Vec::new();
-        let mut tool_calls = Vec::new();
-        for block in payload
-            .get("content")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            match block.get("type").and_then(Value::as_str) {
-                Some("text") => {
-                    if let Some(text) = block.get("text").and_then(Value::as_str) {
-                        content_parts.push(text.to_string());
-                    }
-                }
-                Some("tool_use") => {
-                    let id = block
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("toolu")
-                        .to_string();
-                    let Some(name) = block.get("name").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    tool_calls.push(ToolCall {
-                        id,
-                        name: name.to_string(),
-                        arguments: block
-                            .get("input")
-                            .cloned()
-                            .unwrap_or(Value::Object(Default::default())),
-                    });
-                }
-                _ => {}
-            }
-        }
-        Ok(ChatResponse {
-            content: Self::sanitize_response_content(content_parts.join("\n")),
-            tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
-            finish_reason: payload
-                .get("stop_reason")
-                .and_then(Value::as_str)
-                .map(ToString::to_string),
-            usage: payload
-                .get("usage")
-                .map(parse_messages_usage)
-                .unwrap_or_default(),
-            reasoning_content: None,
-        })
-    }
-
     #[cfg(test)]
     fn request_body(
         &self,
@@ -1919,6 +1699,7 @@ impl OpenAIProvider {
         tool_choice: super::ToolChoice,
     ) -> Result<String> {
         match self.api_mode {
+            super::ApiMode::Disabled => Err(Self::disabled_error()),
             super::ApiMode::ChatCompletions => self.chat_completions_request_body_with_tool_choice(
                 messages,
                 tools,
@@ -1927,9 +1708,6 @@ impl OpenAIProvider {
             ),
             super::ApiMode::Responses => {
                 self.responses_request_body_with_tool_choice(messages, tools, stream, tool_choice)
-            }
-            super::ApiMode::Messages => {
-                self.messages_request_body_with_tool_choice(messages, tools, stream, tool_choice)
             }
         }
     }
@@ -2196,144 +1974,6 @@ impl OpenAIProvider {
         )
     }
 
-    fn messages_request_body_with_tool_choice(
-        &self,
-        messages: &[ChatMessage],
-        tools: &[ToolSchema],
-        stream: bool,
-        tool_choice: super::ToolChoice,
-    ) -> Result<String> {
-        // The Messages wire shape this builder emits has no image source block,
-        // so any image attachment would be silently dropped (it reads text only).
-        // Fail loudly instead — a silently dropped image would make a vision
-        // request look like a text-only request and corrupt any benchmark score.
-        if messages.iter().any(|message| message.content.has_images()) {
-            return Err(Error::Llm(
-                "The 'messages' api_mode cannot send image attachments; use 'chat_completions' for vision input".to_string(),
-            ));
-        }
-        let mut system_parts = Vec::new();
-        let mut wire_messages = Vec::new();
-
-        for message in messages {
-            if message.role == "system" {
-                system_parts.push(message.content.text_content());
-                continue;
-            }
-
-            let mut blocks = Vec::new();
-            let text = message.content.text_content();
-            if !text.trim().is_empty() {
-                blocks.push(MessagesContentBlock::Text {
-                    text,
-                    cache_control: None,
-                });
-            }
-            if message.role == "assistant" {
-                for tool_call in message.tool_calls.as_deref().unwrap_or(&[]) {
-                    blocks.push(MessagesContentBlock::ToolUse {
-                        id: tool_call.id.clone(),
-                        name: tool_call.name.clone(),
-                        input: tool_call.arguments.clone(),
-                    });
-                }
-            }
-            if message.role == "tool" {
-                blocks.push(MessagesContentBlock::ToolResult {
-                    tool_use_id: message.tool_call_id.clone().unwrap_or_default(),
-                    content: message.content.text_content(),
-                });
-            }
-            if blocks.is_empty() {
-                blocks.push(MessagesContentBlock::Text {
-                    text: String::new(),
-                    cache_control: None,
-                });
-            }
-
-            wire_messages.push(MessagesMessage {
-                role: match message.role.as_str() {
-                    "assistant" => "assistant".to_string(),
-                    _ => "user".to_string(),
-                },
-                content: blocks,
-            });
-        }
-
-        let emission = self.thinking_emission();
-        let max_tokens = self
-            .output_token_cap
-            .or_else(|| {
-                self.request_options
-                    .get("max_tokens")
-                    .and_then(Value::as_u64)
-            })
-            .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
-        // `budget_tokens < max_tokens` is a wire requirement: when the thinking
-        // budget would exceed the completion cap, raise the cap to fit (budget
-        // + the `DEFAULT_MAX_OUTPUT_TOKENS` default). The raise happens where
-        // max_tokens is computed — the generic merge skips `max_tokens` on this
-        // wire, so a post-merge fixup would silently never apply.
-        let max_tokens = match self
-            .reasoning_effort
-            .filter(|_| self.thinking_style_resolved() == super::ThinkingStyle::MessagesBudget)
-        {
-            Some(effort) if effort != shared::ReasoningEffort::Off => {
-                max_tokens.max(super::messages_min_max_tokens(effort))
-            }
-            _ => max_tokens,
-        } as usize;
-        // System: plain string when breakpoints are off (historical byte
-        // shape), else a block array whose last block carries the cache
-        // breakpoint. The wire only accepts `cache_control` on the block
-        // form, so the flag switches the shape wholesale.
-        let system = if !system_parts.is_empty() {
-            if self.cache_control_breakpoints {
-                let mut blocks = system_parts
-                    .into_iter()
-                    .map(|text| MessagesSystemBlock {
-                        kind: "text".to_string(),
-                        text,
-                        cache_control: None,
-                    })
-                    .collect::<Vec<_>>();
-                if let Some(last) = blocks.last_mut() {
-                    last.cache_control = Some(MessagesCacheControl::ephemeral());
-                }
-                Some(MessagesSystem::Blocks(blocks))
-            } else {
-                Some(MessagesSystem::Plain(system_parts.join("\n\n")))
-            }
-        } else {
-            None
-        };
-        let mut request = MessagesRequest {
-            model: emission
-                .model_override
-                .clone()
-                .unwrap_or_else(|| self.model.clone()),
-            system,
-            messages: wire_messages,
-            tools: (!tools.is_empty()).then(|| Self::serialize_messages_tools(tools)),
-            tool_choice: self.tool_choice_value(tool_choice, tools),
-            // Anthropic extended thinking rejects any temperature ≠ 1 —
-            // a thinking-enabled body omits the key entirely.
-            temperature: if emission.omit_temperature {
-                None
-            } else {
-                Some(self.temperature)
-            },
-            stream,
-            max_tokens,
-        };
-        self.apply_cache_control(&mut request);
-        self.request_json_with_options_and_tool_choice(
-            request,
-            self.tool_choice_value(tool_choice, tools),
-            &emission,
-        )
-    }
-
     fn request_json_with_options_and_tool_choice<T: Serialize>(
         &self,
         request: T,
@@ -2355,19 +1995,12 @@ impl OpenAIProvider {
             .map_err(|e| Error::Llm(format!("Failed to serialize request: {}", e)))?;
         if let Value::Object(object) = &mut value {
             for (key, option) in &self.request_options {
-                if self.api_mode == super::ApiMode::Messages && key == "max_tokens" {
-                    continue;
-                }
                 object.insert(key.clone(), option.clone());
             }
             // The per-call output cap lands after the raw escape hatch so it
-            // outranks `request_options`. On the Messages wire the cap rides
-            // the struct's first-class `max_tokens` instead — the skip above
-            // already reserves that key — so only the generic wires see this.
-            if self.api_mode != super::ApiMode::Messages {
-                if let Some(cap) = self.output_token_cap {
-                    object.insert("max_output_tokens".to_string(), Value::from(cap));
-                }
+            // outranks `request_options`.
+            if let Some(cap) = self.output_token_cap {
+                object.insert("max_output_tokens".to_string(), Value::from(cap));
             }
             for (key, field) in &emission.fields {
                 object.insert(key.clone(), field.clone());
@@ -2391,12 +2024,7 @@ impl OpenAIProvider {
         {
             return None;
         }
-        Some(match self.api_mode {
-            super::ApiMode::Messages => serde_json::json!({"type": "any"}),
-            super::ApiMode::ChatCompletions | super::ApiMode::Responses => {
-                Value::String("required".to_string())
-            }
-        })
+        Some(Value::String("required".to_string()))
     }
 
     /// Whether a provider rejection is the forced-tool-choice incompatibility:
@@ -2502,12 +2130,12 @@ impl OpenAIProvider {
         tools: &[ToolSchema],
         tool_choice: super::ToolChoice,
     ) -> Result<ChatResponse> {
-        // Whole-request POST only where no streaming translator exists: the
-        // Messages wire's stream path degrades back into this branch, so
-        // routing it to `chat_by_assembling_stream` would recurse. Every
-        // other wire streams (see `chat_by_assembling_stream` — the total
-        // deadline below is why).
-        if self.api_mode != super::ApiMode::Messages {
+        // A local endpoint on the experimental text-tool protocol writes its
+        // tool calls as prose inside the message body, and only this
+        // whole-turn JSON path parses them back out of the text. Every other
+        // wire streams (see `chat_by_assembling_stream` — the total deadline
+        // below is why).
+        if !self.uses_experimental_text_tool_protocol() {
             return self
                 .chat_by_assembling_stream(messages, tools, tool_choice)
                 .await;
@@ -2526,7 +2154,7 @@ impl OpenAIProvider {
             tool_choice,
         )?);
         let headers = self.build_headers().await?;
-        let url = self.request_url();
+        let url = self.request_url()?;
 
         debug!(api_mode = ?self.api_mode, "Sending model request to {}", url);
 
@@ -2620,30 +2248,6 @@ impl OpenAIProvider {
         // anything is built or sent.
         let carried_image = request_carries_image(messages);
         self.refuse_known_route_failure(carried_image)?;
-        // The Responses wire streams its own event family, so it goes down the
-        // streaming path below. The Messages wire has no streaming translator,
-        // so it still degrades to a single whole-turn chunk — a live gap for
-        // Anthropic-style profiles, which lose incremental output and every
-        // stream-phase timing with it.
-        if self.api_mode == super::ApiMode::Messages {
-            let response = self
-                .chat_with_tool_choice(messages, tools, tool_choice)
-                .await?;
-            let usage = response.usage.clone();
-            let chunk = ChatChunk {
-                delta: ChatDelta {
-                    content: Some(response.content.clone()),
-                    tool_calls: response.tool_calls.clone(),
-                    role: Some("assistant".to_string()),
-                    reasoning_content: response.reasoning_content.clone(),
-                },
-                finish_reason: response.finish_reason.clone(),
-                tool_calls: response.tool_calls,
-                reasoning_content: response.reasoning_content,
-                usage,
-            };
-            return Ok(Box::pin(futures::stream::iter([Ok(chunk)])));
-        }
         // Bytes clones are refcount bumps: each retry attempt must not
         // deep-copy the whole request payload.
         let json = bytes::Bytes::from(self.request_body_with_tool_choice(
@@ -2659,7 +2263,7 @@ impl OpenAIProvider {
         // chat-completions endpoint is refused at the route's admission (the
         // ChatGPT-plan token is served by the Responses endpoint only) before
         // the body is ever read.
-        let chat_url = self.request_url();
+        let chat_url = self.request_url()?;
         debug!("Sending streaming request to {chat_url}");
 
         // The stream-open step shared by the first attempt and every reopen:
@@ -3075,6 +2679,9 @@ impl LLMProvider for OpenAIProvider {
     /// making swarm's worker probe refuse every wave launch). Only transport
     /// errors and other statuses report dead.
     async fn health_check(&self) -> bool {
+        if self.api_mode == super::ApiMode::Disabled {
+            return false;
+        }
         let url = format!("{}/models", self.base_url);
         let mut request = self.client.get(&url);
         if let Some(inline) = &self.inline_api_key {
@@ -3181,7 +2788,7 @@ pub fn thinking_preview(
         "thinking_control": control_shape(state.style),
         // The wire-accepted levels for the resolved style, in display order —
         // the same list provider-config ships per profile.
-        "thinking_levels": control_levels(state.style),
+        "thinking_levels": model_control_levels(state.style, &config.model),
         // The level this endpoint runs when the request carries no level at
         // all (null when no vendor documents one) — the same fact the
         // provider-config profiles project per profile.
@@ -3191,7 +2798,6 @@ pub fn thinking_preview(
         "emission": {
             "fields": emission_fields,
             "model_override": emission.model_override,
-            "omit_temperature": emission.omit_temperature,
         },
         "request_body": serde_json::from_str::<Value>(&body)
             .map_err(|e| Error::Llm(format!("Failed to parse preview body: {e}")))?,

@@ -28,7 +28,8 @@ fi
 audit_lockfile() {
     local label="$1" lockfile="$2"
     echo "check-deps: scanning $label ($lockfile)"
-    if ! cargo audit --deny warnings --file "$lockfile"; then
+    shift 2
+    if ! cargo audit --deny warnings --file "$lockfile" "$@"; then
         echo >&2
         echo "check-deps: dependency advisory check failed for $label." >&2
         echo "  Fix by upgrading the crate, or record why it cannot reach a" >&2
@@ -37,7 +38,23 @@ audit_lockfile() {
     fi
 }
 
-audit_lockfile "workspace" "Cargo.lock" || exit 1
+# Linux keyring uses synchronous dbus-secret-service. Its crypto feature
+# locks the async backend too. Exempt only the inactive workspace pair;
+# the desktop lock must pass every D-Bus vulnerability check.
+workspace_audit() {
+    local packages
+    packages=$(cargo tree --locked --workspace --target all --all-features --prefix none --format '{p}') || return 1
+    if [[ -n "$packages" ]] && [[ ! "$packages" =~ (zbus|zvariant)\ v ]] &&
+        [[ $(grep -Ec '^name = "(zbus|zvariant)"$' Cargo.lock) == 2 ]] &&
+        grep -A1 '^name = "zbus"$' Cargo.lock | grep -x 'version = "4\.4\.0"' >/dev/null &&
+        grep -A1 '^name = "zvariant"$' Cargo.lock | grep -x 'version = "4\.2\.0"' >/dev/null; then
+        audit_lockfile workspace Cargo.lock --ignore RUSTSEC-2026-0740 --ignore RUSTSEC-2026-0724 \
+            --ignore RUSTSEC-2026-0741 --ignore RUSTSEC-2026-0752
+    else
+        audit_lockfile workspace Cargo.lock
+    fi
+}
+workspace_audit || exit 1
 audit_lockfile "desktop shell" "apps/oxagent-desktop-tauri/src-tauri/Cargo.lock" || exit 1
 
 # The third lockfile is the frontend's: vite and the Tauri CLI build and ship the

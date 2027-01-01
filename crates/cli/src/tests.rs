@@ -1279,17 +1279,27 @@ fn skills_list_scopes_the_disk_config_never_carried() {
     use runtime::skills::{SkillCatalog, SkillScope};
 
     let home = writable_tempdir();
-    write_skill_at(
-        &home.path().join(".agents/skills"),
-        "ops-timer",
-        "Poll a timer.",
-    );
+    let user_root = home.path().join(".agents").join("skills");
+    write_skill_at(&user_root, "ops-timer", "Poll a timer.");
     let workspace = writable_tempdir();
     let mut disk_config = config::Config::default();
     disk_config.agent.workspace = workspace.path().to_path_buf();
     let _home = crate::test_support::ScopedEnv::set("HOME", home.path().to_str().unwrap());
+    #[cfg(windows)]
+    {
+        // `dirs::home_dir()` calls SHGetKnownFolderPath on Windows, which
+        // ignores HOME and USERPROFILE. Pin the user root through the same
+        // runtime-only field a pinned deployment uses so the host's real
+        // ~/.agents/skills stays out of this fixture.
+        disk_config.agent.loop_config.skills_user_root = Some(user_root.clone());
+    }
 
     let config = config_with_resolved_skill_roots(&disk_config);
+    assert_eq!(
+        config.agent.loop_config.skills_user_root.as_deref(),
+        Some(user_root.as_path()),
+        "resolved config must point user discovery at the isolated home"
+    );
     let catalog = SkillCatalog::discover_all(
         workspace.path(),
         config.agent.loop_config.skills_bundled_root.as_deref(),
@@ -1312,26 +1322,49 @@ fn skills_list_scopes_the_disk_config_never_carried() {
 /// defect this pins.
 #[test]
 fn skills_empty_message_names_only_the_scopes_it_read() {
-    let workspace = std::path::Path::new("/tmp/ws");
-    let bundled = std::path::Path::new("/state/skills-bundled");
-    let user = std::path::Path::new("/home/op/.agents/skills");
+    let root = std::env::temp_dir();
+    let workspace = root.join("ws");
+    let bundled = root.join("state").join("skills-bundled");
+    let user = root.join("home").join("op").join(".agents").join("skills");
 
-    let all = describe_scanned_scopes(true, Some(bundled), Some(user), workspace);
-    assert!(all.contains("/state/skills-bundled"), "{all}");
-    assert!(all.contains("/home/op/.agents/skills"), "{all}");
-    assert!(all.contains("/tmp/ws/.agents/skills"), "{all}");
+    let all = describe_scanned_scopes(
+        true,
+        Some(bundled.as_path()),
+        Some(user.as_path()),
+        workspace.as_path(),
+    );
+    assert!(all.contains(&bundled.display().to_string()), "{all}");
+    assert!(all.contains(&user.display().to_string()), "{all}");
+    let workspace_skills = workspace
+        .join(runtime::skills::SKILLS_PATH)
+        .display()
+        .to_string();
+    assert!(all.contains(&workspace_skills), "{all}");
     assert!(!all.contains("unscanned"), "{all}");
 
-    let no_user = describe_scanned_scopes(true, Some(bundled), None, workspace);
+    let no_user = describe_scanned_scopes(true, Some(bundled.as_path()), None, workspace.as_path());
     assert!(no_user.contains("user unscanned"), "{no_user}");
-    assert!(!no_user.contains("/home/op/.agents/skills"), "{no_user}");
+    assert!(!no_user.contains(&user.display().to_string()), "{no_user}");
 
-    let feature_off = describe_scanned_scopes(false, None, None, workspace);
+    let feature_off = describe_scanned_scopes(false, None, None, workspace.as_path());
     assert!(
         feature_off.contains("[features] skills is off"),
         "{feature_off}"
     );
-    assert!(!feature_off.contains("/tmp/ws"), "{feature_off}");
+    assert!(
+        !feature_off.contains(&workspace.display().to_string()),
+        "{feature_off}"
+    );
+}
+
+#[test]
+fn disabled_provider_is_not_a_probe_target() {
+    let mut config = config::Config::default();
+    let agent = config.multi_agent.agents.get_mut("local").unwrap();
+    agent.provider.api_mode = runtime::llm_providers::ApiMode::Disabled;
+    assert!(default_provider_config(&config).is_none());
+    let error = resolve_discovery_target(&config, Some("local"), None).unwrap_err();
+    assert!(error.to_string().contains("transport disabled"));
 }
 
 // ─── resolve_discovery_target + resolve_skill_scope edge tables ───────────

@@ -311,6 +311,7 @@ async fn run_router_supervised(
                     approval_policy_override: None,
                     sandbox_read_only: false,
                 },
+                runtime::agent::AgentSeat::Profile,
             )
             .await
     };

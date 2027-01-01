@@ -674,6 +674,27 @@ impl Agent {
                 None
             })
             .unwrap_or(self.config.agent.loop_config.posture);
+        let roster = meta.as_ref().and_then(shared::types::grug_roster_override);
+        let swarm_tools = meta
+            .as_ref()
+            .and_then(shared::types::swarm_tools_override)
+            .unwrap_or(false);
+        let surface = roster
+            .as_ref()
+            .map(shared::types::GrugRoster::surface)
+            .unwrap_or_default();
+        // Resolve once so the prompt and the dispatched tools always agree. Inheriting
+        // On is a chat preference, not a launch stamp or permission to use the board.
+        let grug_surface = match surface {
+            GrugSurface::Auto
+                if self.config.swarm.enabled
+                    && self.config.swarm.default_on
+                    && !meta.as_ref().is_some_and(|m| m.parent_session_id.is_some()) =>
+            {
+                GrugSurface::On
+            }
+            other => other,
+        };
         let compaction_pruned_cap = meta.as_ref().and_then(shared::types::compaction_pruned_cap);
         SessionOverrides {
             loop_posture,
@@ -726,19 +747,8 @@ impl Agent {
                 .as_ref()
                 .and_then(shared::types::plan_mode_override)
                 .unwrap_or(false),
-            // Swarm tools default to held out — only a session the swarm launch
-            // stamped (or an operator PATCH) carries them in its surface.
-            swarm_tools: meta
-                .as_ref()
-                .and_then(shared::types::swarm_tools_override)
-                .unwrap_or(false),
-            // The Subagents pill (`oxagent.grug_roster.surface`): Auto unless
-            // the session's roster carries a parseable override.
-            grug_surface: meta
-                .as_ref()
-                .and_then(shared::types::grug_roster_override)
-                .map(|roster| roster.surface())
-                .unwrap_or(shared::types::GrugSurface::Auto),
+            swarm_tools,
+            grug_surface,
             // Domain tools: the persisted admission set only. Keyword
             // classification on the current send folds in later, at the
             // run-start resolver (`resolve_domain_admissions`), so the
@@ -764,11 +774,55 @@ impl Agent {
                 .await
                 .join(".git")
                 .exists(),
-            // Threaded from the run's swarm binding at the entrypoint —
-            // metadata never carries it (the roster resolves live per run,
-            // the Crews rule). Empty here; the run-start fill mutates it.
-            delegation_roster: Vec::new(),
+            // The armed roster for the system-prompt preamble. Read live from
+            // the session's saved roster (the same source the chat binding's
+            // worker cascade uses), so the prompt and the wire surface agree
+            // at prep time; the run loop refines it from the bound
+            // orchestrator when one exists.
+            delegation_roster: self.delegation_roster_for(
+                roster.as_ref(),
+                swarm_tools,
+                grug_surface,
+            ),
+            // The wave seat budget the preamble names, resolved the same way
+            // `for_chat_run` resolves the wave width: roster worker_count,
+            // else `[swarm] default_workers`, clamped to max_workers. The run
+            // loop refreshes it from the bound orchestrator.
+            delegation_worker_slots: roster
+                .and_then(|roster| roster.worker_count)
+                .map(|count| count as usize)
+                .unwrap_or(self.config.swarm.default_workers as usize)
+                .clamp(1, self.config.swarm.max_workers as usize),
         }
+    }
+
+    /// The roster names the delegation preamble advertises: the session's
+    /// saved workers when the delegation family is admitted on this session's
+    /// surface, else every configured profile (sorted). Empty when the family
+    /// is held out, so an unarmed session pays nothing.
+    fn delegation_roster_for(
+        &self,
+        roster: Option<&shared::types::GrugRoster>,
+        swarm_tools: bool,
+        grug_surface: GrugSurface,
+    ) -> Vec<String> {
+        if !super::swarm_gate_admits(
+            "grug_agent",
+            swarm_tools,
+            grug_surface,
+            !self.config.agent.loop_config.domain_tools_on_demand,
+        ) {
+            return Vec::new();
+        }
+        if let Some(saved) = roster
+            .and_then(|r| r.workers.as_ref())
+            .filter(|workers| !workers.is_empty())
+        {
+            return saved.clone();
+        }
+        let mut configured: Vec<String> = self.config.multi_agent.agents.keys().cloned().collect();
+        configured.sort();
+        configured
     }
 
     /// Run-start domain-admission resolution: union the persisted admission

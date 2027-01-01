@@ -83,16 +83,16 @@ export function benchmarkModal(example = false, seed = "") {
         <label>Cells in parallel <span class="hint">how many of this suite's task cells run at once</span><input name="cell_concurrency" type="number" min="1" max="4" step="1" value="${esc(cellConcurrency)}" placeholder="inherit"></label>
         <p class="auto-help">Blank inherits Settings → Advanced → Gateway runtime, and a launch can still override it for one run. Fan-out buys wall clock with CPU and provider contention, so duration and tokens/sec are not comparable across runs at different widths.</p>
       </section>
-      <section class="editor-section benchmark-draft">
+      ${editorMode === "create" ? `<section class="editor-section benchmark-chat-handoff">
         <div class="draft-composer">
-          <div class="draft-composer-head"><h3>Draft with AI</h3><p class="subtitle">Describe the suite in plain language — a draft lands in Tasks below for you to review and edit. Nothing is saved until you save.</p></div>
+          <div class="draft-composer-head"><h3>Describe it in chat instead</h3><p class="subtitle">Hand this description to the benchmark-engineer chat — the agent drafts the suite there, you review it, and this editor is for the exact fields.</p></div>
           <textarea name="draft-description" rows="2" spellcheck="true" placeholder="e.g. A 3-task Python coding suite: fix a failing test, add a small feature, refactor a module. Verify with uv run pytest."></textarea>
           <div class="draft-composer-row">
-            <button type="button" class="primary" data-action="draft-benchmark">Draft suite</button>
-            <span class="hint" data-draft-status></span>
+            <button type="button" data-action="describe-benchmark-in-chat">Describe in chat</button>
+            <span class="hint">Opens a benchmark-mode chat with this description.</span>
           </div>
         </div>
-      </section>
+      </section>` : ""}
       <section class="editor-section">
         <div class="panel-title-row"><div><h3>Tasks</h3><p class="subtitle">Add tasks — each becomes an independently scored case.</p></div><button type="button" class="primary" data-action="add-benchmark-task">+ Add Task</button></div>
         <div class="benchmark-tasks">${tasks.map((task, index) => benchmarkTaskField(index, task)).join("")}</div>
@@ -682,33 +682,6 @@ export function updateBenchmarkTaskCount() {
   });
   const count = document.querySelector("#benchmarkTaskCount");
   if (count) count.textContent = `${tasks.length} task${tasks.length === 1 ? "" : "s"}`;
-}
-
-// Applies an AI-drafted definition (POST /api/v1/benchmark-authoring/draft
-// response) to the open editor form: the task rows are rebuilt from the draft,
-// while name and description only fill in when the operator hasn't entered
-// anything — a draft never clobbers hand-typed identity. The draft lands in
-// the form for review; nothing persists until the normal save path runs.
-export function applyDraftToForm(form, definition) {
-  const content = definitionToEditorSeed(definition);
-  const nameInput = form.querySelector('[name="name"]');
-  if (nameInput && !nameInput.value.trim() && content.name) {
-    nameInput.value = content.name;
-    // The id auto-derives from the name through the existing input handler;
-    // a programmatic assignment fires no event, so synthesize one.
-    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
-  }
-  const descriptionInput = form.querySelector('[name="description"]');
-  if (descriptionInput && !descriptionInput.value.trim() && content.description) {
-    descriptionInput.value = content.description;
-  }
-  const tasks = form.querySelector(".benchmark-tasks");
-  tasks.replaceChildren();
-  tasks.insertAdjacentHTML(
-    "beforeend",
-    content.tasks.map((task, index) => benchmarkTaskField(index, task)).join(""),
-  );
-  updateBenchmarkTaskCount();
 }
 
 export async function createBenchmark(form, data, runImmediately, submitValue = "create") {

@@ -4,7 +4,7 @@
 // these are transforms over their arguments (a couple read `state` for display
 // labels and are noted inline).
 
-import { state } from "./core.js";
+import { state, providers } from "./core.js";
 
 /* ─── HTML escaping + fragments ─── */
 
@@ -366,6 +366,22 @@ export function providerHealthy(provider, liveAgent) {
     base_url: liveAgent?.base_url ?? provider.base_url,
     auth_configured: liveAgent?.auth_configured ?? provider.api_key_configured,
   });
+}
+
+/// The profiles an OFFER surface may present. An archived profile is a model
+/// the operator retired: its catalog row stays (recorded runs, logs, and
+/// artifacts resolve through it, and the Providers modal lists it apart) but
+/// nothing offers it — no picker, no worker roster, and no benchmark run
+/// target. The composer adds one exception on top of this set: the profile a
+/// thread is already pinned to stays visible, wearing an `archived` badge.
+export function offeredProviders() {
+  return providers().filter((provider) => !provider.archived);
+}
+
+/// The agent ids of archived profiles — the picks an offer surface must drop
+/// when a selection list predates (or outlives) the retirement.
+export function archivedProviderIds() {
+  return providers().filter((provider) => provider.archived).map((provider) => provider.agent_id);
 }
 
 /// A short, human-readable label for a session's project_root — used as the

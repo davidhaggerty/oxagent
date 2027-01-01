@@ -18,8 +18,9 @@ const resolved = (overrides = {}) => ({
   ...overrides,
 });
 
-function swarmWithCard(card) {
+function swarmWithCard(card, sessionId = "parent") {
   return {
+    sessionId,
     waves: {
       1: { waveIndex: 1, size: 2, children: [{ childIndex: 1, pendingApproval: card }] },
       2: { waveIndex: 2, size: 1, children: [{ childIndex: 2, pendingApproval: null }] },
@@ -28,6 +29,10 @@ function swarmWithCard(card) {
 }
 
 describe("applyBusEvent", () => {
+  beforeEach(() => {
+    state.swarms.clear();
+    state.selectedSessionId = "parent";
+  });
   it("drops a swarm child card whose approval a phone answered", () => {
     state.swarm = swarmWithCard({
       approvalId: "ap-1",
@@ -214,4 +219,15 @@ describe("run-lifecycle side-folds — the badge heals from the bus, not the pol
       vi.useRealTimers();
     }
   });
+});
+
+it("routes a phone resolution to the background swarm only", () => {
+  state.selectedSessionId = "front";
+  const back = swarmWithCard({ approvalId: "ap-1", childSessionId: "child-1" }, "back");
+  const front = swarmWithCard({ approvalId: "ap-2", childSessionId: "child-2" }, "front");
+  state.swarms.set("back", back);
+  state.swarms.set("front", front);
+  expect(applyBusEvent(state, resolved())).toBe(true);
+  expect(back.waves[1].children[0].pendingApproval).toBeNull();
+  expect(front.waves[1].children[0].pendingApproval.approvalId).toBe("ap-2");
 });

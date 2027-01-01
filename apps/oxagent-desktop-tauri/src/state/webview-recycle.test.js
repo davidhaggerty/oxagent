@@ -43,7 +43,7 @@ describe("churn accumulation", () => {
     let t = 1000;
     __setClockForTests(() => t);
     noteStreamStarted();
-    t += 599 * 1000;
+    t += 479 * 1000;
     noteStreamEnded();
     expect(maybeFireRecycle({ hidden: true })).toBe("idle");
   });

@@ -528,6 +528,31 @@ document.addEventListener("pointerup", () => {
   state.composerSizing = null;
 }, true);
 
+// Click acknowledgment on the composer draft: while the field already holds
+// focus its focus ring is steady, so clicking it again changed nothing on
+// screen and read as an ignored click. Pulse the ring for a beat on each such
+// click — a class on a timer, not animationend, so reduced motion and the
+// animations-off stamp still flash the ring as a static state change.
+const COMPOSER_CLICK_PULSE_MS = 260;
+let composerClickPulseTimer = null;
+document.addEventListener("pointerdown", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLTextAreaElement) || target.dataset.input !== "draft") return;
+  if (document.activeElement !== target || target.disabled) return;
+  const field = target.closest(".composer-field");
+  if (!field) return;
+  clearTimeout(composerClickPulseTimer);
+  composerClickPulseTimer = null;
+  field.classList.remove("is-click-pulse");
+  // A reflow restarts the animation when a click lands mid-pulse.
+  void field.offsetWidth;
+  field.classList.add("is-click-pulse");
+  composerClickPulseTimer = setTimeout(() => {
+    composerClickPulseTimer = null;
+    field.classList.remove("is-click-pulse");
+  }, COMPOSER_CLICK_PULSE_MS);
+}, true);
+
 document.addEventListener("input", (event) => {
   // Any edit inside the benchmark authoring form marks it dirty so the
   // discard guard (backdrop/×/Cancel/Escape) knows there's work to lose.

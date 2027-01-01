@@ -16,7 +16,7 @@ use tools::{WaveChannel, WaveNote};
 /// Cap on notes per wave board. A full board rejects further posts with a
 /// clear error rather than silently evicting — waves are bounded anyway, and
 /// a lost note is worse than a loud stop.
-pub const MAX_WAVE_NOTES: usize = 128;
+pub const MAX_WAVE_NOTES: usize = 1024;
 
 /// Cap on a single note's size, in characters. Rejected, never truncated.
 pub const MAX_NOTE_CHARS: usize = 4000;
@@ -171,12 +171,8 @@ impl SharedWaveChannel {
     /// await inside).
     pub(crate) fn notes_since(&self, since_seq: u64) -> Vec<WaveNote> {
         let board = self.board.lock().expect("wave board lock poisoned");
-        board
-            .notes
-            .iter()
-            .filter(|note| note.seq > since_seq)
-            .cloned()
-            .collect()
+        let first = board.notes.partition_point(|note| note.seq <= since_seq);
+        board.notes[first..].to_vec()
     }
 }
 
@@ -193,11 +189,7 @@ impl WaveChannel for AuthoredChannel {
     }
 
     /// Everything above this view's unread cursor, oldest first, advancing
-    /// the cursor to the newest delivered note. Cost is bounded by the board
-    /// cap: at the `MAX_WAVE_NOTES` ceiling a full catch-up poll clones
-    /// ~30 µs of notes and a caught-up poll ~2 µs (64 children × 128 notes,
-    /// measured by `full_board_catch_up_poll_cost_is_recorded`) — small
-    /// enough that per-boundary polling needs no index-based drain.
+    /// the cursor to the newest delivered note. Only the unread suffix is cloned.
     async fn read_unread(&self) -> Result<Vec<WaveNote>> {
         let notes = self.drain_unread().await;
         // The tool's bare read is also a chosen read (see `read` above); the
@@ -237,15 +229,7 @@ impl AuthoredChannel {
     /// counter side effects; each caller classifies its own delivery.
     async fn drain_unread(&self) -> Result<Vec<WaveNote>> {
         let mut cursor = self.cursor.lock().expect("wave channel cursor poisoned");
-        let notes = {
-            let board = self.board.board.lock().expect("wave board lock poisoned");
-            board
-                .notes
-                .iter()
-                .filter(|note| note.seq > *cursor)
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+        let notes = self.board.notes_since(*cursor);
         if let Some(newest) = notes.last() {
             *cursor = newest.seq;
         }
@@ -330,6 +314,16 @@ pub struct OperatorNoteLanding {
     pub note: WaveNote,
 }
 
+/// One note's delivery attempt across the session's live wave boards: what
+/// landed, and what each refusing board said. A refusal is not an absence —
+/// the planner's corrective note can be too long for the board cap while the
+/// wave is alive and working.
+#[derive(Debug, Clone, Default)]
+pub struct NotePostReport {
+    pub landings: Vec<OperatorNoteLanding>,
+    pub rejections: Vec<String>,
+}
+
 impl WaveBoardRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -395,9 +389,25 @@ impl WaveBoardRegistry {
         author: &str,
         message: &str,
     ) -> Vec<OperatorNoteLanding> {
+        self.post_note_report(session_id, author, message)
+            .await
+            .landings
+    }
+
+    /// Every live board's answer to one note: the landings, and one reason
+    /// per live board that refused it (over a board cap, empty). Empty
+    /// `rejections` plus empty `landings` means no wave is live — a caller
+    /// that reports "no live board" for a refused note tells the planner its
+    /// wave died when the board is alive and the note was the problem.
+    pub async fn post_note_report(
+        &self,
+        session_id: &str,
+        author: &str,
+        message: &str,
+    ) -> NotePostReport {
         let message = message.trim().to_string();
         if message.is_empty() {
-            return Vec::new();
+            return NotePostReport::default();
         }
         let waves = {
             let boards = self
@@ -406,21 +416,22 @@ impl WaveBoardRegistry {
                 .expect("wave board registry lock poisoned");
             boards.get(session_id).cloned().unwrap_or_default()
         };
-        let mut landings = Vec::new();
+        let mut report = NotePostReport::default();
         for wave in waves {
-            if let Ok(note) = wave
+            match wave
                 .board
                 .post_inner(author.to_string(), message.clone())
                 .await
             {
-                landings.push(OperatorNoteLanding {
+                Ok(note) => report.landings.push(OperatorNoteLanding {
                     swarm_run_id: wave.swarm_run_id,
                     wave_index: wave.wave_index,
                     note,
-                });
+                }),
+                Err(error) => report.rejections.push(error.to_string()),
             }
         }
-        landings
+        report
     }
 
     /// Snapshot every live wave board's notes for a session — the operator's
@@ -779,6 +790,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_rejected_note_reports_the_board_reason_not_the_missing_board() {
+        // A live board that refuses a note (over the character cap) must not
+        // read as "no wave is live": the planner steers with whole task
+        // briefs, and a cap rejection reported as an absent board sent it
+        // off to stop a healthy wave (live 2027-01-01).
+        let registry = std::sync::Arc::new(WaveBoardRegistry::new());
+        let wave = std::sync::Arc::new(SharedWaveChannel::new());
+        let _reg = WaveRegistration::new(
+            std::sync::Arc::clone(&registry),
+            "session-1",
+            1,
+            "run-1",
+            std::sync::Arc::clone(&wave),
+        );
+
+        let oversized = "x".repeat(MAX_NOTE_CHARS + 1);
+        let report = registry
+            .post_note_report("session-1", PLANNER_STEER_AUTHOR, &oversized)
+            .await;
+        assert!(report.landings.is_empty(), "the note must not land");
+        assert_eq!(report.rejections.len(), 1, "{:?}", report.rejections);
+        assert!(
+            report.rejections[0].contains("character cap"),
+            "the reason must name the cap: {:?}",
+            report.rejections
+        );
+
+        // A session with no live wave carries no rejection — the two states
+        // stay distinguishable.
+        let none = registry
+            .post_note_report("never-registered", PLANNER_STEER_AUTHOR, "hi")
+            .await;
+        assert!(none.landings.is_empty());
+        assert!(none.rejections.is_empty());
+    }
+
+    #[tokio::test]
     async fn authored_read_unread_delivers_each_note_once_across_both_paths() {
         // The small-model guarantee: a child that never polls still gets the
         // notes — the runner injects `read_unread` at each iteration
@@ -1080,6 +1128,8 @@ mod tests {
                 .await
                 .unwrap();
         }
+        assert_eq!(board.notes_since(1000).len(), 24);
+        assert!(board.notes_since(u64::MAX).is_empty());
         let children: Vec<_> = (0..CHILDREN)
             .map(|i| board.authored(format!("worker {i}")))
             .collect();

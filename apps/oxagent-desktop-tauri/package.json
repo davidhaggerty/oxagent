@@ -2,9 +2,9 @@
   "name": "oxagent-desktop-tauri",
   "private": true,
   "license": "SEE LICENSE IN src/license.txt",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "engines": {
-    "node": ">=24"
+    "node": ">=26"
   },
   "type": "module",
   "//overrides": "Dev-toolchain advisory pin. happy-dom 21.0.4 resolves ws 8.21.3 (GHSA-37g9-w4hg-h9qr, high) and has no newer release, so the patched ws is pinned here. Drop the entry once happy-dom ships ws >= 8.23.0 on its own.",
@@ -25,6 +25,7 @@
     "drill:benchmark-authoring": "node scripts/drills/benchmark-authoring.mjs",
     "drill:benchmark-comparison-identity": "node scripts/drills/benchmark-comparison-identity.mjs",
     "drill:analytics-explorer-pagination": "node scripts/drills/analytics-explorer-pagination.mjs",
+    "drill:analytics-responsive-capture": "node scripts/drills/analytics-responsive-capture.mjs",
     "drill:benchmark-fixture-read": "node scripts/drills/benchmark-fixture-read.mjs",
     "drill:benchmark-gallery-identity": "node scripts/drills/benchmark-gallery-identity.mjs",
     "drill:benchmark-rail-identity": "node scripts/drills/benchmark-rail-identity.mjs",
@@ -127,7 +128,7 @@
     "@xterm/xterm": "^5.5.0",
     "highlight.js": "^11.11.1",
     "marked": "^18.0.6",
-    "vite": "^6.0.0"
+    "vite": "^6.4.6"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",

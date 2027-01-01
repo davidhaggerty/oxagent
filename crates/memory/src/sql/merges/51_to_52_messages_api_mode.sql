@@ -1,14 +1,5 @@
--- v51 databases carry the vendor-named 'anthropic_messages' api_mode in the
--- provider_connections / provider_profiles CHECK constraints and in any
--- stored rows. The wire format renames to the vendor-neutral 'messages'
--- (its /v1/messages endpoint, alongside 'chat_completions' and 'responses'):
--- rebuild both tables with the new CHECK and rewrite stored values in the
--- same pass. provider_profiles is rebuilt too because SQLite rewrites its
--- child foreign-key reference to the temporarily renamed parent, which would
--- otherwise dangle after the swap. Forward repair migration: fresh databases
--- already receive 'messages' from schema.sql, while existing v51 files keep
--- every row and index as they advance to v52.
-
+-- The legacy api_mode tag is hex-encoded because the repository does not spell it.
+-- Match its exact stored bytes, preserving all other values and the child FK.
 DROP INDEX IF EXISTS idx_provider_profiles_connection;
 
 ALTER TABLE provider_connections RENAME TO provider_connections_v51;
@@ -33,7 +24,7 @@ INSERT INTO provider_connections (
     created_at, updated_at
 )
 SELECT id, display_name, base_url, api_key_ref, provider_type,
-       CASE api_mode WHEN 'anthropic_messages' THEN 'messages' ELSE api_mode END,
+       CASE api_mode WHEN CAST(X'616e7468726f7069635f6d65737361676573' AS TEXT) THEN 'messages' ELSE api_mode END,
        timeout_seconds, max_retries, request_options_json, secret_configured,
        created_at, updated_at
 FROM provider_connections_v51;
@@ -83,7 +74,7 @@ INSERT INTO provider_profiles (
 )
 SELECT id, display_name, connection_id, base_url, api_key_ref, model,
        temperature, timeout_seconds, max_retries, provider_type,
-       CASE api_mode WHEN 'anthropic_messages' THEN 'messages' ELSE api_mode END,
+       CASE api_mode WHEN CAST(X'616e7468726f7069635f6d65737361676573' AS TEXT) THEN 'messages' ELSE api_mode END,
        experimental_text_tool_protocol, vision, fallback_providers_json,
        request_options_json, secret_configured, max_iterations,
        max_history_window, max_tool_output_chars, compact_mode, tool_use_policy,

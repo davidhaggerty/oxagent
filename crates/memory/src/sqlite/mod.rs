@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use crate::RunSectionSize;
 use r2d2::Pool;
@@ -56,10 +56,12 @@ type WorkerStateRow = (
     i64,
 );
 
+type PoolSlot = Arc<RwLock<Option<Arc<Pool<SqliteConnectionManager>>>>>;
+
 #[derive(Debug, Clone)]
 pub struct SqliteMemoryStore {
     path: PathBuf,
-    pool: Arc<Pool<SqliteConnectionManager>>,
+    pool: PoolSlot,
 }
 
 /// Shared row mapper for the `sessions` metadata projection used by
@@ -223,14 +225,12 @@ impl SqliteMemoryStore {
             // inside `Pool::new` (`establish_idle_connections`), so this
             // pool boots with `SQLITE_POOL_MAX_SIZE` warm handles and keeps
             // them warm. Floors below that are not viable here: a zero
-            // floor fails concurrent first-acquires with SQLITE_CANTOPEN,
-            // and any pre-opened handle that survives
-            // `initialize_from_existing`'s rename — which rebuilds this
-            // store's database file when the migration chain cannot bridge
-            // a gap — surfaces as "disk I/O error" on that rebuild
-            // (`initialize_rebuilds_and_backs_up_when_no_migration_bridges_the_gap`
-            // exercises the window). The eight warm handles at boot are the
-            // accepted cost of the burst path.
+            // floor fails concurrent first-acquires with SQLITE_CANTOPEN.
+            // `close_pool` closes every warm handle before
+            // `initialize_from_existing` moves an unbridgeable database
+            // aside, so no handle survives to touch a moved inode. The
+            // eight warm handles at boot are the accepted cost of the burst
+            // path.
             .min_idle(None)
             .connection_customizer(Box::new(SqliteConnectionCustomizer))
             .build(manager)
@@ -239,7 +239,7 @@ impl SqliteMemoryStore {
             })?;
         Ok(Self {
             path,
-            pool: Arc::new(pool),
+            pool: Arc::new(RwLock::new(Some(Arc::new(pool)))),
         })
     }
 
@@ -250,6 +250,28 @@ impl SqliteMemoryStore {
     /// The write-ahead log companion file (`<path>-wal`).
     pub(crate) fn wal_file_path(&self) -> PathBuf {
         PathBuf::from(format!("{}-wal", self.path.display()))
+    }
+
+    fn pool(&self) -> Result<Arc<Pool<SqliteConnectionManager>>> {
+        self.pool
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| {
+                Error::Memory(
+                    "SQLite pool is closed for schema backup; restart the process to rebuild"
+                        .to_string(),
+                )
+            })
+    }
+
+    fn close_pool(&self) {
+        let retired = self
+            .pool
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(retired);
     }
 
     /// Borrow a pooled connection. The manager's connection customizer applies
@@ -265,11 +287,11 @@ impl SqliteMemoryStore {
     /// response to it. The `enabled!` gate keeps the two clock reads off the
     /// hot path when nobody is listening.
     fn conn(&self) -> Result<r2d2::PooledConnection<SqliteConnectionManager>> {
+        let pool = self.pool()?;
         let timing = tracing::enabled!(tracing::Level::DEBUG)
             || std::env::var_os("OXAGENT_SQLITE_CHECKOUT_DEBUG").is_some_and(|value| value != "0");
         let started = timing.then(std::time::Instant::now);
-        let connection = self
-            .pool
+        let connection = pool
             .get()
             .map_err(|err| Error::Memory(format!("Failed to acquire SQLite connection: {err}")))?;
         if let Some(started) = started {
@@ -277,7 +299,7 @@ impl SqliteMemoryStore {
             if waited >= CHECKOUT_WARN {
                 tracing::debug!(
                     waited_ms = waited.as_secs_f64() * 1000.0,
-                    idle = self.pool.state().idle_connections,
+                    idle = pool.state().idle_connections,
                     "sqlite checkout waited"
                 );
             }
@@ -334,8 +356,8 @@ impl SqliteMemoryStore {
     /// version was bumped without a covering migration — the database is backed
     /// up to `<path>.bak.v<old>` and this returns an error. The next process
     /// start sees no file and rebuilds fresh. We never rebuild in place here:
-    /// this store's connection pool is bound to the original file and cannot be
-    /// repointed at a freshly created one.
+    /// this store closes its pool and refuses further checkouts, and its
+    /// connection pool could not be repointed at a freshly created file.
     fn initialize_from_existing(&self, mut version: i64) -> Result<()> {
         {
             let mut conn = self.conn()?;
@@ -361,8 +383,14 @@ impl SqliteMemoryStore {
             return Ok(());
         }
 
-        // No migration bridges the gap. Preserve the old file, then ask for a
-        // restart so the next boot rebuilds it fresh from the schema.
+        self.move_unbridgeable_to_backup(version)
+    }
+
+    fn move_unbridgeable_to_backup(&self, version: i64) -> Result<()> {
+        // Close the pool so every SQLite handle and WAL/SHM sidecar is
+        // released (Windows forbids renaming an open database), then
+        // preserve the old file and ask for a restart.
+        self.close_pool();
         let backup = self.path.with_extension(format!(
             "{}.bak.v{version}",
             self.path
@@ -370,7 +398,7 @@ impl SqliteMemoryStore {
                 .and_then(|e| e.to_str())
                 .unwrap_or("db")
         ));
-        fs::rename(&self.path, &backup)?;
+        rename_closed_database(&self.path, &backup)?;
         Err(schema_upgrade_error(
             version,
             &self.path,
@@ -432,6 +460,27 @@ impl SqliteMemoryStore {
         let conn = self.conn()?;
         read_pending_command_approvals(&conn, session_id)
     }
+}
+
+fn rename_closed_database(from: &Path, to: &Path) -> Result<()> {
+    const ATTEMPTS: u32 = 40;
+    let mut last_message = String::new();
+    for attempt in 0..ATTEMPTS {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last_message = error.to_string();
+                if attempt + 1 < ATTEMPTS {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+        }
+    }
+    Err(Error::Memory(format!(
+        "Failed to move unbridgeable database '{}' to backup '{}': {last_message}",
+        from.display(),
+        to.display()
+    )))
 }
 
 /// A lean search hit over routing decisions (the `recall_sessions` read path +

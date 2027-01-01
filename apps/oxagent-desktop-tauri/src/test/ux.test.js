@@ -288,7 +288,7 @@ describe("chatHeader — one model control, thread nav lives in the rail", () =>
     state.history = [];
     const tooltip = chatTitleTooltip(state.sessions[0]);
     expect(tooltip).toMatch(/Updated .*9:05|Updated .*09:05/);
-    expect(tooltip).toMatch(/2026/);
+    expect(tooltip).toContain(String(updated.getFullYear()));
     // The tooltip leads with the thread title it belongs to.
     expect(tooltip.startsWith("T · ")).toBe(true);
   });
@@ -1983,7 +1983,7 @@ describe("JS-selector resolution census", () => {
   it("every static querySelector id/class name appears somewhere in the app source", () => {
     const files = [];
     const walk = (dir) => {
-      if (/\/lib$/.test(dir)) return; // vendored
+      if (/(?:^|[\\/])lib$/.test(dir)) return; // vendored
       for (const entry of readdirSync(dir)) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) walk(full);
@@ -2004,7 +2004,7 @@ describe("JS-selector resolution census", () => {
     for (const path of files) {
       if (!path.endsWith(".js")) continue;
       const src = readFileSync(path, "utf8").replace(/(?<!:)\/\/[^\n]*/g, "");
-      const rel = path.split("/src/")[1] ?? path;
+      const rel = path.replace(/\\/g, "/").replace(/^.*?\/src\//, "");
       for (const m of src.matchAll(/querySelector(?:All)?\(\s*`?["']([#.][\w-]+)["']/g)) {
         const name = m[1].slice(1);
         if (!corpus.includes(name)) offenders.push(`${rel}: ${m[1]}`);

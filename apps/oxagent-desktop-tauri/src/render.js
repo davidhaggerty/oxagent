@@ -94,7 +94,7 @@ export { mcpModal } from "./render/mcp.js";
 export { aboutModal } from "./render/about.js";
 
 // Benchmark authoring editor.
-export { benchmarkModal, starterContent, benchmarkTaskField, commandPolicyRow, verificationCommandRow, updateBenchmarkTaskCount, createBenchmark, applyDraftToForm, taskToEditorSeed, definitionToEditorSeed, uniqueCopyId, gradingNote, gradingTruth, otherScoringRules, verificationNote, capabilitiesSummary, isListScoringRule, scoringPayload } from "./render/editor.js";
+export { benchmarkModal, starterContent, benchmarkTaskField, commandPolicyRow, verificationCommandRow, updateBenchmarkTaskCount, createBenchmark, taskToEditorSeed, definitionToEditorSeed, uniqueCopyId, gradingNote, gradingTruth, otherScoringRules, verificationNote, capabilitiesSummary, isListScoringRule, scoringPayload } from "./render/editor.js";
 
 // Benchmark run wizard.
 export {

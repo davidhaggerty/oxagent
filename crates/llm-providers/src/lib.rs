@@ -28,9 +28,9 @@ pub use secrets::{
 pub use secrets::{test_override_secrets_file, SecretsFileOverrideGuard};
 pub use thinking::{
     control_default, control_levels, control_shape, deepseek_sibling_model, emission_for,
-    messages_min_max_tokens, numeric_effort_value, remap_effort_pin_for_style_change,
-    resolve_thinking_style, ThinkingControlShape, ThinkingEmission, ThinkingState, ThinkingStyle,
-    DEEPSEEK_CHAT_MODEL, DEEPSEEK_REASONER_MODEL, DEFAULT_MAX_OUTPUT_TOKENS,
+    model_control_levels, numeric_effort_value, remap_effort_pin_for_levels,
+    remap_effort_pin_for_style_change, resolve_thinking_style, ThinkingControlShape,
+    ThinkingEmission, ThinkingState, ThinkingStyle, DEEPSEEK_CHAT_MODEL, DEEPSEEK_REASONER_MODEL,
 };
 pub use types::{
     derived_agent_name, AgentBehaviorConfig, AgentConfig, AgentConfig as ProviderAgentConfig,
@@ -456,12 +456,7 @@ pub struct ChatResponse {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TokenUsage {
     /// Everything the provider processed as input for this request, including
-    /// cache-served tokens. On the OpenAI-compatible wires this is the
-    /// provider's `prompt_tokens` verbatim (already inclusive); the Messages
-    /// wire parser normalizes it to `input_tokens + cache_read +
-    /// cache_creation` because Messages-family providers report
-    /// `input_tokens` excluding the cache fields. Cache-hit-rate math keyed
-    /// on this field is therefore correct on every wire.
+    /// cache-served tokens. Use this inclusive total for cache-hit rates.
     pub prompt_tokens: usize,
     pub completion_tokens: usize,
     pub total_tokens: usize,
@@ -481,24 +476,20 @@ pub struct TokenUsage {
     /// Input tokens served from the provider's automatic prompt cache
     /// (prefix caching). Populated from the standard OpenAI-compatible
     /// `prompt_tokens_details.cached_tokens` / `prompt_cache_hit_tokens`
-    /// fields (OpenRouter, DeepSeek, GLM, Cline Pass) and the Messages wire's
-    /// `cache_read_input_tokens`. `None` when the provider reports no cache
+    /// fields (OpenRouter, DeepSeek, GLM, Cline Pass). `None` when the provider reports no cache
     /// breakdown — never estimated. Lets an operator see how much of each
     /// prompt was billed at the cache-hit rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<u64>,
     /// Input tokens written into the provider's prompt cache on this request:
-    /// OpenRouter `cache_write_tokens`, Messages wire
-    /// `cache_creation_input_tokens`. A genuine write is billed at a premium
-    /// on providers that charge one (Messages 1.25×); DeepSeek's native API
+    /// OpenRouter reports `cache_write_tokens`. DeepSeek native
     /// has no write concept, so its misses surface in `cache_miss_tokens`
     /// instead. `None` when the provider reports no write count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u64>,
     /// Input tokens billed at full price because the provider did not serve
     /// them from the prompt cache. Sourced directly where the provider
-    /// reports it (DeepSeek's flat `prompt_cache_miss_tokens`, the Messages
-    /// wire's uncached `input_tokens`), otherwise derived as
+    /// reports it (DeepSeek's flat `prompt_cache_miss_tokens`), otherwise derived as
     /// `prompt_tokens - cached_input_tokens` when a breakdown exists.
     /// `None` when the provider reports no cache breakdown — never
     /// estimated.
@@ -571,8 +562,16 @@ pub async fn create_named_provider(
     provider_type: ProviderType,
     config: &ProviderConfig,
     api_key_ref: Option<&str>,
-    cache_control_breakpoints: bool,
 ) -> Result<Arc<dyn LLMProvider>> {
+    if config.api_mode == ApiMode::Disabled {
+        // Skip even local model discovery and do not attach a credential.
+        return Ok(Arc::new(OpenAIProvider::with_provider_config(
+            name,
+            provider_type,
+            config,
+            None,
+        )));
+    }
     let (resolved_base_url, model) =
         openai::resolve_model(&config.base_url, "", &config.model, config.timeout_seconds).await?;
 
@@ -585,8 +584,7 @@ pub async fn create_named_provider(
         provider_type,
         &resolved_config,
         api_key_ref.map(str::to_string),
-    )
-    .with_cache_control_breakpoints(cache_control_breakpoints);
+    );
     replay::record_if_enabled(name, Arc::new(provider))
 }
 
@@ -606,7 +604,6 @@ pub async fn create_named_provider(
 pub async fn create_subscription_provider(
     name: &str,
     config: &ProviderConfig,
-    cache_control_breakpoints: bool,
 ) -> Result<Arc<dyn LLMProvider>> {
     if config.api_key_ref.is_some() {
         return Err(shared::error::Error::Config(
@@ -615,6 +612,14 @@ pub async fn create_subscription_provider(
              silent fallback onto separately billed usage"
                 .to_string(),
         ));
+    }
+    if config.api_mode == ApiMode::Disabled {
+        return Ok(Arc::new(OpenAIProvider::with_provider_config(
+            name,
+            ProviderType::Cloud,
+            config,
+            None,
+        )));
     }
     if config.api_mode != ApiMode::Responses {
         return Err(shared::error::Error::Config(format!(
@@ -637,7 +642,6 @@ pub async fn create_subscription_provider(
 
     let provider =
         OpenAIProvider::with_provider_config(name, ProviderType::Cloud, &resolved_config, None)
-            .with_cache_control_breakpoints(cache_control_breakpoints)
             .with_rotating_credential(subscription::ChatGptCredentialSource::shared(store, client));
     replay::record_if_enabled(name, Arc::new(provider))
 }

@@ -121,12 +121,13 @@ impl FinalGate {
                 }
             }
             Self::PlanApproval => *ctx.plan_mode && !holds.plan_gate_fired,
+            // The last result may have queued during this answer, with zero
+            // children left in flight. Let the stream decide whether it's idle.
             Self::BackgroundDrain => ctx
                 .request
                 .bindings
                 .as_ref()
-                .and_then(|bindings| bindings.swarm.as_ref())
-                .is_some_and(|orchestrator| orchestrator.background_in_flight() > 0),
+                .is_some_and(|bindings| bindings.swarm.is_some()),
             Self::ExhaustedContext => {
                 ctx.loop_config.exhausted_fallback
                     && !holds.exhausted_fallback_emitted
@@ -204,8 +205,31 @@ pub(crate) struct FinalAnswerContext<'a> {
 /// predicates and the fire methods that spend the budgets are in this
 /// module.
 const MAX_COMPLETION_GATE_NUDGES: u8 = 1;
-const MAX_BACKGROUND_WAITS: u8 = 2;
-const BACKGROUND_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+const BACKGROUND_WAIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(1_200);
+
+/// Keep startup notices for the next model call without waking the planner
+/// for them. An empty batch is an atomic idle observation from the stream.
+async fn collect_until_finished(
+    orchestrator: &dyn tools::SwarmOrchestrator,
+    pending: &mut Vec<shared::swarm::BackgroundUpdate>,
+) -> bool {
+    loop {
+        let updates = orchestrator.wait_background_updates().await;
+        if updates.is_empty() {
+            return false;
+        }
+        let finished = updates.iter().any(is_finished);
+        pending.extend(updates);
+        if finished {
+            return true;
+        }
+    }
+}
+
+fn is_finished(update: &shared::swarm::BackgroundUpdate) -> bool {
+    matches!(update, shared::swarm::BackgroundUpdate::Finished { .. })
+}
+
 /// Plan-floater title: truncated once it passes `TRUNCATE_AT` bytes (not
 /// chars — `String::truncate` panics on a non-boundary, hence the floor)
 /// with an ellipsis appended, never exceeding `MAX_CHARS` bytes.
@@ -551,78 +575,93 @@ impl Agent {
         }
     }
 
-    /// Background-wave finalization gate (F-SWARM-13): before any hold or
-    /// completion, wait (bounded) for the background stream to drain,
-    /// injecting each update as it lands, then hold — the model sees the
-    /// digests in front of it and finalizes over a complete picture. After
-    /// both waits are spent the run finalizes anyway: leftover children
-    /// detach and complete durably (child rows, receipts, resume ids) —
-    /// they just don't reach this turn.
+    /// Park only at a final answer. Batch startup notices with the first
+    /// completion, not the slowest sibling, and never restart inference on a
+    /// startup notice alone.
     async fn drain_background_children(
         &self,
         ctx: &mut FinalAnswerContext<'_>,
         llm_messages: &mut Vec<ChatMessage>,
     ) -> Result<bool> {
-        let Some(orchestrator) = ctx
-            .request
-            .bindings
-            .as_ref()
-            .and_then(|bindings| bindings.swarm.as_ref())
-        else {
+        let Some(bindings) = ctx.request.bindings.as_ref() else {
             return Ok(false);
         };
-        if orchestrator.background_in_flight() == 0 {
+        let Some(orchestrator) = bindings.swarm.as_ref() else {
             return Ok(false);
-        }
-        if ctx.holds.background_waits >= MAX_BACKGROUND_WAITS {
+        };
+        let remaining = BACKGROUND_WAIT_BUDGET.saturating_sub(ctx.holds.background_wait_spent);
+        let started = tokio::time::Instant::now();
+        let mut pending = Vec::new();
+        let wait = collect_until_finished(orchestrator.as_ref(), &mut pending);
+        let outcome = tokio::select! {
+            biased;
+            // Re-enter the normal cancelled-run path rather than finalizing successfully.
+            () = bindings.cancellation.cancelled() => return Ok(true),
+            result = tokio::time::timeout(remaining, wait) => result,
+        };
+        ctx.holds.background_wait_spent += started.elapsed().min(remaining);
+        let resume = match outcome {
+            Ok(finished) => finished,
+            Err(_) => {
+                self.background_deadline(ctx, orchestrator.as_ref(), &mut pending, llm_messages)
+                    .await
+            }
+        };
+        if !pending.is_empty() {
+            llm_messages.push(ChatMessage::text(
+                "system",
+                render_background_updates(&pending),
+            ));
             self.push_oxloop_event(
                 ctx.request.session_id,
                 OxLoopEvent::new(
-                    "oxloop.swarm.background_abandoned",
+                    "oxloop.swarm.background_delivered",
                     Some(ctx.iteration),
                     format!(
-                        "Finalizing with {} background child(ren) still running; \
-                         they complete durably on their own records",
-                        orchestrator.background_in_flight()
+                        "Injected {} background-wave update(s) while waiting to finalize",
+                        pending.len()
                     ),
                 ),
             )
             .await;
-            return Ok(false);
         }
-        ctx.holds.background_waits += 1;
-        let deadline = std::time::Instant::now() + BACKGROUND_WAIT_TIMEOUT;
-        while orchestrator.background_in_flight() > 0
-            && std::time::Instant::now() < deadline
-            && !ctx
-                .request
-                .bindings
-                .as_ref()
-                .is_some_and(|bindings| bindings.cancellation.is_cancelled())
-        {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            let updates = orchestrator.drain_background_updates();
-            if !updates.is_empty() {
-                llm_messages.push(ChatMessage::text(
-                    "system",
-                    render_background_updates(&updates),
-                ));
-                self.push_oxloop_event(
-                    ctx.request.session_id,
-                    OxLoopEvent::new(
-                        "oxloop.swarm.background_delivered",
-                        Some(ctx.iteration),
-                        format!(
-                            "Injected {} background-wave update(s) while \
-                             waiting to finalize",
-                            updates.len()
-                        ),
-                    ),
-                )
-                .await;
-            }
+        Ok(resume)
+    }
+
+    /// Check the count before the last drain: even at the deadline, observing
+    /// zero must never hide the final queued result. Give the planner one
+    /// chance to report outstanding work instead of publishing a stale yield.
+    async fn background_deadline(
+        &self,
+        ctx: &mut FinalAnswerContext<'_>,
+        orchestrator: &dyn tools::SwarmOrchestrator,
+        pending: &mut Vec<shared::swarm::BackgroundUpdate>,
+        llm_messages: &mut Vec<ChatMessage>,
+    ) -> bool {
+        let live = orchestrator.background_in_flight();
+        pending.extend(orchestrator.drain_background_updates());
+        if pending.iter().any(is_finished) {
+            return true;
         }
-        Ok(true)
+        if live == 0 || ctx.holds.background_abandoned {
+            return false;
+        }
+        ctx.holds.background_abandoned = true;
+        let message = format!(
+            "Background wait budget exhausted with {live} child(ren) still running. \
+             They can finish on their own records. Report outstanding work; do not poll."
+        );
+        llm_messages.push(ChatMessage::text("system", message.clone()));
+        self.push_oxloop_event(
+            ctx.request.session_id,
+            OxLoopEvent::new(
+                "oxloop.swarm.background_abandoned",
+                Some(ctx.iteration),
+                message,
+            ),
+        )
+        .await;
+        true
     }
 
     /// Exhausted-context fallback: when the accumulated context has reached
@@ -1132,6 +1171,43 @@ mod final_gate_tests {
 
     use super::*;
     use crate::runner::holds::HOLD_GATES;
+
+    #[tokio::test]
+    async fn spent_background_budget_reports_once_and_still_accepts_a_late_result() {
+        use crate::runner::tests::{pause_gate_agent, planner_stream};
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (agent, session, mut bindings, _, _) = pause_gate_agent(&calls).await;
+        let mut rig = GateRig::new(&session);
+        bindings.swarm = Some(planner_stream(0, true));
+        rig.request.bindings = Some(bindings.clone());
+        let mut holds = HoldState {
+            background_wait_spent: BACKGROUND_WAIT_BUDGET,
+            ..HoldState::default()
+        };
+        let mut plan_mode = false;
+        let tools = HashSet::new();
+        let mut messages = Vec::new();
+        for expected in [true, false] {
+            let mut ctx = rig.ctx(&mut holds, &mut plan_mode, &tools, false);
+            let held = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                agent.drain_background_children(&mut ctx, &mut messages),
+            )
+            .await
+            .expect("spent budget must not park")
+            .unwrap();
+            assert_eq!(held, expected);
+        }
+        assert_eq!(messages.len(), 1);
+        bindings.swarm = Some(planner_stream(1, false));
+        rig.request.bindings = Some(bindings);
+        let mut ctx = rig.ctx(&mut holds, &mut plan_mode, &tools, false);
+        assert!(agent
+            .drain_background_children(&mut ctx, &mut messages)
+            .await
+            .unwrap());
+        assert_eq!(messages.len(), 2);
+    }
 
     #[test]
     fn every_final_gate_is_registered_with_a_tier() {

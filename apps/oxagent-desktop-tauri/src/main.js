@@ -23,6 +23,8 @@ import { ensureRunActivityTicker } from "./render/run-activity.js";
 import { initWebviewRecycle } from "./state/webview-recycle.js";
 import { initClippedScrollGuard } from "./clipped-scroll-guard.js";
 import { safePaint } from "./state/render-scheduling.js";
+import { setWorkerCardRenderCallback } from "./state/chat-subagents.js";
+import { renderWorkerCards } from "./render/swarm.js";
 import { invoke } from "@tauri-apps/api/core";
 import { initPanelResize } from "./panel-resize.js";
 import { initSubagentReorder } from "./subagent-reorder.js";
@@ -281,6 +283,7 @@ function paintSessionSurfaces() {
 // same per-pane isolation as the full render — a frame that throws must not
 // kill the event dispatcher it bubbled out of.
 setRenderCallback(render);
+setWorkerCardRenderCallback((dirty) => paint("worker cards", () => renderWorkerCards(dirty)));
 setTranscriptRenderCallback(() => paint("transcript", renderTranscript));
 // The bench pane's watched cell: streaming deltas for `state.streams[<cell>]`
 // land here (state/streaming.js routes them by the watched session id), so a

@@ -17,6 +17,9 @@ import { skillCardActions } from "./skills.js";
 import { CUSTOM_ACCENT_VAR_NAMES } from "../lib/accent-family.js";
 import "../actions.js"; // wires the contextmenu listener
 
+const isVendoredDir = (dir) => /(?:^|[\\/])lib$/.test(dir);
+const relFromSrc = (path) => path.replace(/\\/g, "/").replace(/^.*?\/src\//, "");
+
 // The thread-action set both surfaces must agree on.
 const THREAD_ACTIONS = new Set([
   "rename-session",
@@ -653,7 +656,14 @@ describe("rail thread-card kebab", () => {
 describe("overflow menu stacking", () => {
   const { readFileSync } = require("node:fs");
   const { join } = require("node:path");
-  const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
+  const css = readFileSync(join(__dirname, "../styles.css"), "utf8").replace(/\r\n/g, "\n");
+
+  it("documents the full-screen compare stage above modal overlays", () => {
+    const stage = css.match(/\n\.compare-stage \{([^}]*)\}/)?.[1];
+    const tier = Number(stage?.match(/z-index:\s*(\d+)/)?.[1]);
+    expect(tier).toBeGreaterThan(9999);
+    expect(css.split("*/", 1)[0]).toContain(`${tier} Full-screen compare stage`);
+  });
 
   it("stacks .overflow-menu above the canvas viewport host and inspector overlay", () => {
     const rule = css.match(/\n\.overflow-menu \{([^}]*)\}/);
@@ -723,7 +733,7 @@ describe("overflow menu stacking", () => {
 describe("hover-disclosure keyboard paths", () => {
   const { readFileSync } = require("node:fs");
   const { join } = require("node:path");
-  const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
+  const css = readFileSync(join(__dirname, "../styles.css"), "utf8").replace(/\r\n/g, "\n");
 
   it("keeps the thread-card kebab lit on keyboard focus", () => {
     expect(css.match(/\n\.thread-card-kebab:focus-within \.icon \{[^}]*opacity: 1;[^}]*\}/),
@@ -767,7 +777,7 @@ describe("hover-disclosure keyboard paths", () => {
 describe("role=button widget keyboard parity", () => {
   const { readFileSync } = require("node:fs");
   const { join } = require("node:path");
-  const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
+  const css = readFileSync(join(__dirname, "../styles.css"), "utf8").replace(/\r\n/g, "\n");
   const actions = readFileSync(join(__dirname, "../actions.js"), "utf8");
 
   it("keeps the pivot-drill row focus outline", () => {
@@ -796,7 +806,7 @@ describe("role=button widget keyboard parity", () => {
 describe("stylesheet token hygiene", () => {
   const { readFileSync } = require("node:fs");
   const { join } = require("node:path");
-  const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
+  const css = readFileSync(join(__dirname, "../styles.css"), "utf8").replace(/\r\n/g, "\n");
 
   it("no unsanctioned hex literal appears in a component context", () => {
     const rootm = css.match(/:root\s*\{[^}]*\}/);
@@ -835,7 +845,7 @@ describe("stylesheet token hygiene", () => {
 describe("markdown body surface contracts", () => {
   const { readFileSync } = require("node:fs");
   const { join } = require("node:path");
-  const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
+  const css = readFileSync(join(__dirname, "../styles.css"), "utf8").replace(/\r\n/g, "\n");
 
   it("constrains markdown images to the pane width", () => {
     const rule = css.match(/\.markdown-body img \{([^}]*)\}/);
@@ -891,7 +901,7 @@ describe("custom-property resolution census", () => {
   ]);
 
   it("every var(--x) reference resolves to a definition or the documented allowlist", () => {
-    const css = readFileSync(join(import.meta.dirname, "..", "styles.css"), "utf8");
+    const css = readFileSync(join(import.meta.dirname, "..", "styles.css"), "utf8").replace(/\r\n/g, "\n");
     const defs = new Set(
       [...css.matchAll(/^\s*--([a-z0-9-]+):/gm)].map((m) => m[1]),
     );
@@ -922,7 +932,7 @@ describe("custom-property liveness census", () => {
   const { join } = require("node:path");
 
   it("every custom property defined in styles.css is referenced somewhere", () => {
-    const css = readFileSync(join(import.meta.dirname, "..", "styles.css"), "utf8");
+    const css = readFileSync(join(import.meta.dirname, "..", "styles.css"), "utf8").replace(/\r\n/g, "\n");
     const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
     const defs = new Set(
       [...clean.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]),
@@ -934,7 +944,7 @@ describe("custom-property liveness census", () => {
     // substring hit on the token name anywhere in non-test JS counts.
     const jsNames = new Set();
     const walk = (dir) => {
-      if (/\/lib$/.test(dir)) return; // vendored
+      if (isVendoredDir(dir)) return; // vendored
       for (const entry of readdirSync(dir)) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) walk(full);
@@ -961,7 +971,7 @@ describe("button-type census", () => {
   it("every emitted <button> carries an explicit type attribute", () => {
     const files = [];
     const walk = (dir) => {
-      if (/\/lib$/.test(dir)) return; // vendored
+      if (isVendoredDir(dir)) return; // vendored
       for (const entry of readdirSync(dir)) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) walk(full);
@@ -974,7 +984,7 @@ describe("button-type census", () => {
       // Strip JS line comments so prose mentioning "<button>" doesn't read
       // as an emission; the (?<!:) guard leaves https:// hrefs intact.
       const src = readFileSync(path, "utf8").replace(/(?<!:)\/\/[^\n]*/g, "");
-      const rel = path.split("/src/")[1] ?? path;
+      const rel = relFromSrc(path);
       for (const m of src.matchAll(/<button\b([^>]*)>/g)) {
         if (!/\btype=/.test(m[1])) offenders.push(`${rel}: <button${m[1].slice(0, 60)}>`);
       }
@@ -997,7 +1007,7 @@ describe("external-link contract census", () => {
   it("every target=\"_blank\" link carries rel=\"noopener noreferrer\"", () => {
     const files = [];
     const walk = (dir) => {
-      if (/\/lib$/.test(dir)) return; // vendored
+      if (isVendoredDir(dir)) return; // vendored
       for (const entry of readdirSync(dir)) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) walk(full);
@@ -1008,7 +1018,7 @@ describe("external-link contract census", () => {
     const offenders = [];
     for (const path of files) {
       const src = readFileSync(path, "utf8").replace(/(?<!:)\/\/[^\n]*/g, "");
-      const rel = path.split("/src/")[1] ?? path;
+      const rel = relFromSrc(path);
       // one <a …> tag, attributes may span lines up to the closing >
       for (const m of src.matchAll(/<a\b([^>]*)>/g)) {
         if (!/target="_blank"/.test(m[1])) continue;
@@ -1033,7 +1043,7 @@ describe("classList-hook census", () => {
   it("every classList-managed class name is referenced by the stylesheet", () => {
     const files = [];
     const walk = (dir) => {
-      if (/\/lib$/.test(dir)) return; // vendored
+      if (isVendoredDir(dir)) return; // vendored
       for (const entry of readdirSync(dir)) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) walk(full);
@@ -1041,13 +1051,13 @@ describe("classList-hook census", () => {
       }
     };
     walk(join(import.meta.dirname, ".."));
-    const css = readFileSync(join(import.meta.dirname, "..", "styles.css"), "utf8")
+    const css = readFileSync(join(import.meta.dirname, "..", "styles.css"), "utf8").replace(/\r\n/g, "\n")
       .replace(/\/\*[\s\S]*?\*\//g, "");
     const cssTokens = new Set([...css.matchAll(/\.([a-zA-Z][\w-]*)/g)].map((m) => m[1]));
     const offenders = [];
     for (const path of files) {
       const src = readFileSync(path, "utf8").replace(/(?<!:)\/\/[^\n]*/g, "");
-      const rel = path.split("/src/")[1] ?? path;
+      const rel = relFromSrc(path);
       for (const m of src.matchAll(/classList\.(?:add|toggle|remove)\(\s*["']([a-zA-Z][\w-]*)["']/g)) {
         if (!cssTokens.has(m[1])) offenders.push(`${rel}: ${m[1]}`);
       }
@@ -1071,7 +1081,7 @@ describe("single-source escape contract", () => {
   it("esc is defined exactly once, in state/format.js", () => {
     const files = [];
     const walk = (dir) => {
-      if (/\/lib$/.test(dir)) return; // vendored
+      if (isVendoredDir(dir)) return; // vendored
       for (const entry of readdirSync(dir)) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) walk(full);
@@ -1083,7 +1093,7 @@ describe("single-source escape contract", () => {
     for (const path of files) {
       const src = readFileSync(path, "utf8").replace(/(?<!:)\/\/[^\n]*/g, "");
       for (const m of src.matchAll(/(?:function esc\s*\(|const esc\s*=|let esc\s*=)/g)) {
-        defs.push(path.split("/src/")[1] ?? path);
+        defs.push(relFromSrc(path));
       }
     }
     expect(defs).toEqual(["state/format.js"]);

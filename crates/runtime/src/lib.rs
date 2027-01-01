@@ -13,6 +13,7 @@
 //! stays in the gateway. The service functions here own only the pure
 //! DB/config/runtime orchestration both surfaces share.
 
+pub mod benchmark_catalog;
 pub mod canvas;
 pub mod checkpoints;
 pub mod commit_message;
@@ -72,6 +73,7 @@ pub(crate) mod test_support {
 }
 
 pub use analytics::BenchmarkResults;
+pub use benchmark_catalog::{install_shipped_benchmarks, ShippedBenchmarkInstallReport};
 pub use consults::{list_session_consults, SessionConsults, CONSULT_PROJECTION_LIMIT};
 pub use facade::{
     resolve_skill_roots, BenchmarkCancellation, BenchmarkExecutionHandle, ConfigEdit,

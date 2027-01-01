@@ -44,7 +44,7 @@ on:
 # the desktop matrix attaches the installers — and a body set by only one of them
 # leaves the release without it depending on which job ran first.
 env:
-  RELEASE_POSTURE: 'OxAgent. Source-available under the OxAgent Public License 1.0.0 (OxPL-1.0), not open source. macOS on Apple Silicon is the primary desktop target. The Linux and Windows desktop builds are experimental: CI builds, bundles and publishes their installers, but they have not been installed or launched on real hardware. The matching source archive is included alongside the binaries.'
+  RELEASE_POSTURE: 'OxAgent. Source-available under the OxAgent Public License 1.1.0 (OxPL-1.1), not open source. macOS on Apple Silicon is the primary desktop target. The Linux and Windows desktop builds are experimental: CI builds, bundles and publishes their installers, but they have not been installed or launched on real hardware. The matching source archive is included alongside the binaries.'
 
 # A publish and a re-cut of the same tag must not build over each other.
 concurrency:
@@ -83,7 +83,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
 
       - name: Decide what this publish releases
         id: plan
@@ -164,10 +164,10 @@ jobs:
             ref: ${{ needs.plan.outputs.tag }}
         - uses: dtolnay/rust-toolchain@stable
           with:
-            toolchain: 1.96.0
+            toolchain: 1.100.1
         - uses: actions/setup-node@v4
           with:
-            node-version: 24
+            node-version: 26
         - run: node scripts/check-release.mjs "${{ needs.plan.outputs.tag }}" --tag-only
         - run: npm ci --prefix apps/oxagent-desktop-tauri
         - run: cargo install cargo-about --version 0.9.2 --locked --features cli
@@ -209,7 +209,7 @@ jobs:
         - name: Install Rust
           uses: dtolnay/rust-toolchain@stable
           with:
-            toolchain: 1.96.0
+            toolchain: 1.100.1
             targets: ${{ matrix.target }}
 
         - name: Cache Cargo
@@ -218,7 +218,7 @@ jobs:
         - name: Install Node.js
           uses: actions/setup-node@v4
           with:
-            node-version: 24
+            node-version: 26
             cache: npm
             cache-dependency-path: apps/oxagent-desktop-tauri/package-lock.json
 

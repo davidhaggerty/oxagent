@@ -44,8 +44,9 @@ impl AgentPool {
         meta.channel = Some("swarm-task".to_string());
         // Admit the wave tooling through the per-session swarm gate: a child
         // session carries `swarm_channel` in its surface when the catalog has
-        // it. (spawn/apply stay excluded by the Small-Brain role filter, so
-        // stamping this key cannot hand a child the delegation tools.)
+        // it. (spawn/apply are held out of a child by its `allowed_tools`
+        // seat allowlist, so stamping this key cannot hand a child the
+        // delegation tools.)
         shared::types::apply_swarm_tools(&mut meta, Some(true));
         meta.parent_session_id = Some(parent_session_id.to_string());
         meta.wave_index = Some(wave_index);

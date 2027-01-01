@@ -1,20 +1,20 @@
 # SQLite Schema — ERD
 
-Authoritative schema: [`crates/memory/migrations/schema.sql`](../crates/memory/migrations/schema.sql) (version **102**, tracked by `SQLITE_SCHEMA_VERSION` in `crates/memory/src/sqlite/migrations.rs`).
+Authoritative schema: [`crates/memory/migrations/schema.sql`](../crates/memory/migrations/schema.sql) (version **106**, tracked by `SQLITE_SCHEMA_VERSION` in `crates/memory/src/sqlite/migrations.rs`).
 
-The data model contains **41 tables** — 40 relational tables plus the `messages_fts` FTS5 virtual table (an external-content search mirror over `messages.content`, not an independent store). They organize into ten runtime subsystems, primarily rooted on `sessions` (per-session runtime), `benchmarks` (the evaluation catalog), or `provider_connections` (reusable endpoint/key identity). Runtime children remain connected to their root through foreign keys; standalone operator-content tables (`prompt_assets`, `prompt_drafts`, `skill_overrides`, `recovery_profiles`) and the `schema_migrations` bookkeeping row have no parent. Most ownership edges cascade on delete, while optional audit links use `SET NULL` where the child must survive.
+The data model contains **50 tables** — 49 relational tables plus the `messages_fts` FTS5 virtual table (an external-content search mirror over `messages.content`, not an independent store). They organize into ten runtime subsystems, primarily rooted on `sessions` (per-session runtime), `benchmarks` (the evaluation catalog), or `provider_connections` (reusable endpoint/key identity). Runtime children remain connected to their root through foreign keys; standalone operator-content tables (`prompt_assets`, `prompt_drafts`, `skill_overrides`, `recovery_profiles`, `harness_snapshots`, `benchmark_template_installs`, `swarm_presets`, `devices`, `push_subscriptions`) and the `schema_migrations` bookkeeping row have no parent. Most ownership edges cascade on delete, while optional audit links use `SET NULL` where the child must survive.
 
 ## Subsystem map
 
 | Subsystem | Root | Holds |
 |---|---|---|
-| **Sessions & messaging** | `sessions` | conversation history, per-message/session feedback, compaction checkpoints, wave-note trail, FTS index |
+| **Sessions & messaging** | `sessions` | conversation history, per-message/session feedback, compaction checkpoints, wave-note trail, canvas tabs, FTS index |
 | **Session work state** | `sessions` | worker loop state, checklist, inbox, guidance, schedules |
 | **Agent runs & audit** | `agent_runs` (← `sessions`) | per-iteration steps, events, command approvals, summaries |
 | **Flight Recorder** | `agent_flight_receipts` (← `sessions`) | tool calls, approvals, verifications, files, events, skills |
 | **Grug Swarm** | `swarm_runs` (← `sessions`) | waves and delegated children |
 | **Brain Router** | `router_runs` (← `sessions`) | Auto-mode routing decisions |
-| **Benchmarks** | `benchmarks` | tasks, runs, task-runs, scorecards, leases |
+| **Benchmarks** | `benchmarks` | tasks, runs, task-runs, scorecards, leases, installed-template receipts |
 | **Provider configuration** | `provider_connections` | reusable endpoint/key connections and model profiles |
 | **Recovery policy** | `recovery_profiles` | per-event recovery routes + the active-profile setting |
 | **Global content & overrides** | *(standalone)* | prompt assets, prompt drafts, skill enable/disable |
@@ -41,12 +41,14 @@ erDiagram
     sessions ||--o| session_goals : "goal"
     sessions ||--o{ session_goal_events : "goal log"
     sessions ||--o{ session_goal_verifications : "goal verdicts"
+    sessions ||--o{ canvas_tabs : "canvas"
 
     messages ||--o{ message_feedback : "rated"
     agent_runs ||--o{ agent_run_steps : "iterations"
     agent_runs ||--o{ agent_run_events : "telemetry"
     agent_runs ||--o{ agent_command_approvals : "approvals"
     agent_runs ||--o{ agent_compressed_summaries : "summaries"
+    agent_runs }o--o| harness_snapshots : "harness config"
 
     agent_flight_receipts ||--o{ agent_flight_tool_calls : "tool_calls"
     agent_flight_receipts ||--o{ agent_flight_command_approvals : "approvals"
@@ -244,6 +246,26 @@ erDiagram
         TEXT scope PK
         TEXT name PK
     }
+    harness_snapshots {
+        INTEGER snapshot_id PK
+    }
+    benchmark_template_installs {
+        TEXT template_id PK
+    }
+    canvas_tabs {
+        TEXT id PK
+        TEXT session_id FK
+    }
+    swarm_presets {
+        TEXT id PK
+    }
+    devices {
+        TEXT device_id PK
+    }
+    push_subscriptions {
+        TEXT endpoint PK
+        TEXT device_id
+    }
 ```
 
 ### Search index: `messages_fts`
@@ -268,38 +290,42 @@ Column count per table (data columns only — excludes `PRIMARY KEY`/`FOREIGN KE
 
 | Table | Cols | Notes |
 |---|---:|---|
-| `sessions` | 8 | root: per-session runtime; 9th declared column is `hidden`, a virtual generated column over `oxagent.hidden` (v48) that stores nothing; `parent_session_id`/`wave_index` carry swarm/consult lineage (no FK) |
-| `messages` | 13 | ordered by `id`; nullable `model`, `reasoning_content`, `reasoning_ms` attribute assistant turns; `held` (v75) marks a turn the loop held |
+| `sessions` | 9 | root: per-session runtime; `hidden` (v48) and `archived` (v66) are virtual generated columns over metadata keys and store nothing, while `message_count` (v67) is a real denormalized column; `parent_session_id`/`wave_index` carry swarm/consult lineage (no FK) |
+| `messages` | 14 | ordered by `id`; nullable `model`, `reasoning_content`, `reasoning_ms` attribute assistant turns; `held` (v75) marks a turn the loop held; `origin` (v85) marks a client continuation nudge |
 | `message_feedback` | 6 | composite PK `(session_id, message_id)`; both FKs cascade |
 | `session_feedback` | 4 | durable operator feedback, no model turn |
-| `context_checkpoints` | 8 | durable compaction cursor per session |
-| `session_worker_state` | 9 | 1:1 with `sessions` |
+| `context_checkpoints` | 9 | durable compaction cursor per session |
+| `session_worker_state` | 10 | 1:1 with `sessions` |
 | `checklist_items` | 9 | |
-| `inbox_items` | 7 | |
+| `inbox_items` | 10 | |
 | `session_guidance` | 7 | task-scoped durable context |
+| `canvas_tabs` | 9 | durable Canvas panel tabs; session FK cascades (v54) |
 | `scheduled_tasks` | 12 | |
-| `agent_runs` | 28 | incl. cache-hit accounting (v39+) and route context (`thread_id`, `route_mode`, `requested_agent`, `selected_agent`) |
-| `agent_run_steps` | 16 | composite PK `(run_id, iteration)` |
+| `agent_runs` | 36 | incl. cache-hit accounting (v39+) and route context (`thread_id`, `route_mode`, `requested_agent`, `selected_agent`) |
+| `agent_run_steps` | 21 | composite PK `(run_id, iteration)` |
 | `agent_run_events` | 8 | denormalized `session_id` |
 | `agent_command_approvals` | 12 | denormalized `session_id`; `arguments_json` carries the raw tool-call payload for file-write approvals |
 | `agent_compressed_summaries` | 7 | session-anchored compaction audit; `reason` classifies the trigger (v36); v48 dropped the never-written `run_id` |
-| `agent_flight_receipts` | 37 | the wide one — most columns of any relational table |
+| `harness_snapshots` | 6 | one row per distinct loop-shaping harness config; runs reference it for ablations |
+| `agent_flight_receipts` | 38 | one of the widest relational tables (tied with `provider_profiles`) |
 | `agent_flight_tool_calls` | 9 | composite PK `(receipt_id, ordinal)` |
 | `agent_flight_command_approvals` | 9 | composite PK `(receipt_id, approval_id)` |
 | `agent_flight_verifications` | 7 | composite PK `(receipt_id, ordinal)` |
 | `agent_flight_files` | 4 | composite PK `(receipt_id, ordinal)` |
 | `agent_flight_events` | 8 | composite PK `(receipt_id, ordinal)` |
 | `agent_flight_skills` | 6 | composite PK `(receipt_id, ordinal)` |
-| `benchmarks` | 6 | root: evaluation catalog |
-| `benchmark_tasks` | 22 | includes attachments, image-turn tool policy, `harness_features_json` (v41) |
-| `benchmark_runs` | 14 | optional operator `label`; `definition_version` pins what a rerun requires (v42) |
-| `benchmark_task_runs` | 26 | join table: catalog ↔ execution |
+| `benchmarks` | 7 | root: evaluation catalog |
+| `benchmark_template_installs` | 2 | tracked installed built-in templates (v105); a deleted template stays deleted |
+| `benchmark_tasks` | 25 | includes attachments, image-turn tool policy, `harness_features_json` (v41) |
+| `benchmark_runs` | 16 | optional operator `label`; `definition_version` pins what a rerun requires (v42) |
+| `benchmark_task_runs` | 35 | join table: catalog ↔ execution |
 | `benchmark_scorecards` | 7 | `UNIQUE(run_id, format)` |
 | `benchmark_run_leases` | 4 | cross-process concurrency coordination |
-| `provider_connections` | 12 | reusable endpoint, transport, and API-key reference |
-| `provider_profiles` | 28 | model-level behavior; optional connection reference (`SET NULL`) |
-| `swarm_runs` | 10 | one Big-Brain wave per row |
-| `swarm_children` | 12 | composite PK `(run_id, child_index)`; artifact/integration lifecycle |
+| `provider_connections` | 16 | reusable endpoint, transport, and API-key reference |
+| `provider_profiles` | 38 | model-level behavior; optional connection reference (`SET NULL`) |
+| `swarm_runs` | 11 | one Big-Brain wave per row |
+| `swarm_children` | 13 | composite PK `(run_id, child_index)`; artifact/integration lifecycle |
+| `swarm_presets` | 5 | named saved Crew launch presets (`payload_json`) |
 | `router_runs` | 16 | Auto-mode decision + chosen-brain run accounting |
 | `recovery_profiles` | 8 | `routes_json` covers all 11 recovery events |
 | `recovery_settings` | 3 | single-row pointer to the active profile (`SET NULL`) |
@@ -307,9 +333,11 @@ Column count per table (data columns only — excludes `PRIMARY KEY`/`FOREIGN KE
 | `prompt_drafts` | 6 | global composer snippets; `tags_json` reserved for grouping |
 | `skill_overrides` | 4 | composite PK `(scope, name)`; absent row ⇒ enabled |
 | `swarm_wave_notes` | 7 | durable per-session wave-note trail kept at drain (v50) |
-| `session_goals` | 16 | one durable session goal per session (PK on `session_id`): objective + title + lifecycle status + budgets/usage/iteration + run watermarks + verifier-failure streak (v64, v65) |
+| `session_goals` | 23 | one durable session goal per session (PK on `session_id`): objective + title + lifecycle status + budgets/usage/iteration + run watermarks + verifier-failure streak (v64, v65) |
 | `session_goal_events` | 5 | append-only goal change log: set / status_updated / cleared / usage_accounted / run_started / run_finished / verification / auto_paused (v64) |
-| `session_goal_verifications` | 8 | completion-verifier verdicts `{passed, reason, next_action}` per goal iteration (v64) |
+| `session_goal_verifications` | 9 | completion-verifier verdicts `{passed, reason, next_action}` per goal iteration (v64) |
+| `devices` | 7 | paired browser devices; hashed credential, revocation stamp |
+| `push_subscriptions` | 7 | web-push endpoints (device-tied when not a master-token client) |
 | `messages_fts` | — | FTS5 virtual table: external-content mirror of `messages.content` (trigram, chat roles only since v77), trigger-synced |
 | `schema_migrations` | 2 | bookkeeping |
 

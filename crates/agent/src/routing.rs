@@ -209,6 +209,8 @@ fn scoped_harness_config(
 ) -> config::Config {
     let allowed = allowed_tools.iter().cloned().collect::<HashSet<_>>();
     let mut scoped = base.clone();
+    // Scoped runs use their own allowlists, never the chat delegation default.
+    scoped.swarm.default_on = false;
     scoped.tools.disabled = builtin_tool_names
         .iter()
         .filter(|name| !allowed.contains(**name))
@@ -382,9 +384,10 @@ pub(super) fn scoped_benchmark_config(
         scoped.agent.inline_images = true;
         scoped.agent.inline_audio = true;
     }
-    // An agentic-vision task carries an image AND needs tools. The agent
-    // disables tools on image turns by default; surface the per-task override
-    // so a task can opt in without changing global agent config.
+    // An agentic-vision task carries an image AND needs tools. The per-task
+    // column (SQLite `benchmark_tasks`, default 0) rides the runtime-scoped
+    // field here, so a scored cell's pure-vision opt-out is the one place the
+    // surface drops — interactive runs always keep it.
     scoped.agent.allow_tools_on_image_turns = allow_tools_on_image_turns;
     // `skill_load` hard-errors on the benchmark channel unless an explicit
     // allowlist override is present. Always inject one when the tool is enabled,
@@ -546,7 +549,7 @@ pub(super) fn provider_label(
             }
         }
         ApiMode::Responses => "openai_responses".to_string(),
-        ApiMode::Messages => "messages".to_string(),
+        ApiMode::Disabled => "disabled".to_string(),
     }
 }
 
@@ -1231,7 +1234,8 @@ mod tests {
     /// is the config half that test points at.
     #[test]
     fn scoped_benchmark_config_pins_the_personal_surface_leaks() {
-        let base = operator_surfaces_config();
+        let mut base = operator_surfaces_config();
+        base.swarm.default_on = true;
         let scoped = scoped_benchmark_config(
             &base,
             &["read".to_string()],
@@ -1245,6 +1249,7 @@ mod tests {
             false,
             false,
         );
+        assert!(!scoped.swarm.default_on);
         // The MCP off-switch alone is not the contract: the server list must
         // be empty too, or the operator's external tools ride into the cell
         // the moment the section is re-enabled.

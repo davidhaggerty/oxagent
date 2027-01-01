@@ -140,17 +140,8 @@ test("doctor claims match the traced gate behavior", () => {
 });
 
 test("CLI-only surfaces never gain an npm or node step", () => {
-  // /28 scope Node to the desktop frontend build; the CLI install
-  // Path and the landing's CLI box must stay Rust-only (enumeration:
-  // both installers are curl/tar/mv/chmod, the CLI box is cargo-only).
-  const sh = read("../scripts/install-cli.sh");
-  const ps1 = read("../scripts/install-cli.ps1");
-  for (const [name, source] of [["install-cli.sh", sh], ["install-cli.ps1", ps1]]) {
-    assert.ok(!/\bnpm\b/i.test(source), `${name} gained an npm step`);
-    assert.ok(!/\bnode\b/i.test(source), `${name} gained a node step`);
-    assert.match(source, /curl|Invoke-WebRequest|iwr/i,
-      `${name} no longer downloads a release asset — the install recipe changed`);
-  }
+  // The CLI ships from source only — there is no CLI installer script, so the
+  // landing's CLI box and the CLI guide must stay Rust-only.
   const cliBox = read("../docs/index.html").match(/<h3>CLI<\/h3>\s*<pre>([\s\S]*?)<\/pre>/)?.[1];
   assert.ok(cliBox, "landing CLI box missing");
   assert.ok(!/\bnpm\b/i.test(cliBox), "landing CLI box gained an npm step");

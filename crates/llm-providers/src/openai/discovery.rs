@@ -220,36 +220,16 @@ fn models_url(base_url: &str) -> String {
     format!("{}/models", base_url.trim_end_matches('/'))
 }
 
-/// Whether the endpoint is Anthropic's API. Discovery carries no `api_mode`
-/// input, so the host is the signal: `api.anthropic.com` (and subdomains)
-/// authenticates with the `x-api-key` + `anthropic-version` header pair —
-/// `/v1/models` rejects `Authorization: Bearer` even with a valid key.
-pub(crate) fn is_anthropic_endpoint(base_url: &str) -> bool {
-    let trimmed = base_url.trim().to_ascii_lowercase();
-    let host = trimmed
-        .trim_start_matches("https://")
-        .trim_start_matches("http://");
-    let host_root = host.split('/').next().unwrap_or_default();
-    host_root == "api.anthropic.com" || host_root.ends_with(".anthropic.com")
-}
-
-/// Attach discovery auth to a request. Anthropic endpoints get the
-/// x-api-key + anthropic-version pair; everything else the standard Bearer
-/// header. Callers gate on a non-empty key.
+/// Attach discovery auth to a request: the standard Bearer header. Callers
+/// gate on a non-empty key.
 pub(crate) fn apply_discovery_auth(
     request: reqwest::RequestBuilder,
-    base_url: &str,
     api_key: &str,
 ) -> reqwest::RequestBuilder {
     if api_key.trim().is_empty() {
         return request;
     }
-    if is_anthropic_endpoint(base_url) {
-        let request = request.header("x-api-key", api_key);
-        request.header("anthropic-version", "2023-06-01")
-    } else {
-        request.bearer_auth(api_key)
-    }
+    request.bearer_auth(api_key)
 }
 
 /// Matches a parameter size like "7B" / "70b" / "0.5b" in a model name.
@@ -614,7 +594,7 @@ async fn fetch_model_catalog(
 
     for candidate in endpoint_base_candidates(base_url) {
         let request = client.get(models_url(&candidate));
-        let request = apply_discovery_auth(request, &candidate, api_key);
+        let request = apply_discovery_auth(request, api_key);
 
         let response = match request.send().await {
             Ok(response) => response,
@@ -795,7 +775,7 @@ pub(crate) fn key_probe_target(base_url: &str) -> Option<String> {
     // `https://openrouter.ai/api/v1` and `https://openrouter.ai/v1` probe
     // `https://openrouter.ai/api/v1/key` (OpenRouter serves /key under /api/v1).
     let host_root = host.split('/').next().unwrap_or_default();
-    if host_root != "openrouter.ai" && !is_anthropic_endpoint(base_url) {
+    if host_root != "openrouter.ai" {
         return None;
     }
     let root = trimmed.trim_end_matches('/');
@@ -805,12 +785,6 @@ pub(crate) fn key_probe_target(base_url: &str) -> Option<String> {
         .strip_suffix("/api/v1")
         .or_else(|| root.strip_suffix("/v1"))
         .unwrap_or(root);
-    if is_anthropic_endpoint(base_url) {
-        // Anthropic's catalog is not public — the authed /v1/models GET is
-        // itself the probe (a bad key 401s it), answered with the same
-        // x-api-key pair the discovery request uses.
-        return Some(format!("{root}/v1/models"));
-    }
     Some(format!("{root}/api/v1/key"))
 }
 
@@ -837,7 +811,7 @@ pub async fn verify_api_key(
         .build()
         .unwrap_or_default();
     let request = client.get(probe_url);
-    let request = apply_discovery_auth(request, base_url, api_key);
+    let request = apply_discovery_auth(request, api_key);
     let Ok(response) = request.send().await else {
         return KeyVerification::NotSupported;
     };

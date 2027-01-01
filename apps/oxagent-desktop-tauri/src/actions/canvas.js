@@ -23,6 +23,7 @@ import {
   probeOrReloadCanvasTab,
   retryCanvasWait,
   canvasWaitingFor,
+  isPreviewTab,
 } from "../state.js";
 import { closeCanvasTab } from "../api.js";
 import { invoke } from "@tauri-apps/api/core";
@@ -113,12 +114,24 @@ export const clicks = {
   async "close-canvas-tab"({ target }) {
     const tabId = target.dataset.tabId;
     if (!tabId) return;
-    try {
-      await closeCanvasTab(state.selectedSessionId, tabId);
-    } catch (error) {
-      showToast(`Couldn't close tab: ${esc(String(error?.message ?? error))}`, "error");
+    const tab = state.canvas.tabs.find((candidate) => candidate.id === tabId);
+    if (isPreviewTab(tab)) {
+      // The preview tab is client-only: drop it locally, nothing to delete
+      // server-side (a preview that was navigated already became a real tab).
+      state.canvas.tabs = state.canvas.tabs.filter((candidate) => candidate.id !== tabId);
+      if (state.canvas.activeTabId === tabId) {
+        state.canvas.activeTabId = state.canvas.tabs.length
+          ? state.canvas.tabs[state.canvas.tabs.length - 1].id
+          : null;
+      }
+    } else {
+      try {
+        await closeCanvasTab(state.selectedSessionId, tabId);
+      } catch (error) {
+        showToast(`Couldn't close tab: ${esc(String(error?.message ?? error))}`, "error");
+      }
+      await loadCanvasTabs();
     }
-    await loadCanvasTabs();
     pruneCanvasContent(state.canvas.tabs.map((tab) => tab.id));
     requestRender();
   },
@@ -224,7 +237,10 @@ export const submits = {
     if (!tab) return;
     const navigated = await navigateCanvasTab(tab.id, data?.url);
     if (!navigated) return;
-    if (!canvasWaitingFor(tab.id)) reloadCanvasTab(tab.id);
+    // A navigated preview was replaced by the durable tab the push made, so
+    // the reload nonce targets whatever is active now.
+    const active = activeCanvasTab();
+    if (active && !canvasWaitingFor(active.id)) reloadCanvasTab(active.id);
     await loadCanvasTabs();
     requestRender();
   },

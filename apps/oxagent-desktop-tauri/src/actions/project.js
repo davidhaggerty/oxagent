@@ -14,6 +14,7 @@ import {
   returnSidePanelToDock,
   selectedSession,
   sidePanelVisible,
+  openCanvas,
 } from "../state.js";
 import { confirmModal } from "../render.js";
 import { writeClipboardText } from "../lib/clipboard-write.js";
@@ -219,7 +220,8 @@ export const clicks = {
   // Activate one of the panel's open tabs.
   "activate-panel-tab"({ target }) {
     const tabId = target.dataset.tabId;
-    activateSidePanelTab(tabId);
+    if (tabId === "canvas" && state.canvasEnabled) openCanvas();
+    else activateSidePanelTab(tabId);
     // Switching TO the Review tab is a request to read the working tree, so
     // the diff is re-read here too — a panel left open across a run would
     // otherwise show what the tree looked like before it. The per-call view
@@ -249,7 +251,11 @@ export const clicks = {
   "open-panel-tab"({ target }) {
     if (state.menuOpen) state.menuOpen = false;
     const type = target.dataset.panelType;
-    openSidePanelTab(type);
+    // The Canvas tab is more than a tab: opening it loads the session's tab
+    // snapshot and installs the client-only preview tab when it has none
+    // (`openCanvas` owns that flow).
+    if (type === "canvas" && state.canvasEnabled) openCanvas();
+    else openSidePanelTab(type);
     // The Review tab renders from the diff cache, and nothing else loads it:
     // the tab opened onto "No diff loaded." until an explorer click happened
     // to fetch first. Opening it is the fetch — scoped to the file in focus,

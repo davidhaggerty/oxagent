@@ -93,16 +93,17 @@ describe("replay burst — forced frames share the throttle window", () => {
     // The send's own optimistic frame is a forced full render; measure past it.
     const baseline = fullRenders.mock.calls.length;
     try {
-      // Six forced frames inside a single throttle window: the replay burst's
-      // own cadence. Before coalescing this cost six full renders, one per
-      // frame. The bound is one paint PER WINDOW, not one per burst — the
-      // send's own paints land inside the same window and may share it.
+      // Six forced frames inside a couple of throttle windows: the replay
+      // burst's own cadence. Before coalescing this cost six full renders,
+      // one per frame. The bound is one paint PER WINDOW, not one per burst —
+      // the send's own paints land inside the same windows and may share
+      // them; with the 30fps floor (32 ms) a 60 ms burst spans ~2 windows.
       for (let i = 0; i < 6; i += 1) {
         emitTodos(i + 1);
         await tick(10);
       }
       await tick(250);
-      expect(fullRenders.mock.calls.length - baseline).toBeLessThanOrEqual(2);
+      expect(fullRenders.mock.calls.length - baseline).toBeLessThanOrEqual(4);
     } finally {
       if (resolveInvoke) resolveInvoke();
       await send;
@@ -148,8 +149,8 @@ describe("replay burst — forced frames share the throttle window", () => {
     const scopedBaseline = scopedRenders.mock.calls.length;
     try {
       // 300 deltas over ~3 s: the frame count must track the throttle window
-      // (~10/s), never the arrival count. A paint-count win alone cannot see a
-      // throttle regression — this can.
+      // (~30/s at the 30fps floor), never the arrival count. A paint-count win
+      // alone cannot see a throttle regression — this can.
       for (let i = 0; i < 300; i += 1) {
         emitDelta("x", i + 1);
         await tick(10);
@@ -157,10 +158,10 @@ describe("replay burst — forced frames share the throttle window", () => {
       await tick(250);
       const painted = scopedRenders.mock.calls.length - scopedBaseline;
       expect(painted).toBeGreaterThan(1);
-      // Transcript-scoped text deltas ride DELTA_RENDER_MIN_MS (40ms, 25fps —
+      // Transcript-scoped text deltas ride DELTA_RENDER_MIN_MS (32ms, 30fps —
       // the visible-tail contract), so the ceiling is the burst window at that
       // floor plus margin, never the arrival count.
-      expect(painted).toBeLessThanOrEqual(90);
+      expect(painted).toBeLessThanOrEqual(150);
     } finally {
       if (resolveInvoke) resolveInvoke();
       await send;

@@ -14,8 +14,9 @@ import { benchmarkSubpage, notAvailableSubpage } from "./_shell.js";
 import { benchmarkDefinitionMenuItems, menuItemButton } from "../_internal.js";
 
 // The drill-in view for a benchmark definition: lists every task with its
-// prompt, scoring rule, allowed tools/skills, and limits. Read-only (editing
-// happens in the authoring modal). Uses the shared subpage shell for the
+// prompt, scoring rule, allowed tools/skills, and limits. Read-only — the
+// suite is refined in chat (Refine in chat) or field by field in the
+// authoring editor (Edit fields). Uses the shared subpage shell for the
 // header/strip/transcript chrome.
 export function renderBenchmarkDefinition() {
   const definition = selectedBenchmarkDefinition(state.benchmarkDetailView);
@@ -31,24 +32,27 @@ export function renderBenchmarkDefinition() {
   // The same convention in.
   const updated = chatTimeText(definition.updated_at);
   const locked = definitionHasRuns(definition.benchmark_id);
-  // The drill-in header's primary edit affordance respects the lock: a run
-  // definition edits as a copy (new suite) rather than promising an in-place
-  // save the backend will reject. The label makes the behavior explicit.
+  // Refine in chat opens a benchmark-mode thread naming this suite (the agent
+  // reads the stored definition before editing it). The edit affordance
+  // respects the lock: a run definition edits as a copy (new suite) rather
+  // than promising an in-place save the backend will reject. The label makes
+  // the behavior explicit.
+  const refineButton = `<button type="button" class="ghost" data-action="refine-benchmark-in-chat" data-benchmark="${esc(definition.benchmark_id)}" title="Open a benchmark-mode chat that refines this suite">Refine in chat</button>`;
   const editButton = locked
-    ? `<button type="button" class="primary" data-action="duplicate-benchmark" data-benchmark="${esc(definition.benchmark_id)}">Edit a copy…</button>`
-    : `<button type="button" class="primary" data-action="edit-benchmark" data-benchmark="${esc(definition.benchmark_id)}">Edit</button>`;
+    ? `<button type="button" class="primary" data-action="duplicate-benchmark" data-benchmark="${esc(definition.benchmark_id)}">Edit fields as copy…</button>`
+    : `<button type="button" class="primary" data-action="edit-benchmark" data-benchmark="${esc(definition.benchmark_id)}">Edit fields</button>`;
   const deleteRunsButton = locked
     ? `<button type="button" class="danger" data-action="delete-benchmark-runs" data-benchmark="${esc(definition.benchmark_id)}">Delete runs…</button>`
     : "";
   const lockNote = locked
-    ? `<p class="lock-note">${svgIcon("lock")}<span>This suite has runs and can't be edited in place. "Delete runs" permanently removes its run history (task results, scorecards, and each run's hidden sessions) and unlocks editing; "Edit a copy" saves your changes as a new suite instead, keeping this one's history intact.</span></p>`
+    ? `<p class="lock-note">${svgIcon("lock")}<span>This suite has runs and can't be edited in place. "Delete runs" permanently removes its run history (task results, scorecards, and each run's hidden sessions) and unlocks editing; "Edit fields as copy" saves your changes as a new suite instead, keeping this one's history intact.</span></p>`
     : "";
   benchmarkSubpage({
     title: esc(definition.name || definition.benchmark_id),
     meta: `${esc(definition.benchmark_id)} · ${tasks.length} task${tasks.length === 1 ? "" : "s"} · v${definition.version ?? 1} · Updated ${esc(updated)}`,
     stripTitle: "Definition",
     stripBody: esc(definition.description || "The full task set this benchmark evaluates."),
-    controls: `${editButton}${deleteRunsButton}`,
+    controls: `${refineButton}${editButton}${deleteRunsButton}`,
     bodyClass: "benchmark-definition-detail",
     body: `${lockNote}<section class="task-result-list">${tasks.map(definitionTaskRow).join("") || empty("This benchmark has no tasks defined yet.")}</section>`,
   });

@@ -163,7 +163,7 @@ fn plan_for_path(workspace: &Path, relative_path: &str) -> Option<LintPlan> {
                 .strip_prefix(workspace)
                 .unwrap_or(&manifest)
                 .to_string_lossy()
-                .into_owned();
+                .replace('\\', "/");
             Some(LintPlan {
                 binary: "cargo",
                 display: format!("cargo check --manifest-path {manifest_rel}"),

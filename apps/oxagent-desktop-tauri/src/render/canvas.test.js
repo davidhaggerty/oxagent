@@ -54,7 +54,9 @@ import {
   navigateCanvasTab,
   openFileInCanvas,
   openCanvas,
+  openUrlInCanvas,
   closeCanvas,
+  isPreviewTab,
 } from "../state/canvas.js";
 import {
   disposeCanvasContent,
@@ -62,7 +64,7 @@ import {
   syncPanelViewport,
   hidePanelViewport,
 } from "../canvas.js";
-import { submits as canvasSubmits } from "../actions/canvas.js";
+import { clicks as canvasClicks, submits as canvasSubmits } from "../actions/canvas.js";
 
 const TABS = [
   {
@@ -542,20 +544,32 @@ describe("canvas activity fold", () => {
     patch(inspector, "");
   });
 
-  it("a show action never opens the panel — an open Canvas refreshes in place", async () => {
-    // Operator-opened canvas: the push lands in the durable strip, the
-    // window stays put — the agent's job is the server/tab, not the view.
-    handleCanvasActivity({ action: "show_html", tab_id: "t-html", kind: "html", title: "Landing" }, "s1");
-    expect(state.sidePanel.open).toBe(false);
-    expect(getCanvas).not.toHaveBeenCalled();
-
-    // With the Canvas tab already open, the same push refreshes the strip.
-    openSidePanelTab("canvas");
-    getCanvas.mockClear();
-    handleCanvasActivity({ action: "show_html", tab_id: "t-html", kind: "html", title: "Landing" }, "s1");
+  it("a show action for the viewed session opens the panel on the pushed tab", async () => {
+    // An agent show is the operator asking to see something: the Canvas tab
+    // opens/focuses and selects the pushed tab. A background session's push
+    // never hijacks the view (the test below).
+    handleCanvasActivity(
+      { action: "show_html", tab_id: "t-html", kind: "html", title: "Landing" },
+      "s1",
+    );
+    expect(sidePanelTabByType("canvas")).not.toBeNull();
+    expect(state.sidePanel.open).toBe(true);
     await vi.waitFor(() => {
       expect(getCanvas).toHaveBeenCalledWith("s1");
-      expect(state.canvas.tabs.length).toBe(3);
+      expect(state.canvas.activeTabId).toBe("t-html");
+    });
+
+    // With the Canvas tab already open on another tab, the next push switches
+    // the strip selection to the pushed tab.
+    state.canvas.activeTabId = "t-image";
+    getCanvas.mockClear();
+    handleCanvasActivity(
+      { action: "show_html", tab_id: "t-html", kind: "html", title: "Landing" },
+      "s1",
+    );
+    await vi.waitFor(() => {
+      expect(getCanvas).toHaveBeenCalledWith("s1");
+      expect(state.canvas.activeTabId).toBe("t-html");
     });
     expect(state.sidePanel.open).toBe(true);
   });
@@ -609,6 +623,140 @@ describe("canvas activity fold", () => {
     registerCanvasContentLifecycle({
       dispose: disposeCanvasContent,
       staleIds: staleCanvasContentIds,
+    });
+  });
+});
+
+describe("client-only preview tab + link destination", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    state.uiLevel = "advanced";
+    state.streaming = null;
+    resetPanel();
+    state.selectedSessionId = "s1";
+    state.canvas.sessionId = "s1";
+    state.canvas.tabs = [];
+    state.canvas.activeTabId = null;
+    state.canvas.waiting = null;
+    state.canvas.liveUrls = new Set(["http://localhost:4173"]);
+    state.canvasEnabled = true;
+    state.toasts = [];
+    localStorage.removeItem("oxagent.canvasUrl");
+    getCanvas.mockResolvedValue({ tabs: [], tab_count: 0 });
+    patch(inspector, "");
+    disposeCanvasContent(staleCanvasContentIds());
+    hidePanelViewport();
+  });
+
+  it("opening the panel with no tabs installs a preview without persisting a row", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => {
+      throw new Error("connection refused");
+    });
+    state.canvas.liveUrls.clear();
+    try {
+      openCanvas();
+      await vi.waitFor(() => expect(state.canvas.tabs.length).toBe(1));
+      const preview = state.canvas.tabs[0];
+      expect(isPreviewTab(preview)).toBe(true);
+      expect(preview.kind).toBe("browser");
+      expect(preview.title).toBe("Preview");
+      expect(state.canvas.activeTabId).toBe(preview.id);
+      expect(pushCanvasTab).not.toHaveBeenCalled();
+      expect(state.sidePanel.open).toBe(true);
+      expect(canvasPanelBody()).toContain("Waiting for a server at");
+    } finally {
+      pruneCanvasContent([]);
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("navigating the preview mints a durable tab and the strip swaps to it", async () => {
+    openCanvas();
+    await vi.waitFor(() => expect(state.canvas.tabs.length).toBe(1));
+    const preview = state.canvas.tabs[0];
+    state.canvas.liveUrls.add("http://localhost:3000");
+    pushCanvasTab.mockResolvedValue({
+      tab: {
+        id: "t-new",
+        session_id: "s1",
+        kind: "browser",
+        title: "localhost:3000",
+        url: "http://localhost:3000/",
+        source: "operator",
+      },
+    });
+    getCanvas.mockResolvedValue({
+      tabs: [{
+        id: "t-new",
+        session_id: "s1",
+        kind: "browser",
+        title: "localhost:3000",
+        url: "http://localhost:3000/",
+        source: "operator",
+      }],
+      tab_count: 1,
+    });
+    await navigateCanvasTab(preview.id, "localhost:3000");
+    expect(pushCanvasTab).toHaveBeenCalledWith("s1", {
+      action: "show_url",
+      url: "http://localhost:3000",
+    });
+    expect(state.canvas.tabs.map((tab) => tab.id)).toEqual(["t-new"]);
+    expect(state.canvas.activeTabId).toBe("t-new");
+  });
+
+  it("opening the Canvas tab from the launcher loads the snapshot and installs the preview", async () => {
+    state.sidePanel.open = true;
+    state.sidePanel.tabs = [];
+    state.sidePanel.activeTabId = null;
+    projectClicks["open-panel-tab"]({ target: { dataset: { panelType: "canvas" } } });
+    expect(sidePanelTabByType("canvas")).not.toBeNull();
+    await vi.waitFor(() => expect(getCanvas).toHaveBeenCalledWith("s1"));
+    await vi.waitFor(() => expect(isPreviewTab(state.canvas.tabs[0])).toBe(true));
+  });
+
+  it("closing the preview drops it locally without a server delete", async () => {
+    openCanvas();
+    await vi.waitFor(() => expect(state.canvas.tabs.length).toBe(1));
+    const preview = state.canvas.tabs[0];
+    await canvasClicks["close-canvas-tab"]({ target: { dataset: { tabId: preview.id } } });
+    expect(state.canvas.tabs).toEqual([]);
+    expect(state.canvas.activeTabId).toBeNull();
+  });
+
+  it("Open in Canvas focuses an already-open tab at that URL instead of forking", async () => {
+    state.canvas.tabs = [{
+      id: "t-browser",
+      session_id: "s1",
+      kind: "browser",
+      title: "127.0.0.1:4173/oxagent",
+      url: "http://127.0.0.1:4173/oxagent",
+      source: "operator",
+    }];
+    state.canvas.activeTabId = null;
+    getCanvas.mockResolvedValue({ tabs: state.canvas.tabs, tab_count: 1 });
+    const tabId = await openUrlInCanvas("http://127.0.0.1:4173/oxagent");
+    expect(tabId).toBe("t-browser");
+    expect(pushCanvasTab).not.toHaveBeenCalled();
+    expect(state.sidePanel.open).toBe(true);
+    expect(state.sidePanel.activeTabId).toBe("canvas");
+    await vi.waitFor(() => expect(state.canvas.activeTabId).toBe("t-browser"));
+  });
+
+  it("Open in Canvas pushes a fresh tab without a host-only title", async () => {
+    pushCanvasTab.mockResolvedValue({
+      tab: { id: "t-new", session_id: "s1", kind: "browser", title: "127.0.0.1:4173/oxagent", url: "http://127.0.0.1:4173/oxagent" },
+    });
+    getCanvas.mockResolvedValue({
+      tabs: [{ id: "t-new", session_id: "s1", kind: "browser", title: "127.0.0.1:4173/oxagent", url: "http://127.0.0.1:4173/oxagent" }],
+      tab_count: 1,
+    });
+    const tabId = await openUrlInCanvas("http://127.0.0.1:4173/oxagent");
+    expect(tabId).toBe("t-new");
+    expect(pushCanvasTab).toHaveBeenCalledWith("s1", {
+      action: "show_url",
+      url: "http://127.0.0.1:4173/oxagent",
     });
   });
 });

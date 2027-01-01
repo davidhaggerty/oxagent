@@ -91,7 +91,6 @@ export const clicks = {
     const apply = async () => {
       const stopped = !swarmLive || await swarmStop();
       if (routerLive) await cancelRouter();
-      setAgentsMode(mode, sessionId);
       clearSwarm(sessionId);
       clearRouter(sessionId);
       // Off also retires a deliberate launch arm: the arm exists to route one
@@ -101,7 +100,8 @@ export const clicks = {
       // Only PATCH when the server surface must move. Off is written
       // explicitly (never "auto") so an ordinary Send cannot inherit an old
       // launch stamp; On admits the family every turn.
-      if (grugSurface(sessionId) !== mode) await patchGrugSurface(sessionId, mode);
+      if (grugSurface(sessionId) !== mode && !(await patchGrugSurface(sessionId, mode))) return;
+      setAgentsMode(mode, sessionId);
       if (stopped) state.error = null;
       state.lastFailedOp = null;
       requestRender();
@@ -121,6 +121,18 @@ export const clicks = {
       return;
     }
     await apply();
+  },
+  async "reset-grug-mode"() {
+    const id = state.selectedSessionId;
+    if (!id) return;
+    if (isSwarmActive(id) || isRouterActive(id)) {
+      showToast("Finish the active run before resetting Grug Swarm.", "warn");
+      return;
+    }
+    if (await patchGrugSurface(id, "auto")) {
+      setAgentsMode("auto", id);
+      requestRender();
+    }
   },
   // "Run as Swarm…" — the deliberate launch quick action. Arms ONE launch for
   // this session (the composer shows the launch bar and its launch-specific
@@ -521,11 +533,33 @@ export const clicks = {
 // sessions.js), which branches on the Agents state to call launchSwarm instead of
 // streamSend. The one dedicated submit is the Workers modal: worker count
 // + approval mode stay per-session localStorage dials, while the roster
-// (checked Small Brains + thinking levels) PATCHes the server-side
+// (checked profiles + thinking levels) PATCHes the server-side
 // `oxagent.grug_roster` for the selected session — the same source the
 // Agents pill and every `grug_agent` call read. No session selected keeps
 // the legacy localStorage write (launch-time one-off override).
 export const submits = {
+  async "swarm-ceiling"({ form }) {
+    const ceiling = Number(form.elements.max_workers.value);
+    const min = state.swarmConfig?.default_workers ?? 3;
+    if (!Number.isInteger(ceiling) || ceiling < min || ceiling > 2048) {
+      showToast(`Enter a worker ceiling between ${min} and 2048.`, "warn");
+      return;
+    }
+    try {
+      const saved = await gateway("/api/v1/swarm-settings", {
+        method: "PATCH", body: { max_workers: ceiling },
+      });
+      state.swarmConfig = saved;
+      const slots = form.parentElement?.querySelector('input[name="worker_count"]');
+      if (slots) {
+        slots.max = String(saved.max_workers);
+        if (Number(slots.value) > saved.max_workers) slots.value = slots.max;
+      }
+      showToast(`Worker ceiling saved: ${saved.max_workers}.`, "good");
+    } catch (error) {
+      showToast(error?.message || "Couldn't save the worker ceiling.", "warn");
+    }
+  },
   async "swarm-child-clock"({ form }) {
     const seconds = Math.round(Number(form.elements.child_wall_clock_minutes.value) * 60);
     if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 31_536_000) {
@@ -547,7 +581,7 @@ export const submits = {
     const policy = form.elements.approval_policy?.value;
     if (Number.isFinite(workers)) setSwarmWorkerCount(workers, id);
     if (policy) setSwarmApprovalPolicy(policy, id);
-    // The worker roster: every checked Small Brain. An all-unchecked save is
+    // The worker roster: every checked profile. An all-unchecked save is
     // rejected — a delegation run with no eligible workers can't do anything
     // (the readiness strip would show "0 of N" with no way to fix it inline).
     const checked = [...form.querySelectorAll('input[name="swarm-worker"]:checked')]
@@ -556,7 +590,7 @@ export const submits = {
     if (checked.length) {
       setSwarmWorkerRoster(checked, id);
     } else if (form.querySelector('input[name="swarm-worker"]')) {
-      showToast("Keep at least one Small Brain checked for delegation.", "warn");
+      showToast("Keep at least one worker profile checked for delegation.", "warn");
       return;
     }
     // Thinking levels from the form's selects ("" = profile default = no key).
@@ -568,14 +602,20 @@ export const submits = {
     if (id) {
       try {
         // Per-axis merge PATCH: an all-checked roster stores nothing (empty
-        // array clears the axis — future Small Brains join by default); a
-        // subset stores exactly the eligible members. The response is the
+        // array clears the axis — future profiles join by default); a
+        // subset stores exactly the eligible members. The worker-slot dial
+        // rides the same roster so delegated waves (not just explicit
+        // launches) read the number the knob shows. The response is the
         // authoritative payload for the mirror.
+        const workerCount = Number.isFinite(workers) && workers >= 1
+          ? Math.floor(workers)
+          : null;
         const payload = await patchGrugRoster(id, {
           workers: checked.length && checked.length < (form.querySelectorAll('input[name="swarm-worker"]').length)
             ? checked
             : [],
           worker_reasoning: levels,
+          ...(workerCount ? { worker_count: workerCount } : {}),
         });
         if (payload) setGrugRosterMirror(id, payload);
       } catch (error) {
@@ -587,6 +627,7 @@ export const submits = {
     // when the toggle moved, then refresh the cached snapshot.
     if (!(await persistChildChannel(form.elements.child_channel?.checked ?? true))) return;
     if (!(await persistMaxIterations(form.elements.swarm_max_iterations?.value))) return;
+    if (!(await persistMaxWaves(form.elements.swarm_max_waves?.value))) return;
     closeModal();
   },
 };
@@ -611,7 +652,7 @@ async function patchGrugSurface(sessionId, value) {
     }
     return true;
   } catch (error) {
-    if (previous) setGrugRosterMirror(sessionId, previous);
+    setGrugRosterMirror(sessionId, previous);
     showToast(error?.message || "Couldn't save the Agents setting.", "warn");
     return false;
   }
@@ -644,8 +685,11 @@ async function persistChildChannel(want) {
 async function persistMaxIterations(raw) {
   const parsed = Number(String(raw ?? "").trim() || 0);
   const want = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
-  const have = Number(state.swarmConfig?.max_iterations) || 0;
-  if (want === have) return true;
+  // Only skip the PATCH when the cached snapshot is actually loaded: a null
+  // cache (settings never fetched, or the fetch failed) must still send a
+  // clear so a saved server override cannot survive a 0 save.
+  const have = state.swarmConfig ? (Number(state.swarmConfig.max_iterations) || 0) : null;
+  if (have !== null && want === have) return true;
   try {
     state.swarmConfig = await gateway("/api/v1/swarm-settings", {
       method: "PATCH",
@@ -661,9 +705,34 @@ async function persistMaxIterations(raw) {
   }
 }
 
+/// PATCH the gateway's `[swarm] max_waves` when it moved. Blank or `0` is
+/// refused (the budget must be a real ceiling — `swarm_bounds` rejects zero
+/// server-side too). Resolves false on a failed PATCH.
+async function persistMaxWaves(raw) {
+  const parsed = Number(String(raw ?? "").trim() || 0);
+  const want = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  if (want < 1) {
+    showToast("Enter a wave budget of at least 1.", "warn");
+    return false;
+  }
+  const have = state.swarmConfig ? Number(state.swarmConfig.max_waves) || null : null;
+  if (have !== null && want === have) return true;
+  try {
+    state.swarmConfig = await gateway("/api/v1/swarm-settings", {
+      method: "PATCH",
+      body: { max_waves: want },
+    });
+    showToast(`Swarm runs may fan out up to ${want} waves.`, "info");
+    return true;
+  } catch {
+    showToast("Couldn't save the wave budget.", "warn");
+    return false;
+  }
+}
+
 /// Apply a saved Crew's snapshot to the session's swarm dials: roster (filtered
-/// to Small Brains that still exist), per-worker thinking, worker slots,
-/// approval + apply policy, child sandbox, and the wave channel.
+/// to live profiles that still exist — any role), per-worker thinking, worker
+/// slots, approval + apply policy, child sandbox, and the wave channel.
 ///
 /// Full-access children never arm from a Crew silently — a payload carrying
 /// `child_sandbox: "full-access"` runs through the same red-state consent the
@@ -681,10 +750,12 @@ function applyCrew(crew, { reopenModal = false } = {}) {
     if (reopenModal) swarmSettingsModal();
     requestRender();
   };
-  const smallIds = new Set(
-    providers().filter((provider) => provider.role === "small").map((provider) => provider.agent_id),
+  const liveIds = new Set(
+    providers()
+      .filter((provider) => provider.agent_id && !provider.archived)
+      .map((provider) => provider.agent_id),
   );
-  setSwarmWorkerRoster((payload.workers || []).filter((workerId) => smallIds.has(workerId)), id);
+  setSwarmWorkerRoster((payload.workers || []).filter((workerId) => liveIds.has(workerId)), id);
   setSwarmWorkerReasoningMap(payload.worker_reasoning || {}, id);
   const count = Number(payload.worker_count);
   if (Number.isFinite(count) && count >= 1) setSwarmWorkerCount(count, id);

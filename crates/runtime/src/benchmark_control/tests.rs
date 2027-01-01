@@ -32,6 +32,19 @@ async fn broker_with_parts(
     let mut config = config::Config::default();
     config.agent.workspace = workspace.to_path_buf();
     config.agent.memory_path = std::path::PathBuf::from("memory.db");
+    broker_from_config(workspace, config).await
+}
+
+/// [`broker_with_parts`] over a caller-shaped config, for tests that need a
+/// fleet the shipped default does not have (an archived profile, say).
+async fn broker_from_config(
+    workspace: &std::path::Path,
+    config: config::Config,
+) -> (
+    Arc<dyn BenchmarkControlBroker>,
+    Arc<memory::Store>,
+    Arc<config::Config>,
+) {
     let store = Arc::new(memory::Store::from(
         memory::Memory::load_persistent(workspace.join("memory.db"))
             .await
@@ -56,6 +69,71 @@ fn oxmark_template() -> BenchmarkCreateRequest {
         scaffold: None,
         new_id: None,
     }
+}
+
+#[tokio::test]
+async fn list_targets_omits_archived_profiles() {
+    // A retired profile keeps its catalog row — recorded runs, logs, and
+    // artifacts resolve through it — but is never OFFERED as a run target. This
+    // roster is what the desktop `/benchmarks/targets` route and the
+    // model-facing `benchmark_control` tool present, so a retired slug here is
+    // the same bug the composer picker and run wizard already filter.
+    let workspace = tempfile::tempdir().unwrap();
+    let mut config = config::Config::default();
+    config.agent.workspace = workspace.path().to_path_buf();
+    config.agent.memory_path = std::path::PathBuf::from("memory.db");
+    // The shipped default fleet carries one live profile; mark a copy of it
+    // archived the way the runtime hydrator does from the profile row.
+    let mut retired = config
+        .multi_agent
+        .agents
+        .get("local")
+        .expect("the shipped fleet has a local profile")
+        .clone();
+    retired.name = "Retired".to_string();
+    retired.archived = true;
+    config
+        .multi_agent
+        .agents
+        .insert("retired".to_string(), retired);
+    let (broker, _store, _config) = broker_from_config(workspace.path(), config).await;
+
+    let ids: Vec<String> = broker
+        .list_targets()
+        .await
+        .expect("the roster reads")
+        .into_iter()
+        .map(|target| target.id)
+        .collect();
+    assert!(
+        ids.iter().any(|id| id == "local"),
+        "the live profile is offered: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id == "retired"),
+        "an archived profile is not offered: {ids:?}"
+    );
+
+    // Visibility, never revocation: resolution does not consult the latch, so a
+    // stored target list (or an explicit pick) naming the retired profile still
+    // launches instead of failing task-by-task.
+    let definition = broker.create_benchmark(oxmark_template()).await.unwrap();
+    let run = broker
+        .start_run(
+            definition.benchmark_id.clone(),
+            shared::api::CreateBenchmarkRunRequest {
+                agents: vec!["retired".to_string()],
+                temperature: Some(0.0),
+                samples: None,
+                max_turns: None,
+                reasoning_effort: None,
+                cell_concurrency: None,
+            },
+        )
+        .await
+        .expect("an archived target still resolves, so the run queues");
+    assert_eq!(run.target_agents, vec!["retired".to_string()]);
+    broker.cancel_run(run.run_id.clone()).await.unwrap();
 }
 
 #[test]
@@ -177,7 +255,10 @@ async fn create_fixture_writes_custom_files_into_the_workspace() {
         .expect("custom fixture files materialize");
     assert_eq!(fixture.kind, "custom");
     assert_eq!(fixture.fixture_ref, "fixtures/steer-custom");
-    assert!(fixture.path.contains("fixtures/steer-custom"));
+    assert!(fixture
+        .path
+        .replace('\\', "/")
+        .contains("fixtures/steer-custom"));
     assert!(workspace
         .path()
         .join("fixtures/steer-custom/src/main.py")
@@ -391,7 +472,12 @@ fn host_definition_errors_flags_roots_over_masked_state() {
         updated_at: chrono::Utc::now(),
         tasks: vec![one_task("roots-bench:task", "prompt body")],
     };
-    definition.tasks[0].additional_write_roots = vec!["/tmp/oxagent-scratch".to_string()];
+    let clean_root = tempfile::tempdir().unwrap();
+    definition.tasks[0].additional_write_roots = vec![clean_root
+        .path()
+        .join("scratch")
+        .to_string_lossy()
+        .into_owned()];
     assert!(host_definition_errors(&definition).is_empty());
 
     let masked_root = config::masked_state_dir_candidates()
@@ -669,8 +755,15 @@ async fn create_from_path_imports_a_workspace_definition_file() {
         result.output
     );
 
-    // Traversal and absolute paths are rejected with the file-tool dialect.
-    for bad in ["../escape.json", "/etc/passwd"] {
+    // Traversal and absolute paths (an existing file outside the workspace)
+    // are rejected with the file-tool dialect.
+    let outside_dir = tempfile::tempdir().unwrap();
+    let outside_file = outside_dir.path().join("outside-bench.json");
+    std::fs::write(&outside_file, b"{}").unwrap();
+    for bad in [
+        "../escape.json".to_string(),
+        outside_file.to_string_lossy().into_owned(),
+    ] {
         let error = tools::benchmark_control::BenchmarkControlTool
             .execute(
                 ctx.clone(),

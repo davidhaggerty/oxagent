@@ -15,7 +15,7 @@ From a source checkout, follow the [developer build steps](../CONTRIBUTING.md#bu
 through `cargo build --locked --release -p oxagent`. Run `./target/release/oxagent --help`
 from the repository root (`.exe` on Windows), or add `target/release` to your
 PATH to use the commands below. `oxagent --version` prints the version and the
-commit the binary was built from (`0.5.0 (a1b2c3d4e5f6)`) — the same build id
+commit the binary was built from (`0.6.6 (a1b2c3d4e5f6)`) — the same build id
 the gateway reports on `/api/v1/info`.
 
 Run `oxagent onboard` to pick a provider and enter a key if needed. For a local
@@ -128,3 +128,15 @@ rollback copy. Keep the SQLite database and the rollback copy; do not delete
 restoring the original config with all writers stopped is required to roll back
 to an older binary. Run `oxagent config check` before starting the new binary;
 it validates both the boot document and the SQLite catalog for migrated profiles.
+
+## ChatGPT sign-in
+
+Run `oxagent auth chatgpt login` and approve the sign-in in your browser. If ChatGPT rejects the one-time code with `invalid_grant`, the CLI opens one fresh attempt. Use the newest tab. Check the connection with `oxagent auth chatgpt status`. Signing out removes locally stored tokens and retains the verified registration for the next sign-in on this host.
+
+
+To connect a second host with an existing OxAgent registration for the same
+ChatGPT account and workspace, run `oxagent auth chatgpt status` on the
+authorized host. On the new host, run `oxagent auth chatgpt login --client-id
+<issued-client-id>` with the displayed `oaiapp_…` ID. The browser authorizes
+fresh tokens for the destination host and retains its own host ID. Leave the
+first host signed in and keep its tokens on that host.

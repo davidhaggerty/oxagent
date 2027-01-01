@@ -36,10 +36,11 @@ export function aboutModal(info) {
           <a data-source href="${esc(source)}" target="_blank" rel="noopener noreferrer">Source for this build</a>
         </div>
       </div>
-      <p>Source-available under the OxAgent Public License 1.0.0 (OxPL-1.0),
-        not an open-source license. Use, private changes, and internal deployment
-        are permitted; public distribution is reserved. OxAgent comes without
-        warranty.</p>
+      <p>Source-available under the OxAgent Public License 1.1.0 (OxPL-1.1),
+        not an open-source license. No Anthropic or Claude: Anthropic, PBC receives
+        no license. Do not knowingly use OxAgent to access Claude or other
+        Anthropic services, even through a gateway. Public distribution
+        is reserved. OxAgent comes without warranty.</p>
       <details class="about-project-license about-licenses">
         <summary>OxAgent license</summary>
         <pre class="about-licenses-text">${esc(license.trim())}</pre>

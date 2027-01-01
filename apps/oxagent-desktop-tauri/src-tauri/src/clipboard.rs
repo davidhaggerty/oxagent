@@ -64,16 +64,16 @@ fn write_via(program: &str, args: &[&str], text: &str) -> Result<(), String> {
         .stdin
         .take()
         .ok_or_else(|| format!("{program} has no stdin"))?;
-    stdin
-        .write_all(text.as_bytes())
-        .map_err(|error| format!("could not write to {program}: {error}"))?;
+    // Read exit status before reporting a write error: a writer that exits
+    // non-zero without reading closes the pipe first, and the caller wants
+    // the exit status (and fallback order), not the BrokenPipe race.
+    let written = stdin.write_all(text.as_bytes());
     drop(stdin);
     let status = child
         .wait()
         .map_err(|error| format!("{program} did not exit: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{program} exited with {status}"))
+    if !status.success() {
+        return Err(format!("{program} exited with {status}"));
     }
+    written.map_err(|error| format!("could not write to {program}: {error}"))
 }

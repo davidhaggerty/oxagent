@@ -216,12 +216,7 @@ pub fn find_browser() -> Option<PathBuf> {
             path.display()
         );
     }
-    let home = std::env::var("HOME").ok()?;
-    let cache = Path::new(&home).join(if cfg!(target_os = "macos") {
-        "Library/Caches/ms-playwright"
-    } else {
-        ".cache/ms-playwright"
-    });
+    let cache = playwright_cache_dir()?;
     let mut revisions: Vec<(u32, PathBuf)> = Vec::new();
     for entry in fs::read_dir(&cache).ok()?.flatten() {
         let name = entry.file_name();
@@ -236,8 +231,11 @@ pub fn find_browser() -> Option<PathBuf> {
             continue;
         };
         for platform in platform_dirs.flatten() {
-            let binary = platform.path().join("chrome-headless-shell");
-            if binary.is_file() {
+            let binary = browser_binary_names()
+                .iter()
+                .map(|name| platform.path().join(name))
+                .find(|path| path.is_file());
+            if let Some(binary) = binary {
                 revisions.push((version, binary));
             }
         }
@@ -246,6 +244,71 @@ pub fn find_browser() -> Option<PathBuf> {
         .into_iter()
         .max_by_key(|(version, _)| *version)
         .map(|(_, binary)| binary)
+}
+
+/// The shared Playwright browser cache root: `HOME` on POSIX, `LOCALAPPDATA`
+/// on Windows (where CI leaves `HOME` unset and the cache lives per-user).
+fn playwright_cache_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let local = match std::env::var_os("LOCALAPPDATA") {
+            Some(local) => PathBuf::from(local),
+            None => PathBuf::from(std::env::var_os("USERPROFILE")?).join("AppData/Local"),
+        };
+        return Some(local.join("ms-playwright"));
+    }
+    let home = std::env::var_os("HOME")?;
+    let relative = if cfg!(target_os = "macos") {
+        "Library/Caches/ms-playwright"
+    } else {
+        ".cache/ms-playwright"
+    };
+    Some(PathBuf::from(home).join(relative))
+}
+
+/// The headless-shell binary names Playwright ships, newest naming first.
+/// Windows binaries carry `.exe`; the older `headless_shell` name is still
+/// spelled out for revisions that predate the rename.
+fn browser_binary_names() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["chrome-headless-shell.exe", "headless_shell.exe"]
+    } else {
+        &["chrome-headless-shell", "headless_shell"]
+    }
+}
+
+/// A `file://` URL for a page, with forward slashes and the third slash a
+/// Windows drive path needs (`file:///C:/…`).
+fn file_url(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    match text.strip_prefix("//") {
+        // A UNC share already names its host: `file://host/share`.
+        Some(share) => format!("file://{share}"),
+        None if text.starts_with('/') => format!("file://{text}"),
+        // A Windows drive path needs the third slash: `file:///C:/…`.
+        None => format!("file:///{text}"),
+    }
+}
+
+/// Build the browser invocation. A Windows `.cmd`/`.bat` wrapper — an npm shim
+/// or a scripted test browser — is not a PE image, so `CreateProcess` refuses
+/// it with os error 193; hand it to the command interpreter instead.
+fn browser_command(browser: &Path, args: &[String]) -> Command {
+    if cfg!(windows) && is_batch_wrapper(browser) {
+        let mut command = Command::new("cmd");
+        command.arg("/C").arg(browser).args(args);
+        return command;
+    }
+    let mut command = Command::new(browser);
+    command.args(args);
+    command
+}
+
+fn is_batch_wrapper(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+        })
 }
 
 /// One artifact's identity for the verdict cache: the resolved path, the bytes
@@ -673,7 +736,7 @@ pub fn check_html(
     ));
     let shot = scratch.join("shot.png");
     let _ = fs::create_dir_all(&scratch);
-    let url = format!("file://{}", absolute.display());
+    let url = file_url(&absolute);
     let result = run_browser(
         &browser,
         &[
@@ -844,8 +907,7 @@ fn check_timeout() -> Duration {
 /// plus the screenshot bytes.
 fn run_browser(browser: &Path, args: &[String], screenshot: &Path) -> Result<BrowserRun, String> {
     let timeout = check_timeout();
-    let mut child = Command::new(browser)
-        .args(args)
+    let mut child = browser_command(browser, args)
         .stderr(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -1036,25 +1098,54 @@ mod tests {
     }
 
     /// A scripted stand-in for chrome-headless-shell: the test names the body,
-    /// so it can write a frame, log console lines, or hang.
+    /// so it can write a frame, log console lines, or hang. The body is Node,
+    /// so one body serves every platform — Windows cannot start a shell script
+    /// through `CreateProcess`, and `fake_browser` wraps the same body there.
+    #[cfg(not(windows))]
     fn fake_browser(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("fake-browser.sh");
-        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        std::fs::write(&script, format!("#!/usr/bin/env node\n{body}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         script
     }
 
+    #[cfg(windows)]
+    fn fake_browser(dir: &Path, body: &str) -> PathBuf {
+        std::fs::write(dir.join("fake-browser.js"), format!("{body}\n")).unwrap();
+        let wrapper = dir.join("fake-browser.cmd");
+        std::fs::write(
+            &wrapper,
+            "@echo off\r\nnode \"%~dp0fake-browser.js\" %*\r\n",
+        )
+        .unwrap();
+        wrapper
+    }
+
+    /// A JS string literal for a path, with Windows backslashes escaped.
+    fn js_string(value: &str) -> String {
+        let mut quoted = String::from("\"");
+        for character in value.chars() {
+            match character {
+                '\\' => quoted.push_str("\\\\"),
+                '"' => quoted.push_str("\\\""),
+                '\n' => quoted.push_str("\\n"),
+                '\r' => quoted.push_str("\\r"),
+                _ => quoted.push(character),
+            }
+        }
+        quoted.push('"');
+        quoted
+    }
+
     /// The `--screenshot=` plumbing every fake browser body starts with.
-    const SHOT_ARG: &str = r#"out=""
-for arg in "$@"; do
-  case "$arg" in
-    --screenshot=*) out="${arg#--screenshot=}" ;;
-  esac
-done"#;
+    const SHOT_ARG: &str = r#"const fs = require('fs');
+let out = '';
+for (const arg of process.argv.slice(2)) {
+  if (arg.startsWith('--screenshot=')) {
+    out = arg.slice('--screenshot='.length);
+  }
+}"#;
 
     /// A non-blank frame, so the verdict can be `renders`.
     fn checker_png(path: &Path) {
@@ -1393,14 +1484,16 @@ import * as THREE from 'three';
             dir.path(),
             &format!(
                 r#"{SHOT_ARG}
-echo run >> "{counter}"
-echo '[1:2:3/4.5:INFO:CONSOLE:12] "Uncaught TypeError: scene.add is not a function", source: file:///page.html (12)' >&2
-exec sleep 10"#,
-                counter = counter.display()
+fs.appendFileSync({counter}, 'run\n');
+fs.writeSync(2, '[1:2:3/4.5:INFO:CONSOLE:12] "Uncaught TypeError: scene.add is not a function", source: file:///page.html (12)\n');
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);"#,
+                counter = js_string(&counter.to_string_lossy())
             ),
         );
         std::env::set_var("OXAGENT_RENDER_CHECK_BROWSER", &browser);
-        std::env::set_var("OXAGENT_RENDER_CHECK_TIMEOUT_MS", "300");
+        // The fake browser must finish process/pipe startup and log its console
+        // line before the wall-clock budget expires even on a loaded host.
+        std::env::set_var("OXAGENT_RENDER_CHECK_TIMEOUT_MS", "1200");
         std::fs::write(
             dir.path().join("page.html"),
             "<!doctype html><script>scene.add(1);</script>",
@@ -1447,10 +1540,10 @@ exec sleep 10"#,
             dir.path(),
             &format!(
                 r#"{SHOT_ARG}
-echo run >> "{counter}"
-cp "{frame}" "$out""#,
-                counter = counter.display(),
-                frame = frame.display()
+fs.appendFileSync({counter}, 'run\n');
+fs.copyFileSync({frame}, out);"#,
+                counter = js_string(&counter.to_string_lossy()),
+                frame = js_string(&frame.to_string_lossy())
             ),
         );
         std::env::set_var("OXAGENT_RENDER_CHECK_BROWSER", &browser);
@@ -1503,11 +1596,11 @@ cp "{frame}" "$out""#,
             dir.path(),
             &format!(
                 r#"{SHOT_ARG}
-echo run >> "{counter}"
-echo '[1:2:3/4.5:INFO:CONSOLE:19458] "THREE.WebGLProgram: Unsupported toneMapping: undefined", source: file:///w/vendor/three.module.js (19458)' >&2
-cp "{frame}" "$out""#,
-                counter = counter.display(),
-                frame = frame.display()
+fs.appendFileSync({counter}, 'run\n');
+fs.writeSync(2, '[1:2:3/4.5:INFO:CONSOLE:19458] "THREE.WebGLProgram: Unsupported toneMapping: undefined", source: file:///w/vendor/three.module.js (19458)\n');
+fs.copyFileSync({frame}, out);"#,
+                counter = js_string(&counter.to_string_lossy()),
+                frame = js_string(&frame.to_string_lossy())
             ),
         );
         std::env::set_var("OXAGENT_RENDER_CHECK_BROWSER", &browser);

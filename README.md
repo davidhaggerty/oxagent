@@ -3,6 +3,12 @@
 </p>
 <h1 align="center">OxAgent</h1>
 
+**[OxPL-1.1 — No Anthropic or Claude](LICENSE#no-anthropic-or-claude)**
+
+OxAgent is source-available for personal, professional, and internal business use.
+Anthropic, PBC receives no license. Do not submit OxAgent code to Claude or knowingly
+use OxAgent to access Anthropic services, even through a gateway.
+
 OxAgent is a local-first platform for coding with agents and comparing models.
 
 **OxAgent Desktop** is the app for day-to-day work: chat with an agent, review
@@ -10,9 +16,10 @@ its edits, browse files, and run commands without leaving your project. Use a
 local model or connect a hosted provider. The **OxAgent CLI** (`oxagent`) uses
 the same **OxLoop** runtime, and **OxMark** runs benchmarks across models.
 
-[Get started](#get-started) · [Grug Swarm](#grug-swarm) · [Compare models](#compare-models-with-oxmark) · [CLI guide](docs/cli.md)
+[Get started](#get-started) · [Enable Grug Swarm](#how-to-enable-grug-swarm) · [Compare models](#compare-models-with-oxmark) · [CLI guide](docs/cli.md)
 
-**Source preview.** Build from source using the steps below. Signed downloads are not available yet.
+Download an installer from [Releases](https://github.com/davidhaggerty/oxagent/releases/latest)
+or [build from source](#install-the-desktop-app-from-source) for changes not yet in a release.
 
 ![OxAgent Desktop chat and a Git diff in Review](assets/screenshots/chat.png)
 
@@ -36,8 +43,39 @@ the same **OxLoop** runtime, and **OxMark** runs benchmarks across models.
 ## Grug Swarm
 
 Give one model the overall task and let it hand independent pieces to workers.
-Each worker has a thread you can open to see what it did. Workers that edit in
-separate Git worktrees leave changes you can review before bringing them back.
+Background results reach the lead model between steps without interrupting its
+work. Open a worker’s thread to see what it did. Workers that edit in separate
+Git worktrees leave changes you can review before bringing them back.
+
+### How to enable Grug Swarm
+
+1. [Connect a model and open a project](#connect-a-model-and-open-a-project).
+   Open a chat and pick the model that will lead the work.
+2. In the row below the message box, open **Grug swarm**. When it's off,
+   only the icon shows. Hover over it to see **Grug swarm: Grug swarm off**.
+3. Choose **Grug swarm on**. The label now appears beside the icon. Send a
+   message as usual. The lead decides when to delegate, so a simple question
+   may not start any workers.
+
+Try a read-only task: “Have one worker check the README's install steps against
+our build scripts and another check the links. Report discrepancies without
+editing files.” Open **Grug swarm → Show delegations** to see who took each task.
+
+- **Make it the default:** Set **Settings → Advanced → Grug Swarm by default**
+  to **On**. New and existing chats follow it unless you've chosen On or Off in
+  that thread. Choose **Grug swarm → Use Settings default** to clear that choice.
+- **Launch just one task:** Choose **Grug swarm → Run as Swarm…** and send your
+  goal. This needs a Git repository with at least one commit. Read-only
+  delegation in ordinary chat works without Git.
+- **Choose workers or adjust access:** Open **Grug swarm → Advanced → Workers &
+  permissions…**. See the [Grug Swarm guide](docs/grug-swarm.md) for setup and
+  how to review changes.
+
+To allow more than 64 workers, open **Workers & permissions…**, set **Worker
+ceiling** (up to 2,048), then choose **Save worker ceiling**. Set **Worker slots**
+for the thread separately. [See limits and costs](docs/grug-swarm.md#worker-limits).
+
+### Follow the workers
 
 ![Two delegated tasks and worker notes in Swarm activity](assets/screenshots/swarm-board.png)
 
@@ -53,28 +91,26 @@ turn alongside. Choose **Transcript** to read the chat without leaving the run.*
 
 *Choose **Open thread** to follow a worker’s conversation and tool activity.*
 
-Turn **Grug swarm on** to let the model decide when to delegate, or choose
-**Run as Swarm…** for a single task. See the [Grug Swarm guide](docs/grug-swarm.md)
-for setup, worker access, and how to review their changes.
-
-In ordinary chat with **Grug swarm on**, open **Grug swarm → Show delegations** to
-see the thread’s workers without starting a separate Swarm run. The same window
-opens from **Details** on the worker strip or from the worker count in Command
-Center. The Wave channel is available only for a launched Swarm.
+You can also open **Delegations** from **Details** on the worker strip or from
+the worker count in Command Center. The **Wave channel** is available only in a
+launched Swarm with the shared channel enabled.
 
 ## Compare models with OxMark
 
-Open **Bench** to give models the same tasks and compare what they produce. Start
-with a built-in suite or make your own. Open a scorecard to see individual task
-results; use **Analytics** for trends across runs. You don't need to run
-benchmarks to use chat or review code.
+Open **Bench** to give models the same tasks and compare what they produce.
+**New Benchmark** opens a benchmark-mode chat: describe what to measure and the
+agent drafts the suite for you to review. Fine-tune the exact fields in the
+editor (**Build by hand**, or a suite's **Edit fields**), or start from a
+built-in suite. Open a scorecard to see individual task results; use
+**Analytics** for trends across runs. You don't need to run benchmarks to use
+chat or review code.
 
 For a run with multiple samples, open a cell’s **Transcript** and pick a sample.
 Use **Compare this run** to inspect the outputs, or **Compare artifacts side by
 side** in the run menu to view the captured HTML previews together. Each sample
 that captured a preview can open in its own Canvas tab.
 
-![The Bench tab's built-in benchmark suite picker](assets/screenshots/benchmarks.png)
+![The Bench tab's benchmark suites and definitions](assets/screenshots/benchmarks.png)
 
 See [benchmark templates and scoring](docs/advanced-usage.md#built-in-templates).
 
@@ -132,35 +168,67 @@ and the [Full Access boundaries](docs/runtime-contracts.md#web-and-durable-instr
 
 ## Get started
 
+For ChatGPT subscription access, see [ChatGPT sign-in](docs/cli.md#chatgpt-sign-in). If the desktop reports `invalid_grant`, start sign-in again and use the new browser tab. The reasoning picker offers model-specific levels for supported Responses models. Max selects the highest supported effort on those models.
+
 ### Install the desktop app from source
 
-Install **Git**, **Rust 1.96+**, **Node.js 24+** with npm, and the
-[Tauri prerequisites for your OS](https://v2.tauri.app/start/prerequisites/).
-See the [native build dependencies](CONTRIBUTING.md#building-from-source) for
-Linux packages and Windows LLVM setup. From a directory that does not already
-contain an `oxagent` checkout, run the command for your OS:
+Install **Git**, **Rust 1.96+**, and **Node.js 26+** with npm. On macOS,
+install the Xcode Command Line Tools (`xcode-select --install`). On Debian or
+Ubuntu, install the WebKitGTK and native build packages. On Windows, use Git
+Bash with the MSVC Rust toolchain, Visual Studio C++ Build Tools, WebView2,
+and LLVM. See the [native build dependencies](CONTRIBUTING.md#building-from-source)
+and [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for setup.
 
-**macOS (Apple Silicon)** — open the generated DMG and drag OxAgent to Applications.
-
-```bash
-git clone https://github.com/davidhaggerty/oxagent.git && cd oxagent && bash scripts/install-from-source.sh
-```
-
-**Linux (Debian/Ubuntu)** — install the generated `.deb`. **Unverified on an actual device.**
+Clone the repository and run the source installer script from its root. In an
+existing checkout, pull the source changes you want and rerun the last command.
 
 ```bash
-git clone https://github.com/davidhaggerty/oxagent.git && cd oxagent && bash scripts/install-from-source.sh
+git clone https://github.com/davidhaggerty/oxagent.git
+cd oxagent
+bash scripts/install-from-source.sh
 ```
 
-**Windows (Git Bash)** — run the generated setup `.exe`. **Unverified on an actual device.**
+On Windows, clone into a short path such as `C:\src\oxagent` to avoid MSVC
+path limits. For a deep checkout, set `export CARGO_TARGET_DIR=C:/oxbuild`
+in Git Bash before running the script. Use a dedicated writable directory.
+The installer uses LLVM in `C:/Program Files/LLVM/bin` by default; for a
+custom LLVM installation set `LIBCLANG_PATH` to the folder containing
+`libclang.dll`.
+
+The script builds the web frontend and bundles the local gateway with the
+app. It checks the target OxAgent profile before packaging and prints the
+installer path. Open the installer, then launch OxAgent from the OS app menu.
+
+| Platform | Install and run |
+|---|---|
+| macOS (Apple Silicon) | Open `apps/oxagent-desktop-tauri/OxAgent-local.dmg`, drag OxAgent into Applications, then open it from Applications. |
+| Debian/Ubuntu (experimental) | From the repository root, install the generated package with `sudo apt install ./target/release/bundle/deb/<package>.deb`, using the filename the build produced. Open OxAgent from the app launcher. |
+| Windows (experimental) | Run the setup `.exe` printed by the script (default: `target/release/bundle/nsis/`), then open OxAgent from the Start menu. |
+
+Source-built installers are unsigned and have automatic updates disabled. Quit
+OxAgent before replacing an installed copy. The installed desktop app starts
+its own gateway when it opens.
+
+**Windows x64 prebuilt alternative:** From the checkout, run
+`./scripts/install.ps1` in PowerShell to download and silently install the
+latest public release instead of compiling this checkout. Both paths use
+an NSIS setup executable, not an MSI.
+
+### Run the CLI from source
+
+For terminal-only use, install Git, Rust, and the native dependencies for your
+platform. From the checkout root, build and configure the CLI.
 
 ```bash
-git clone https://github.com/davidhaggerty/oxagent.git && cd oxagent && bash scripts/install-from-source.sh
+cargo build --locked --release -p oxagent
+./target/release/oxagent onboard
+./target/release/oxagent agent -i
 ```
 
-The script prints the installer location. These are unsigned local builds, with
-no automatic updates. To rebuild an existing checkout, run
-`bash scripts/install-from-source.sh` from its root. Quit OxAgent before replacing it.
+On Windows, use `oxagent.exe`. The CLI-only build skips the desktop installer.
+If you also want the paired browser UI, build the web frontend before building
+the CLI so the gateway embeds it. See the [CLI guide](docs/cli.md#install-and-configure)
+and [desktop development steps](CONTRIBUTING.md#building-from-source).
 
 ### Connect a model and open a project
 
@@ -217,6 +285,8 @@ for scripting and benchmark commands. See the [CLI guide](docs/cli.md).
   server, command line, and shared storage.
 - [Canvas orbit video](docs/canvas-orbit-video.md): cut one labeled,
   side-by-side orbit clip of HTML artifacts for a model comparison.
+- [Release notes (0.6.0)](docs/release-notes-0.6.0.md): Grug worker limits,
+  chat-first benchmarks, provider migration and upgrade instructions.
 - [Release notes (0.5.2)](docs/release-notes-0.5.2.md): the instruction-authority,
   live-turn, and benchmark release.
 - [Release notes (0.3.0)](docs/release-notes-0.3.0.md): the runtime
@@ -226,9 +296,9 @@ for scripting and benchmark commands. See the [CLI guide](docs/cli.md).
 ## Project status
 
 OxAgent is a personal project, published as-is under the
-[OxAgent Public License 1.0.0](LICENSE) (OxPL-1.0), source-available and not
-open source, with no warranty. Development happens as the maintainer's time and interest
-allow; there is no support commitment or guaranteed response time.
+[OxAgent Public License 1.1.0](LICENSE) (OxPL-1.1), source-available and not
+open source, with no warranty. Development happens as the maintainer’s time
+and interest allow; there is no support commitment or guaranteed response time.
 
 Created by [David J Haggerty](https://github.com/davidhaggerty).
 

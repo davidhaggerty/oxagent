@@ -99,6 +99,17 @@ export function __forcePhaseForTests(phase, ageMs = 0) {
   voice.phaseSince = Date.now() - ageMs;
 }
 
+/// Tauri's `listen` callbacks receive an Event envelope whose payload sits in
+/// `.payload`; the plugin's own listener channel delivers the payload bare.
+/// Plugin payloads never carry both an `event` name and a `payload` box, so
+/// that pair is the envelope's signature.
+function unwrapEventPayload(value) {
+  if (value && typeof value === "object" && typeof value.event === "string" && "payload" in value) {
+    return value.payload;
+  }
+  return value;
+}
+
 /// Boot wiring — once, desktop only. Every failure here degrades to
 /// "unsupported" (the button still renders; the click toasts honestly)
 /// rather than breaking boot.
@@ -107,16 +118,20 @@ export async function initVoice() {
   voice.initialized = true;
   try {
     const unlisteners = [];
+    // `addPluginListener`'s channel delivers the plugin's payload bare;
+    // Tauri's `listen` delivers an Event envelope (`{event, id, payload}`).
+    // Unwrap the envelope once here so every handler sees the payload.
+    const onEvent = (handler) => (value) => handler(unwrapEventPayload(value));
     const onResult = (payload) => handleResult(payload);
     const onError = (payload) => handleError(payload);
     const onState = (payload) => handleState(payload);
     unlisteners.push(await addPluginListener("stt", "result", onResult));
-    unlisteners.push(await listen("plugin:stt:result", onResult));
+    unlisteners.push(await listen("plugin:stt:result", onEvent(onResult)));
     unlisteners.push(await addPluginListener("stt", "error", onError));
-    unlisteners.push(await listen("plugin:stt:error", onError));
+    unlisteners.push(await listen("plugin:stt:error", onEvent(onError)));
     unlisteners.push(await addPluginListener("stt", "stateChange", onState));
-    unlisteners.push(await listen("plugin:stt:stateChange", onState));
-    unlisteners.push(await listen("stt://download-progress", (event) => handleProgress(event.payload)));
+    unlisteners.push(await listen("plugin:stt:stateChange", onEvent(onState)));
+    unlisteners.push(await listen("stt://download-progress", onEvent(handleProgress)));
     voice.unlisten = () => unlisteners.forEach((fn) => {
       try { fn(); } catch { /* a dead channel must not break teardown */ }
     });

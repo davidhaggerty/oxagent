@@ -35,9 +35,10 @@ struct SwarmSpawnArgs {
     prompt_template: Option<String>,
     #[serde(default)]
     items: Vec<String>,
-    /// Access for every expanded batch child (the explicit form carries it
-    /// per task). Omitted inherits the session's tier, exactly like an omitted
-    /// per-task access.
+    /// Access for every child of this call that does not name its own tier on
+    /// its task — the batch form's shorthand AND the explicit list's default.
+    /// Omitted inherits the session's tier, exactly like an omitted per-task
+    /// access.
     #[serde(default)]
     access: Option<SwarmTaskAccess>,
     /// Interrupted child session ids to resume instead of spawning fresh
@@ -74,12 +75,19 @@ const TEMPLATE_MARKER: &str = "{{item}}";
 /// when the call used the explicit list. Errors name the misuse: the marker
 /// is missing, an item is empty, or both forms arrived in one call.
 fn expand_template_batch(args: &SwarmSpawnArgs) -> Result<Option<Vec<SwarmSpawnTask>>> {
-    let template = args.prompt_template.as_deref().map(str::trim);
+    // Blank is absent: models routinely pad an unused optional string field
+    // with `""`, and the explicit `tasks` form must not fail over that.
+    let template = args
+        .prompt_template
+        .as_deref()
+        .map(str::trim)
+        .filter(|template| !template.is_empty());
     match (template, args.items.is_empty()) {
         (Some(t), false) => {
             if !t.contains(TEMPLATE_MARKER) {
                 return Err(Error::Tool(format!(
-                    "swarm_spawn: prompt_template must contain {TEMPLATE_MARKER} —                      that is where each item is substituted"
+                    "swarm_spawn: prompt_template must contain {TEMPLATE_MARKER} — \
+                     that is where each item is substituted"
                 )));
             }
             if args.items.iter().any(|item| item.trim().is_empty()) {
@@ -98,12 +106,14 @@ fn expand_template_batch(args: &SwarmSpawnArgs) -> Result<Option<Vec<SwarmSpawnT
             Ok(Some(tasks))
         }
         (Some(_), true) => Err(Error::Tool(
-            "swarm_spawn: prompt_template without items — add the items array,              or use the explicit tasks form"
+            "swarm_spawn: prompt_template without items — add the items array, \
+             or use the explicit tasks form"
                 .to_string(),
         )),
         (None, true) => Ok(None),
         (None, false) => Err(Error::Tool(
-            "swarm_spawn: items without prompt_template — the batch form needs              a template containing {{item}}"
+            "swarm_spawn: items without prompt_template — the batch form needs \
+             a template containing {{item}}"
                 .to_string(),
         )),
     }
@@ -198,7 +208,7 @@ impl Tool for SwarmSpawnTool {
                     "access": {
                         "type": "string",
                         "enum": ["workspace_write", "read_only"],
-                        "description": "Batch form only: access for every expanded child (omit to inherit the session tier)."
+                        "description": "Access for every child of this call that does not name its own tier on its task (omit to inherit the session tier)."
                     },
                     "base_ref": {
                         "type": "string",
@@ -249,6 +259,18 @@ impl Tool for SwarmSpawnTool {
                 ));
             }
         }
+        // A top-level `access` is the batch form's shorthand, but a planner
+        // that passes it beside an explicit `tasks` list means the same
+        // thing: every task that did not name its own tier takes it. Dropping
+        // it handed the wave the session's tier instead — asked for
+        // `workspace_write`, got `full_access` (2027-01-01).
+        if let Some(access) = args.access {
+            for task in &mut args.tasks {
+                if task.access.is_none() {
+                    task.access = Some(access);
+                }
+            }
+        }
         // A wave is fresh tasks, resumes, or both — but never empty.
         if args.tasks.is_empty() && args.resume.is_empty() {
             return Err(Error::Tool(
@@ -277,9 +299,10 @@ impl Tool for SwarmSpawnTool {
         let wave_size = args.tasks.len() + args.resume.len();
         if wave_size > run_ctx.worker_count {
             return Err(Error::Tool(format!(
-                "swarm_spawn: {wave_size} task(s)/resume(s) requested but only {} worker \
-                 slot(s) are available. Reduce the count or increase the worker count.",
-                run_ctx.worker_count
+                "swarm_spawn: {wave_size} task(s)/resume(s) requested but this wave has \
+                 only {} worker slot(s). Send at most {} task(s)/resume(s) per wave and \
+                 put the remaining work in another wave with a higher wave_index.",
+                run_ctx.worker_count, run_ctx.worker_count
             )));
         }
         let request = SwarmSpawnRequest {
@@ -303,8 +326,9 @@ impl Tool for SwarmSpawnTool {
                 // carries wave 1's full reports).
                 let wave_index = usize::try_from(args.wave_index.max(0)).unwrap_or(1).max(1);
                 let output = format!(
-                    "{}\n{}",
+                    "{}\n{}{}",
                     launch_banner(wave_index, results.len(), "blocking"),
+                    slot_capacity_line(run_ctx.worker_count),
                     crate::summarize_for_big_brain(&results, wave_index)
                 );
                 let error = results.iter().find_map(result_error);
@@ -317,14 +341,14 @@ impl Tool for SwarmSpawnTool {
             }
             shared::swarm::SwarmSpawnOutcome::Launched { children } => {
                 let mut output = format!(
-                    "{}\nTheir results arrive automatically as system notes as they \
-                     finish — keep working; the run waits for them before it can \
-                     finish.\n",
+                    "{}\n{}Their results arrive automatically as system notes. Keep working or \
+                     yield without a tool call for a bounded wait. No polling needed.\n",
                     launch_banner(
                         usize::try_from(args.wave_index.max(0)).unwrap_or(1).max(1),
                         children.len(),
                         "detached"
-                    )
+                    ),
+                    slot_capacity_line(run_ctx.worker_count)
                 );
                 for child in &children {
                     output.push_str(&format!(
@@ -356,6 +380,13 @@ fn launch_banner(wave_index: usize, children: usize, mode: &str) -> String {
     )
 }
 
+/// The wave's seat budget, stated in every spawn result so the planner plans
+/// the next wave against the real per-wave cap instead of learning it from a
+/// rejected call.
+fn slot_capacity_line(slots: usize) -> String {
+    format!("Wave capacity: {slots} worker slot(s) — at most {slots} task(s)/resume(s) per wave.\n")
+}
+
 fn result_error(result: &GrubRunResult) -> Option<String> {
     result.error.clone().or_else(|| match &result.status {
         GrubRunStatus::Completed => None,
@@ -370,18 +401,9 @@ fn result_error(result: &GrubRunResult) -> Option<String> {
     })
 }
 
-/// `swarm_status` — the pull side of a detached wave (F-SWARM-13).
-///
-/// A background wave reports through the completion stream the runner drains
-/// at iteration boundaries. This tool reads that stream on demand, which is
-/// the "nap and recheck" primitive: `wait_seconds` blocks (bounded) until a
-/// child reports or the wave empties, so a planner that has run out of
-/// independent work can wait deliberately instead of trying to finish and
-/// letting the finalization gate do it implicitly.
-///
-/// Draining is consuming — the updates this call returns will NOT be
-/// re-injected as system notes at the next boundary. That is the deliberate-
-/// poll contract `process_control` already follows: one poll, one copy.
+/// Inspect the detached wave on demand. A timed inspection waits on the
+/// same stream as the final-answer gate. Both consume what they deliver,
+/// so a report never repeats at the next iteration boundary.
 #[derive(Debug, Default)]
 pub struct SwarmStatusTool;
 
@@ -396,15 +418,7 @@ struct SwarmStatusArgs {
     child_index: Option<usize>,
 }
 
-/// The longest one `swarm_status` call may block. It matches the runner's own
-/// finalization wait, so a planner can nap a wave out but a turn is never
-/// parked inside one status call indefinitely.
 const STATUS_WAIT_CAP_SECONDS: u64 = 600;
-
-/// Poll cadence while waiting — the same interval the runner's finalization
-/// gate polls at, so a wave that reports "now" is seen at the same latency
-/// either way.
-const STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[async_trait]
 impl Tool for SwarmStatusTool {
@@ -435,8 +449,8 @@ impl Tool for SwarmStatusTool {
             }),
         )
         .with_short_description(
-            "Recheck children: the roster of every seat (status, clocks, last activity), one \
-             child in full by index, plus freshly finished results.",
+            "Inspect the roster or one child. Consumes fresh updates. No polling needed: \
+             results arrive automatically at boundaries.",
         )
     }
 
@@ -454,27 +468,34 @@ impl Tool for SwarmStatusTool {
         let args: SwarmStatusArgs =
             serde_json::from_value(params).map_err(|e| invalid_params("swarm_status", &e))?;
         let requested = args.wait_seconds.min(STATUS_WAIT_CAP_SECONDS);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(requested);
-        let mut updates = orchestrator.drain_background_updates();
-        let mut in_flight = orchestrator.background_in_flight();
         let started = std::time::Instant::now();
-        while in_flight > 0 && updates.is_empty() && std::time::Instant::now() < deadline {
-            tokio::time::sleep(STATUS_POLL_INTERVAL).await;
-            updates = orchestrator.drain_background_updates();
-            in_flight = orchestrator.background_in_flight();
-        }
+        let updates = if requested == 0 {
+            orchestrator.drain_background_updates()
+        } else {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(requested),
+                orchestrator.wait_background_updates(),
+            )
+            .await
+            .unwrap_or_else(|_| orchestrator.drain_background_updates())
+        };
+        let in_flight = orchestrator.background_in_flight();
         let live_children = orchestrator.live_children();
         let adopted = orchestrator.adopted_children().await;
+        let slots = orchestrator.run_context().worker_count;
         Ok(ToolResult {
             tool_name: self.name().to_string(),
-            output: render_status(
-                in_flight,
-                &updates,
-                &live_children,
-                &adopted,
-                args.child_index,
-                started.elapsed(),
-                requested,
+            output: format!(
+                "Worker slots: {slots} — a wave carries at most {slots} task(s)/resume(s).\n{}",
+                render_status(
+                    in_flight,
+                    &updates,
+                    &live_children,
+                    &adopted,
+                    args.child_index,
+                    started.elapsed(),
+                    requested,
+                )
             ),
             error: None,
             data: None,
@@ -588,18 +609,45 @@ impl Tool for SwarmSteerTool {
                                 .to_string(),
                         )
                     })?;
-                let landed = orchestrator.steer_children(args.child_index, message).await;
-                let output = if landed == 0 {
+                let outcome = orchestrator.steer_children(args.child_index, message).await;
+                // A refusal is not an absent wave: the board is alive and the
+                // note broke a board cap (a planner steer carrying whole task
+                // briefs routinely outgrows the character cap). Reporting
+                // "no live board" here read as a dead wave and cost a live
+                // wave of six children (2027-01-01).
+                if outcome.landed == 0 && !outcome.rejections.is_empty() {
+                    return Err(Error::Tool(format!(
+                        "swarm_steer: the live wave board refused the note — {}. The wave \
+                         is running: a note is capped at {} characters, so post the short \
+                         version and point the children at a file for the detail (a \
+                         rejected note is no reason to stop the wave).",
+                        outcome.rejections.join("; "),
+                        crate::channel::MAX_NOTE_CHARS,
+                    )));
+                }
+                let output = if outcome.landed == 0 {
                     "No live wave board accepted the steer — the wave has finished, or this \
                      run never bound a board. A finished child is redirected by resuming it \
                      (`swarm_spawn { resume: [...] }`), not by a note."
                         .to_string()
-                } else {
+                } else if outcome.rejections.is_empty() {
                     format!(
-                        "Steer posted to {landed} live wave board(s) as the planner, for \
+                        "Steer posted to {} live wave board(s) as the planner, for \
                          {target}. Children read unread notes at their next iteration \
                          boundary; the board is broadcast, so siblings see it too — keep the \
-                         `@child N:` prefix when the instruction is for one worker."
+                         `@child N:` prefix when the instruction is for one worker.",
+                        outcome.landed
+                    )
+                } else {
+                    format!(
+                        "Steer posted to {} live wave board(s) as the planner, for \
+                         {target}. {} board(s) refused it: {}. Children read unread notes \
+                         at their next iteration boundary; the board is broadcast, so \
+                         siblings see it too — keep the `@child N:` prefix when the \
+                         instruction is for one worker.",
+                        outcome.landed,
+                        outcome.rejections.len(),
+                        outcome.rejections.join("; ")
                     )
                 };
                 Ok(ToolResult {
@@ -697,9 +745,8 @@ fn render_status(
     }
     if updates.is_empty() && in_flight > 0 {
         output.push_str(
-            "Nothing has reported yet and those children have not finished. Either keep \
-             working (their results arrive as system notes at the next boundaries) or call \
-             swarm_status again with a longer wait_seconds.\n",
+            "Nothing has reported yet. Keep working or yield without a tool call; \
+             the host waits for results within the remaining budget. No polling needed.\n",
         );
     }
     if !updates.is_empty() {
@@ -1295,7 +1342,8 @@ impl Tool for GrugAgentTool {
                 let output = format!(
                     "Grug agent '{specialist}' (child {child_index}) launched in the \
                      background: its result arrives automatically as a system note when it \
-                     finishes — keep working.\nTask: {task_preview}"
+                     finishes. Keep working or yield without a tool call for a bounded wait. \
+                     No polling needed.\nTask: {task_preview}"
                 );
                 Ok(ToolResult {
                     tool_name: self.name().to_string(),

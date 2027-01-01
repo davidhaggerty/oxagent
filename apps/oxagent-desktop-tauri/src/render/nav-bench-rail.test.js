@@ -178,14 +178,14 @@ describe("bench sidebar rail", () => {
           ...RUN,
           run_id: "run-b",
           label: undefined,
-          target_agents: ["claude4"],
-          task_runs: [{ task_run_id: "c2", task_id: "pagoda", target_agent: "claude4", model: "claude-4", passed: true }],
+          target_agents: ["glm4"],
+          task_runs: [{ task_run_id: "c2", task_id: "pagoda", target_agent: "glm4", model: "glm-4", passed: true }],
         },
       ],
     };
     const node = parse(benchmarkRail());
     const heads = [...node.querySelectorAll(".bench-rail-run-head strong")].map((el) => el.textContent.trim());
-    expect(heads).toEqual(["gpt-5", "claude-4"]);
+    expect(heads).toEqual(["gpt-5", "glm-4"]);
     // The hover names the whole identity, not just the head's word.
     expect(node.querySelector(".bench-rail-run-head strong").getAttribute("title")).toContain("visual");
   });

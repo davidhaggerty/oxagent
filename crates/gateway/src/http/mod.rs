@@ -1,13 +1,13 @@
 //! REST API endpoints for benchmark authoring, runs, scorecards, and native clients.
 //! Also exposes OpenAI-compatible chat endpoints and session-backed runtime controls.
 
-mod benchmark_draft;
 mod benchmarks;
 mod briefing;
 mod canvas;
 mod chatgpt_auth;
 mod command_center;
 mod config_file;
+mod consult_routes;
 mod delegations;
 mod error;
 mod feedback;

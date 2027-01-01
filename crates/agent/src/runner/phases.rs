@@ -1754,7 +1754,7 @@ impl Agent {
                 // Cache-hit accounting (automatic prefix caching — DeepSeek
                 // disk cache, OpenRouter/GLM nested `cached_tokens`):
                 // miss and rate come from the parsed TokenUsage, whose
-                // prompt total is wire-normalized (Messages wire included),
+                // prompt total is wire-normalized,
                 // so the ratio is meaningful — and ≤ 1 — on every
                 // provider. Omitted (null) when the provider reports no
                 // breakdown.
@@ -2462,6 +2462,12 @@ impl Agent {
             return Ok(());
         }
         ctx.holds.delegation_nudged = true;
+        let wave_hint = if ctx.request_allowed_tool_names.contains("swarm_spawn") {
+            ", or put two or more independent chunks in one `swarm_spawn` call so they \
+             run concurrently"
+        } else {
+            ""
+        };
         ctx.llm_messages.push(ChatMessage::text(
             "system",
             format!(
@@ -2469,8 +2475,8 @@ impl Agent {
                  the remaining sweep is self-contained — many files whose results you only \
                  need summarized — hand it to a subagent: `grug_agent` with a \
                  self-contained prompt runs it in a fresh context and keeps those results \
-                 out of yours. If the work depends on this conversation, continue in-context \
-                 and ignore this note."
+                 out of yours{wave_hint}. If the work depends on this conversation, continue \
+                 in-context and ignore this note."
             ),
         ));
         self.push_oxloop_event(
@@ -2675,35 +2681,46 @@ const MAX_MIDRUN_COMPACTIONS: usize = 2;
 /// own separate budget for genuine wall crossings.
 const MAX_FORCED_COMPACTIONS: usize = 8;
 
-/// Drop every non-text content part in place and report how many went. A
-/// message left with one text part becomes plain text again (the shape a
-/// text-only endpoint expects), and one left with none keeps an empty string
-/// rather than an empty parts array.
-pub(crate) fn strip_media_parts(messages: &mut [ChatMessage]) -> usize {
+/// Remove the parts selected by `should_drop`, rebuilding only changed
+/// messages. A text-only survivor becomes a plain string so providers do not
+/// receive an array containing just one text part.
+fn strip_parts(messages: &mut [ChatMessage], should_drop: impl Fn(&ContentPart) -> bool) -> usize {
     let mut dropped = 0;
     for message in messages.iter_mut() {
         let MessageContent::MultiModal(parts) = &message.content else {
             continue;
         };
-        let mut texts: Vec<String> = Vec::new();
+        let before = dropped;
+        let mut retained = Vec::with_capacity(parts.len());
         for part in parts {
-            match part {
-                ContentPart::Text { text } => texts.push(text.clone()),
-                ContentPart::ImageUrl { .. } | ContentPart::InputAudio { .. } => dropped += 1,
+            if should_drop(part) {
+                dropped += 1;
+            } else {
+                retained.push(part.clone());
             }
         }
-        message.content = match texts.len() {
-            0 => MessageContent::Text(String::new()),
-            1 => MessageContent::Text(texts.remove(0)),
-            _ => MessageContent::MultiModal(
-                texts
-                    .into_iter()
-                    .map(|text| ContentPart::Text { text })
-                    .collect(),
-            ),
+        if dropped == before {
+            continue;
+        }
+        message.content = match retained.as_slice() {
+            [] => MessageContent::Text(String::new()),
+            [ContentPart::Text { text }] => MessageContent::Text(text.clone()),
+            _ => MessageContent::MultiModal(retained),
         };
     }
     dropped
+}
+
+/// Drop every non-text content part in place and report how many went.
+pub(crate) fn strip_media_parts(messages: &mut [ChatMessage]) -> usize {
+    strip_parts(messages, |part| !matches!(part, ContentPart::Text { .. }))
+}
+
+/// Drop only `input_audio` parts, preserving every image and text part.
+pub(crate) fn strip_audio_parts(messages: &mut [ChatMessage]) -> usize {
+    strip_parts(messages, |part| {
+        matches!(part, ContentPart::InputAudio { .. })
+    })
 }
 
 /// What the provider call and its recovery ladder decided for one turn.
@@ -2779,6 +2796,35 @@ impl Agent {
                     )
                     .await;
                     return Ok(ProviderCallOutcome::Cancelled);
+                }
+                // An endpoint with no `input_audio` variant (DeepSeek answers
+                // with a 422 naming the unknown variant) still accepts text
+                // and images. Drop only audio so vision stays intact, and
+                // keep the note in context so the model stops asking to hear.
+                if err.is_audio_content_refusal() && ctx.holds.audio_refusals == 0 {
+                    let dropped = strip_audio_parts(ctx.llm_messages);
+                    if dropped > 0 {
+                        ctx.holds.audio_refusals += 1;
+                        ctx.budget.refund();
+                        ctx.llm_messages.push(ChatMessage::text(
+                            "system",
+                            "Audio unavailable: this endpoint rejected the audio input as unsupported. Audio was removed for this run; continue without listening, do not call listen_audio again, and state what you cannot verify.",
+                        ));
+                        self.push_oxloop_event(
+                            ctx.request.session_id,
+                            OxLoopEvent::new(
+                                "oxloop.media.audio_removed_retry",
+                                Some(ctx.iteration),
+                                "Endpoint does not support audio input; retrying without audio",
+                            )
+                            .with_payload(serde_json::json!({
+                                "dropped_parts": dropped,
+                                "provider_message": err.to_string(),
+                            })),
+                        )
+                        .await;
+                        return Ok(ProviderCallOutcome::RetryTurn);
+                    }
                 }
                 // A text-only endpoint answers an `image_url`/`input_audio`
                 // part with a content-type refusal (GLM `1210`). The media
@@ -3512,7 +3558,7 @@ impl Agent {
             ctx.holds.host_probe.note_progress();
         } else {
             let workspace = self.session_workspace(ctx.request.session_id).await;
-            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            let home = std::env::home_dir();
             let samples: Vec<String> = executed_tools
                 .iter()
                 .filter_map(|(tool_call, _, _)| {
@@ -3775,10 +3821,18 @@ impl Agent {
         // the next turn. Gated on `agent.inline_audio` for the same reason the
         // image path is gated on `inline_images` — a model that cannot accept
         // the part must not be handed one.
-        if self.config.agent.inline_audio {
+        // An endpoint that refused audio earlier in this run cannot receive a
+        // later clip either. Keep the surface stable, but refuse to re-upload
+        // and remind the model that listening is unavailable.
+        if self.config.agent.inline_audio && ctx.holds.audio_refusals == 0 {
             if let Some(message) = tool_result_audio_message(&step.tool_results) {
                 ctx.llm_messages.push(message);
             }
+        } else if self.config.agent.inline_audio && tool_results_have_audio(&step.tool_results) {
+            ctx.llm_messages.push(ChatMessage::text(
+                "system",
+                "Audio unavailable: this endpoint cannot accept audio. The clip was not attached; continue without it and state what you cannot verify.",
+            ));
         }
 
         // Wave-note auto-injection (small-model reach): the sibling

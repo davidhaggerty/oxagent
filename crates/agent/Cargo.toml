@@ -50,4 +50,5 @@ git = { path = "../git" }
 
 [dev-dependencies]
 shared = { path = "../shared", features = ["test-support"] }
+tracing-subscriber = { workspace = true }
 tempfile = { workspace = true }

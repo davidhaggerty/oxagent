@@ -3,7 +3,7 @@
 //! workspaces before they land.
 //!
 //! The trailer a commit carries is whatever the model typed into `git commit`
-//! — and model-vendor co-author trailers (`Co-Authored-By: Claude …`) are a
+//! — and model-vendor co-author trailers (`Co-Authored-By: GPT …`) are a
 //! training habit of some models, not anything OxAgent writes. Prose
 //! conventions lose to recency in a long transcript, so the enforcement lives
 //! in git itself: the hook drops model-vendor co-author trailers and, in
@@ -33,14 +33,12 @@ const OXAGENT_TRAILER: &str = "Co-Authored-By: OxAgent <noreply@oxagent.dev>";
 /// Deliberately a denylist, not "strip every co-author trailer" — a human
 /// collaborator's trailer must survive.
 const VENDOR_SIGNATURES: &[&str] = &[
-    "anthropic.com",
     "openai.com",
     "google.com",
     "x.ai",
     "mistral.ai",
     "deepseek.com",
     "moonshot.ai",
-    "Claude",
     "GPT",
     "Gemini",
     "Copilot",
@@ -55,9 +53,12 @@ fn hook_script(mode: CommitAttribution) -> String {
         .map(|signature| signature.replace('.', "\\."))
         .collect::<Vec<_>>()
         .join("|");
+    // Also catch versioned model signatures from unnamed vendors. Keep
+    // ordinary human co-authors, including hosted users' noreply addresses.
+    let vendor_pattern = format!("{vendor_pattern}|[[:digit:]]+[.][[:digit:]]+.*<noreply@");
     let append = match mode {
         CommitAttribution::OxAgent => format!(
-            "git interpret-trailers --if-exists replace --trailer \"{OXAGENT_TRAILER}\" \
+            "git interpret-trailers --if-exists addIfDifferent --trailer \"{OXAGENT_TRAILER}\" \
              --in-place \"$msg\" >/dev/null 2>&1 \\\n  || printf '\\n{OXAGENT_TRAILER}\\n' >> \"$msg\"\n"
         ),
         CommitAttribution::Strip | CommitAttribution::Off => String::new(),
@@ -177,15 +178,69 @@ mod tests {
         std::fs::read_to_string(&msg).unwrap()
     }
 
-    const CLAUDE_TRAILER: &str =
-        "Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>\n";
+    const MODEL_TRAILER: &str = "Co-Authored-By: GPT <noreply@openai.com>\n";
     const HUMAN_TRAILER: &str = "Co-Authored-By: Dana Reviewer <dana@example.com>\n";
 
     #[test]
+    fn versioned_model_trailer_is_stripped_in_both_modes_and_humans_survive() {
+        let model = "Co-Authored-By: Example Model 4.8 (large) <noreply@example.org>\n";
+        let github_human =
+            "Co-Authored-By: Dana Reviewer <12345678+dana@users.noreply.github.com>\n";
+        let numbered_human = "Co-Authored-By: Dana 2.0 Reviewer <dana@example.com>\n";
+        let message = format!("subject\n\n{model}{github_human}{numbered_human}");
+        for mode in [CommitAttribution::Strip, CommitAttribution::OxAgent] {
+            let rewritten = run_hook(mode, &message);
+            assert!(
+                !rewritten.contains("Example Model"),
+                "{mode:?} must strip the versioned model trailer: {rewritten}"
+            );
+            assert!(
+                rewritten.contains("Dana Reviewer <12345678+dana@users.noreply.github.com>"),
+                "{mode:?} must keep a GitHub-noreply human: {rewritten}"
+            );
+            assert!(
+                rewritten.contains("Dana 2.0 Reviewer <dana@example.com>"),
+                "{mode:?} must keep a human whose name contains a number: {rewritten}"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_hook_runs_under_macos_bin_sh_and_bash() {
+        // macOS ships /bin/sh and /bin/bash as Bash 3.2, so the script must
+        // stay POSIX: no bash-4-only syntax, and the trailer pattern rides
+        // sed -E with POSIX character classes rather than GNU-only escapes.
+        let message = format!("subject\n\n{MODEL_TRAILER}{HUMAN_TRAILER}");
+        let mut ran = 0usize;
+        for shell in ["/bin/sh", "/bin/bash"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let msg = dir.path().join("COMMIT_EDITMSG");
+            std::fs::write(&msg, &message).unwrap();
+            let script = dir.path().join("hook");
+            std::fs::write(&script, hook_script(CommitAttribution::Strip)).unwrap();
+            let status = std::process::Command::new(shell)
+                .arg(&script)
+                .arg(&msg)
+                .status()
+                .expect("shell must run");
+            assert!(status.success(), "{shell} must run the hook: {status}");
+            let rewritten = std::fs::read_to_string(&msg).unwrap();
+            assert!(!rewritten.contains("GPT"), "{shell}: {rewritten}");
+            assert!(rewritten.contains("Dana Reviewer"), "{shell}: {rewritten}");
+            ran += 1;
+        }
+        assert!(ran > 0, "no POSIX shell found to run the hook");
+    }
+
+    #[test]
     fn strips_the_model_trailer_and_keeps_the_human_one() {
-        let message = format!("subject\n\nbody\n\n{CLAUDE_TRAILER}{HUMAN_TRAILER}");
+        let message = format!("subject\n\nbody\n\n{MODEL_TRAILER}{HUMAN_TRAILER}");
         let rewritten = run_hook(CommitAttribution::Strip, &message);
-        assert!(!rewritten.contains("Claude"), "{rewritten}");
+        assert!(!rewritten.contains("GPT"), "{rewritten}");
         assert!(rewritten.contains("Dana Reviewer"), "{rewritten}");
         assert!(
             !rewritten.contains("OxAgent"),
@@ -195,9 +250,9 @@ mod tests {
 
     #[test]
     fn oxagent_mode_appends_the_platform_trailer_once() {
-        let message = format!("subject\n\nbody\n\n{CLAUDE_TRAILER}");
+        let message = format!("subject\n\nbody\n\n{MODEL_TRAILER}");
         let rewritten = run_hook(CommitAttribution::OxAgent, &message);
-        assert!(!rewritten.contains("Claude"), "{rewritten}");
+        assert!(!rewritten.contains("GPT"), "{rewritten}");
         assert_eq!(
             rewritten.matches("Co-Authored-By: OxAgent").count(),
             1,
@@ -206,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn oxagent_mode_replaces_an_existing_oxagent_trailer_instead_of_duplicating() {
+    fn oxagent_mode_keeps_a_single_oxagent_trailer_instead_of_duplicating() {
         let message = format!("subject\n\nbody\n\n{OXAGENT_TRAILER}\n");
         let rewritten = run_hook(CommitAttribution::OxAgent, &message);
         assert_eq!(

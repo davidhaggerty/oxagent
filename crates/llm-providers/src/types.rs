@@ -129,7 +129,9 @@ impl AgentConfig {
             // The plan token is accepted by the Responses endpoint only; the
             // constructor refuses any other wire, so the inheritance pins the
             // mode here where a stray save could not undo it.
-            api_mode: if subscription {
+            api_mode: if connection.api_mode == ApiMode::Disabled {
+                ApiMode::Disabled
+            } else if subscription {
                 ApiMode::Responses
             } else {
                 connection.api_mode
@@ -251,8 +253,8 @@ pub struct ProviderConfig {
     pub request_options: BTreeMap<String, serde_json::Value>,
     /// Extra HTTP headers sent with every request to this provider. Values are
     /// literal strings (never secret references — auth stays harness-managed).
-    /// Harness-computed headers (`Authorization` / `x-api-key` /
-    /// `anthropic-version` / `Content-Type`) always win over entries here, so a
+    /// Harness-computed headers (`Authorization` / `Content-Type`) always win
+    /// over entries here, so a
     /// misconfigured map can add routing/attribution headers (`User-Agent`,
     /// `X-Title`, `HTTP-Referer`, tenant headers) but cannot break
     /// authentication or the wire encoding.
@@ -371,31 +373,40 @@ pub enum ApiMode {
     #[default]
     ChatCompletions,
     Responses,
-    Messages,
+    /// A stored transport requiring explicit reconfiguration, never a wire.
+    Disabled,
 }
 
 impl ApiMode {
-    /// Every mode a request body can be built for. A fourth variant lands
+    /// Stored and wire string form: the spelling TOML, the SQLite provider
+    /// tables and the gateway payload all use. `disabled` is a stored state
+    /// that refuses use, never a wire a request can be dispatched on.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "chat_completions",
+            Self::Responses => "responses",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    /// Every mode a request body can be built for. A new wire variant lands
     /// here or [`wire_mode_ordinal`] stops compiling — the mode's protocol
     /// spot for mid-run system text is a decision no constructor default can
     /// make for it.
     #[cfg(test)]
-    pub(crate) const ALL: [ApiMode; 3] = [
-        ApiMode::ChatCompletions,
-        ApiMode::Responses,
-        ApiMode::Messages,
-    ];
+    pub(crate) const ALL: [ApiMode; 2] = [ApiMode::ChatCompletions, ApiMode::Responses];
 }
 
 /// Position of a mode in [`ApiMode::ALL`], as an exhaustive match: adding a
 /// variant without a wire-shape decision fails the build rather than shipping
-/// a mode whose mid-run system text nobody pinned.
+/// a mode whose mid-run system text nobody pinned. Test-only: [`ApiMode::ALL`]
+/// excludes `Disabled`, so its arm is unreachable outside tests.
 #[cfg(test)]
 pub(crate) const fn wire_mode_ordinal(mode: ApiMode) -> usize {
     match mode {
         ApiMode::ChatCompletions => 0,
         ApiMode::Responses => 1,
-        ApiMode::Messages => 2,
+        ApiMode::Disabled => panic!("disabled is not a wire mode"),
     }
 }
 
@@ -485,10 +496,9 @@ pub struct AgentBehaviorConfig {
 impl Default for AgentBehaviorConfig {
     fn default() -> Self {
         Self {
-            // Mirrors `[agent] max_iterations` / `[agent.loop] max_turns`
-            // (default 200) — a profile that omits the key gets the
-            // platform default, not a lower budget.
-            max_iterations: 200,
+            // One "unset" meaning on both the profile and `[agent]`
+            // surfaces. `[agent.loop] max_turns` is a separate ceiling.
+            max_iterations: DEFAULT_MAX_ITERATIONS,
             max_history_window: 40,
             max_tool_output_chars: 4000,
             compact_mode: false,
@@ -580,6 +590,10 @@ mod tests {
             toml::from_str("max_tool_output_chars = 2000\ncompact_mode = true\n").unwrap();
         assert_eq!(behavior.max_iterations, DEFAULT_MAX_ITERATIONS);
         assert_eq!(behavior.max_iterations, 1234);
+        assert_eq!(
+            AgentBehaviorConfig::default().max_iterations,
+            DEFAULT_MAX_ITERATIONS
+        );
     }
 
     #[test]
@@ -670,10 +684,7 @@ mod tests {
 
     #[test]
     fn per_profile_cache_control_breakpoints_key_is_retired() {
-        // The knob was consolidated to the single `[agent.loop]
-        // cache_control_breakpoints` policy: it was never effective at the
-        // profile/connection level (the pool overwrote it at build), so the
-        // per-row keys fail loud instead of silently doing nothing.
+        // Provider and connection schemas reject unsupported cache settings.
         let provider = serde_json::to_string(&inline_provider(
             "https://api.deepseek.com/v1",
             "deepseek-pro",
@@ -909,6 +920,36 @@ model = "deepseek-flash"
             "both profiles share one key via the connection"
         );
     }
+
+    #[test]
+    fn resolve_provider_keeps_a_disabled_connection_disabled() {
+        // Neither the connection's other fields nor a profile-level api_mode
+        // may promote a disabled connection onto a live wire.
+        let mut conns = HashMap::new();
+        conns.insert(
+            "retired".to_string(),
+            ConnectionConfig {
+                name: None,
+                base_url: "https://retired.example/v1".to_string(),
+                api_key_ref: None,
+                auth_mode: AuthMode::ApiKey,
+                reasoning_effort: None,
+                thinking_style: None,
+                provider_type: Some(ProviderType::Cloud),
+                api_mode: ApiMode::Disabled,
+                timeout_seconds: 60,
+                max_retries: 3,
+                request_options: BTreeMap::new(),
+                headers: BTreeMap::new(),
+                secret_configured: false,
+            },
+        );
+        let mut agent = inline_agent("inherited", "some-model");
+        agent.connection = Some("retired".to_string());
+        agent.provider.api_mode = ApiMode::Responses;
+        let resolved = agent.resolve_provider(&conns).unwrap();
+        assert_eq!(resolved.api_mode, ApiMode::Disabled);
+    }
 }
 
 #[cfg(test)]
@@ -920,5 +961,29 @@ mod api_mode_tests {
         for (index, mode) in ApiMode::ALL.iter().enumerate() {
             assert_eq!(wire_mode_ordinal(*mode), index, "{mode:?} is out of step");
         }
+    }
+
+    #[test]
+    fn disabled_is_never_a_wire_mode() {
+        // A wire-mode ordinal is a request-body decision; `disabled` builds no
+        // body, so it is not a member of the wire enumeration.
+        assert!(!ApiMode::ALL.contains(&ApiMode::Disabled));
+    }
+
+    #[test]
+    fn api_mode_storage_names_are_pinned() {
+        for mode in [
+            ApiMode::ChatCompletions,
+            ApiMode::Responses,
+            ApiMode::Disabled,
+        ] {
+            let json = serde_json::to_string(&mode).unwrap();
+            assert_eq!(json, format!("\"{}\"", mode.as_str()));
+            assert_eq!(serde_json::from_str::<ApiMode>(&json).unwrap(), mode);
+        }
+        assert_eq!(ApiMode::Disabled.as_str(), "disabled");
+        // The retired transport's TOML value is lifted by the config loader
+        // before strict deserialization; serde itself does not accept it.
+        assert!(serde_json::from_str::<ApiMode>("\"messages\"").is_err());
     }
 }

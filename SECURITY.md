@@ -1,7 +1,7 @@
 # Security
 
 OxAgent is a personal project, published as-is under the
-[OxAgent Public License 1.0.0](LICENSE) (OxPL-1.0), source-available and not
+[OxAgent Public License 1.1.0](LICENSE) (OxPL-1.1), source-available and not
 open source, with no warranty. Its security controls aim to:
 
 - Keep the local server on this machine by default and require credentials for

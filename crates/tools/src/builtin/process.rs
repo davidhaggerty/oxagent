@@ -112,6 +112,78 @@ fn command_access(command: &str) -> Option<CommandAccess> {
     }
 }
 
+/// Only admit programs without output-file operands. In particular, sort,
+/// uniq, tree, file and find can write via flags or positional arguments.
+const PARALLEL_READ_ONLY_COMMANDS: &[&str] = &[
+    "ls", "cat", "grep", "head", "tail", "wc", "jq", "which", "du", "stat",
+];
+
+/// A subcommand gate alone admits writes such as branch creation, reflog
+/// deletion and diff --output. Keep unfamiliar forms ordered.
+fn parallel_git_read(args: &[String]) -> bool {
+    match args {
+        [command, rest @ ..] if command == "status" => rest.iter().all(|arg| {
+            matches!(
+                arg.as_str(),
+                "-s" | "-b" | "-sb" | "--short" | "--branch" | "--porcelain"
+            )
+        }),
+        [command, action] if command == "worktree" => action == "list",
+        [command] => matches!(command.as_str(), "diff" | "log" | "show" | "ls-files"),
+        _ => false,
+    }
+}
+
+/// Whether this invocation is provably read-only: a pure/read-only command
+/// name, no network escalation, no background launch, and no restricted or
+/// blocked flag. Anything uncertain stays serial.
+fn read_only_invocation(params: &serde_json::Value) -> bool {
+    let Ok(mut params) = serde_json::from_value::<ExecParams>(params.clone()) else {
+        return false;
+    };
+    normalize_exec_params(&mut params);
+    if params.network || params.background {
+        return false;
+    }
+    let (command, args) =
+        shared::command_policy::resolve_env_invocation(&params.command, &params.args);
+    if has_path_separator(command) {
+        return false;
+    }
+    match command_access(command) {
+        Some(CommandAccess::Pure) => command != "date" || args.is_empty(),
+        Some(CommandAccess::WorkspaceReadOnly) => {
+            if command == "git" {
+                return parallel_git_read(args)
+                    && validate_git_args(args).is_ok()
+                    && flags_are_read_only(command, args);
+            }
+            PARALLEL_READ_ONLY_COMMANDS.contains(&command) && flags_are_read_only(command, args)
+        }
+        _ => false,
+    }
+}
+
+/// Whether an argv carries none of the blocked argument patterns and none of
+/// the command's restricted flags (`find -delete`, `grep -f`, `git -c`, …).
+fn flags_are_read_only(command: &str, args: &[String]) -> bool {
+    if args.iter().any(|arg| {
+        BLOCKED_ARG_PATTERNS
+            .iter()
+            .any(|blocked| arg.contains(blocked))
+    }) {
+        return false;
+    }
+    let Some((_, flags)) = RESTRICTED_FLAGS.iter().find(|(name, _)| *name == command) else {
+        return true;
+    };
+    !args.iter().any(|arg| {
+        flags
+            .iter()
+            .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
+    })
+}
+
 /// Commands that are allowed but have restricted dangerous flags.
 /// Maps command name to flags that are explicitly blocked.
 const RESTRICTED_FLAGS: &[(&str, &[&str])] = &[
@@ -1652,6 +1724,10 @@ impl Tool for ProcessExecTool {
         "process_exec"
     }
 
+    fn dispatch_is_parallel_safe(&self, params: &serde_json::Value) -> bool {
+        read_only_invocation(params)
+    }
+
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             "process_exec",
@@ -2211,7 +2287,8 @@ impl Tool for ProcessExecTool {
             } else {
                 ""
             };
-            output = format!("[git working_dir: {cwd:?}{hint}]\n{output}");
+            let cwd_display = crate::builtin::clean_display_path(&cwd);
+            output = format!("[git working_dir: {cwd_display}{hint}]\n{output}");
         }
         if ctx.plan_mode && exit_code.is_some() && crate::builtin::is_sandbox_denial(&output) {
             output.push_str(
@@ -2323,9 +2400,14 @@ async fn launch_background_job(
             "Failed to create background job spool dir: {error}"
         ))
     })?;
+    // The child inherits this handle as stdout/stderr. Windows `append(true)`
+    // opens without `FILE_WRITE_DATA`, which denies the end-of-file seek an
+    // MSYS2/CRT writer performs on stdout, so use plain write access with a
+    // shared cursor (fresh per-job file, duplicated handle for both streams).
     let spool_file = std::fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(true)
         .open(&spool_abs)
         .map_err(|error| Error::Tool(format!("Failed to open background job spool: {error}")))?;
 
@@ -2493,14 +2575,16 @@ mod tests {
     use super::{
         blocked_pattern_error, cargo_recovery_hint, command_exit_code, exec_shape_recovery_hint,
         full_access_audit_warning, masked_path_spellings, masked_state_command_denial,
-        network_denial_hint, normalize_exec_params, parse_commit_summary, traversal_error,
-        validate_command, validate_pr_description_text, validate_pull_request_description,
-        validate_working_dir_with_masks, validate_xcrun_args, CommandAccess, ExecParams,
+        network_denial_hint, normalize_exec_params, parse_commit_summary, read_only_invocation,
+        traversal_error, validate_command, validate_pr_description_text,
+        validate_pull_request_description, validate_working_dir_with_masks, validate_xcrun_args,
+        CommandAccess, ExecParams,
     };
 
     /// The live shape: a credential-store path carried inside a script body,
     /// where no operand check can ever see it.
     #[test]
+    #[cfg(unix)]
     fn masked_command_denial_catches_a_path_hidden_in_a_script_body() {
         let home = std::path::PathBuf::from("/Users/operator");
         let masks = vec![home.join(".oxagent")];
@@ -2522,6 +2606,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn masked_command_denial_catches_home_and_env_spellings() {
         let home = std::path::PathBuf::from("/Users/operator");
         let masks = vec![home.join(".oxagent")];
@@ -2545,6 +2630,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn masked_command_denial_folds_case_like_the_default_macos_filesystem() {
         let home = std::path::PathBuf::from("/Users/operator");
         let masks = vec![home.join(".oxagent")];
@@ -3067,5 +3153,70 @@ Exit code: 101";
         ];
         validate_pull_request_description(repo.path(), &args)
             .expect("the preflight should inspect and accept the complete range");
+    }
+
+    #[test]
+    fn output_capable_commands_stay_serial() {
+        for (command, args) in [
+            ("sort", vec!["-o", "out"]),
+            ("sort", vec!["-roout"]),
+            ("tree", vec!["-o", "out"]),
+            ("find", vec![".", "-fprint", "out"]),
+            ("file", vec!["-C"]),
+            ("uniq", vec!["input", "out"]),
+            ("git", vec!["diff", "--output=out"]),
+            ("date", vec!["-s", "now"]),
+        ] {
+            assert!(
+                !read_only_invocation(&serde_json::json!({"command":command,"args":args})),
+                "{command} {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_invocations_are_parallel_safe_and_writes_stay_serial() {
+        let safe = |params: serde_json::Value| read_only_invocation(&params);
+        assert!(safe(
+            serde_json::json!({"command": "cat", "args": ["Cargo.toml"]})
+        ));
+        assert!(safe(
+            serde_json::json!({"command": "git status", "args": []})
+        ));
+        assert!(safe(
+            serde_json::json!({"command": "git", "args": ["worktree", "list"]})
+        ));
+        assert!(safe(
+            serde_json::json!({"command": "env", "args": ["FOO=1", "cat", "Cargo.toml"]})
+        ));
+        assert!(safe(serde_json::json!({"command": "echo", "args": ["hi"]})));
+        assert!(!safe(
+            serde_json::json!({"command": "git", "args": ["commit", "-m", "x"]})
+        ));
+        assert!(!safe(
+            serde_json::json!({"command": "git", "args": ["-c", "core.fsmonitor=x", "status"]})
+        ));
+        assert!(!safe(
+            serde_json::json!({"command": "python3", "args": ["-c", "print(1)"]})
+        ));
+        assert!(!safe(
+            serde_json::json!({"command": "sqlite3", "args": ["db.sqlite", "select 1"]})
+        ));
+        assert!(!safe(
+            serde_json::json!({"command": "find", "args": [".", "-delete"]})
+        ));
+        assert!(!safe(
+            serde_json::json!({"command": "grep", "args": ["-f", "patterns", "x"]})
+        ));
+        assert!(!safe(
+            serde_json::json!({"command": "ls", "args": [], "network": true})
+        ));
+        assert!(!safe(
+            serde_json::json!({"command": "ls", "args": [], "background": true})
+        ));
+        assert!(!safe(
+            serde_json::json!({"command": "/bin/cat", "args": ["Cargo.toml"]})
+        ));
+        assert!(!safe(serde_json::json!({})));
     }
 }

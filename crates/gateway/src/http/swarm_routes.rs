@@ -64,10 +64,9 @@ pub(super) struct SwarmRunRequest {
     pub agent: Option<String>,
     pub worker_count: Option<usize>,
     pub approval_policy: Option<String>,
-    /// Explicit worker roster — the Small Brain profile ids this swarm may
-    /// delegate to. `None` (or an empty list) means "every configured Small
-    /// Brain". Lets the operator exclude Small Brains from swarm work without
-    /// unconfiguring them.
+    /// Explicit worker roster — the profile ids this swarm may delegate to.
+    /// `None` (or an empty list) means the default pool: every Small-marked
+    /// profile when any exist, else every live profile.
     pub workers: Option<Vec<String>>,
     /// Per-run child sandbox override. Only `"full-access"` is accepted, and
     /// only alongside `approval_policy = "unattended"` — the chat Full Access
@@ -114,11 +113,11 @@ fn session_not_found(session_id: &str) -> Response {
     json_not_found("Session", session_id)
 }
 
-/// The planner failover roster: the primary planner first, then every other
-/// configured Big Brain — name-sorted for determinism, each held to the same
-/// ≥2-iteration rule the primary must pass. Small Brains are never candidates,
-/// and neither is an archived profile: a retired model is not a stand-in for a
-/// live planner.
+/// The planner failover roster: the primary planner first (any profile can
+/// lead), then every other configured Big Brain — the role hint for
+/// planner-capable models — name-sorted for determinism, each held to the
+/// same ≥2-iteration rule the primary must pass. Archived profiles are never
+/// candidates: a retired model is not a stand-in for a live planner.
 pub(super) fn planner_failover_candidates(config: &config::Config, primary: &str) -> Vec<String> {
     let mut failovers: Vec<String> = config
         .multi_agent
@@ -208,12 +207,12 @@ pub(super) async fn run_swarm_goal(
         Ok(config) => config,
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
-    // Resolve the planner. The session's selected agent (or an explicit request
-    // override) is a *chat* preference; swarm planning is a Big-Brain job. When
-    // the resolved agent is missing, stale, or configured as a Small Brain,
-    // fall back to the first configured Big Brain instead of failing the
-    // launch — a Small-Brain chat selection must not make swarm unlaunchable
-    // (the desktop sends whatever agent the session last chatted with).
+    // Resolve the planner. The session's selected agent (or an explicit
+    // request override) is the planner — any configured profile can lead a
+    // swarm; `role` is a preference hint (it seeds failover/Auto defaults),
+    // not a seat gate. When the resolved agent is missing or stale, fall back
+    // to the first non-archived Big Brain (the role hint), else the first
+    // non-archived profile.
     let resolved = match state
         .selected_agent_for_session(&session_id, req.agent.as_deref())
         .await
@@ -221,15 +220,9 @@ pub(super) async fn run_swarm_goal(
         Ok(resolved) => resolved,
         Err(error) => return json_error(StatusCode::BAD_REQUEST, error.to_string()),
     };
-    let big_brain = resolved
+    let planner = resolved
         .as_deref()
-        .filter(|name| {
-            config
-                .multi_agent
-                .agents
-                .get(*name)
-                .is_some_and(|profile| profile.role == runtime::llm_providers::AgentRole::Big)
-        })
+        .filter(|name| config.multi_agent.agents.contains_key(*name))
         .map(str::to_string)
         .or_else(|| {
             // The automatic fallback skips archived profiles; an explicit pick
@@ -244,86 +237,70 @@ pub(super) async fn run_swarm_goal(
                 })
                 .min_by_key(|(name, _)| name.as_str())
                 .map(|(name, _)| name.clone())
+        })
+        .or_else(|| {
+            config
+                .multi_agent
+                .agents
+                .iter()
+                .filter(|(_, profile)| !profile.archived)
+                .min_by_key(|(name, _)| name.as_str())
+                .map(|(name, _)| name.clone())
         });
-    let Some(big_brain) = big_brain else {
+    let Some(planner) = planner else {
         return json_error(
             StatusCode::CONFLICT,
-            "Configure a Big Brain profile before launching a swarm",
+            "Configure a model profile before launching a swarm",
         );
     };
 
-    let Some(big_brain_config) = config.multi_agent.agents.get(&big_brain) else {
+    let Some(planner_config) = config.multi_agent.agents.get(&planner) else {
         return json_error(
             StatusCode::CONFLICT,
             format!(
-                "Selected Big Brain '{}' is not in the saved provider config",
-                big_brain
+                "Selected planner '{}' is not in the saved provider config",
+                planner
             ),
         );
     };
-    if !planner_turn_budget_ok(big_brain_config.behavior.max_iterations) {
+    if !planner_turn_budget_ok(planner_config.behavior.max_iterations) {
         return json_error(
             StatusCode::CONFLICT,
             format!(
-                "Big Brain '{}' has only {} iteration; Grug Swarm needs at least 2 \
+                "Planner '{}' has only {} iteration; Grug Swarm needs at least 2 \
                  (or 0 for no turn limit)",
-                big_brain, big_brain_config.behavior.max_iterations
+                planner, planner_config.behavior.max_iterations
             ),
         );
     }
 
-    // Swarm isolation branches child worktrees from the workspace's HEAD, so
-    // a workspace that isn't a Git repository blocks the swarm. Bootstrap it
-    // here instead of requiring the operator to run `sessions git-bootstrap`
-    // by hand — idempotent (an existing repository is untouched) — and fail
-    // loud with the actionable reason when it can't be prepared.
-    if let Err(error) =
-        runtime::git_bootstrap::ensure_workspace_repository(&state.runtime, &session_id).await
-    {
-        return json_error(
-            StatusCode::CONFLICT,
-            format!("Swarm isolation needs a Git workspace: {error}"),
-        );
-    }
-
-    // Admit the swarm delegation tools into this session's run surface. The
-    // per-session gate (`oxagent.swarm_tools`) holds them out of normal chats'
-    // cached prefixes by default; the launch is the explicit opt-in, stamped
-    // before the supervised run so the planner (and follow-up waves on the
-    // same session) dispatch `swarm_spawn`/`swarm_apply`. Idempotent.
-    if let Err(error) = state
-        .session_service()
-        .set_swarm_tools(&session_id, Some(true))
-        .await
-    {
-        return json_error_message(error);
-    }
-
-    let mut small_brains = config
+    let mut available_workers = config
         .multi_agent
         .agents
         .iter()
         .filter(|(_, profile)| {
             // A retired worker model is not a worker: the pool is what a launch
             // may fan out to, so an archived profile never joins it.
-            !profile.archived && profile.role == runtime::llm_providers::AgentRole::Small
+            !profile.archived
         })
         .map(|(id, profile)| (id.clone(), profile.provider.model.clone()))
         .collect::<Vec<_>>();
-    small_brains.sort_by(|left, right| left.0.cmp(&right.0));
-    if small_brains.is_empty() {
+    available_workers.sort_by(|left, right| left.0.cmp(&right.0));
+    if available_workers.is_empty() {
         return json_error(
             StatusCode::CONFLICT,
-            "No Small Brain is configured. Assign at least one provider the Small Brain role.",
+            "No model profile is available to run workers. Configure at least one model profile.",
         );
     }
     // An explicit worker roster narrows the pool: every entry must name a
-    // configured Small Brain. When the launch omits `workers`, the session's
-    // Grug Agents roster (`oxagent.grug_roster` — the Subagents panel's
+    // configured, non-archived profile — any role (role is a preference hint,
+    // not a roster gate). When the launch omits `workers`, the session's Grug
+    // Agents roster (`oxagent.grug_roster` — the Subagents panel's
     // server-side selection) is the default, so a launch honors the same
-    // eligibility the chat-side `grug_agent` calls see. Stale entries in a
-    // saved roster (profile deleted since) are dropped by the same
-    // validation loop — the roster resolves live, never failing the launch.
+    // eligibility the chat-side `grug_agent` calls see. With neither, the
+    // default is every Small-marked profile when any exist (the hint), else
+    // every live profile (a single-model setup self-delegates).
+    let session_roster = state.session_service().grug_roster(&session_id).await;
     let requested_workers = match req.workers.as_deref().map(|workers| {
         workers
             .iter()
@@ -333,61 +310,85 @@ pub(super) async fn run_swarm_goal(
             .collect::<Vec<_>>()
     }) {
         Some(workers) if !workers.is_empty() => Some(workers),
-        _ => state
-            .session_service()
-            .grug_roster(&session_id)
-            .await
-            .and_then(|roster| roster.workers)
+        _ => session_roster
+            .as_ref()
+            .and_then(|roster| roster.workers.clone())
             .filter(|workers| !workers.is_empty()),
     };
-    if let Some(requested) = requested_workers {
-        let valid: std::collections::BTreeSet<&str> =
-            small_brains.iter().map(|(id, _)| id.as_str()).collect();
-        // Split the invalid entries so a Big Brain on the roster explains
-        // itself (role-filtered feedback, mirroring the grug-roster PATCH).
+    let worker_pool = if let Some(requested) = requested_workers {
+        let valid: std::collections::BTreeSet<&str> = available_workers
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
         let mut rejected = requested
             .iter()
             .filter(|name| !valid.contains(name.as_str()))
             .collect::<Vec<_>>();
         if let Some(bad) = rejected.pop() {
-            let big_hit = config
+            let archived_hit = config
                 .multi_agent
                 .agents
                 .get(bad.as_str())
-                .is_some_and(|profile| profile.role != runtime::llm_providers::AgentRole::Small);
+                .is_some_and(|profile| profile.archived);
             return json_error(
                 StatusCode::BAD_REQUEST,
-                if big_hit {
-                    format!(
-                        "workers entry '{bad}' is configured as a Big Brain — the worker \
-                         roster takes Small Brains only"
-                    )
+                if archived_hit {
+                    format!("workers entry '{bad}' is archived — pick a live profile")
                 } else {
                     format!(
-                        "workers entry '{bad}' is not a configured Small Brain; available: {}",
+                        "workers entry '{bad}' is not a configured model profile; available: {}",
                         valid.iter().copied().collect::<Vec<_>>().join(", ")
                     )
                 },
             );
         }
-        small_brains.retain(|(id, _)| requested.iter().any(|name| name == id));
-        if small_brains.is_empty() {
+        let narrowed = available_workers
+            .iter()
+            .filter(|(id, _)| requested.iter().any(|name| name == id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if narrowed.is_empty() {
             return json_error(
                 StatusCode::BAD_REQUEST,
-                "the session's saved roster names no configured Small Brain; clear it via \
+                "the session's saved roster names no available worker profile; clear it via \
                  PATCH /sessions/:id/grug-roster or pass workers explicitly",
             );
         }
-    }
+        narrowed
+    } else {
+        let smalls =
+            available_workers
+                .iter()
+                .filter(|(id, _)| {
+                    config.multi_agent.agents.get(id).is_some_and(|profile| {
+                        profile.role == runtime::llm_providers::AgentRole::Small
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+        if smalls.is_empty() {
+            available_workers
+        } else {
+            smalls
+        }
+    };
 
     // An explicit worker_count may be 1 — the single-child swarm (Big plans,
     // exactly one worker carries the whole task) measured fastest-and-green
     // on bounded feature work, so it is a first-class shape, not an error.
     // Only the implicit default floors at 2: an unset count means "fan out",
-    // and one slot by accident would serialize every wave.
+    // and one slot by accident would serialize every wave. The implicit
+    // default prefers the session roster's saved worker_count (the UI's
+    // worker-slot dial) over the global `[swarm] default_workers`, so a
+    // launch from a session opens the same width its delegated waves do.
     let worker_count = match req.worker_count {
         Some(count) => count.clamp(1, config.swarm.max_workers as usize),
-        None => (config.swarm.default_workers as usize).clamp(2, config.swarm.max_workers as usize),
+        None => session_roster
+            .as_ref()
+            .and_then(|roster| roster.worker_count)
+            .map(|count| count as usize)
+            .unwrap_or(config.swarm.default_workers as usize)
+            .clamp(2, config.swarm.max_workers as usize),
     };
     let child_channel = config.swarm.child_channel;
     let approval_policy = req
@@ -409,6 +410,99 @@ pub(super) async fn run_swarm_goal(
         );
     }
 
+    // P2a/P2b launch overrides: resolve + gate at the API boundary. Full-access
+    // children require `unattended` — the same composed state the chat Full
+    // Access pill represents — and the pair is rejected otherwise so a stray
+    // sandbox flag can never silently escalate children.
+    let child_sandbox_mode = match req.sandbox_mode.as_deref() {
+        None | Some("") => None,
+        Some("full-access") => {
+            if approval_policy != "unattended" {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "sandbox_mode = full-access requires approval_policy = unattended \
+                     (full-access children skip per-action approvals — both dials or none)",
+                );
+            }
+            Some("full-access".to_string())
+        }
+        Some(other) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("sandbox_mode must be \"full-access\" or omitted, got '{other}'"),
+            );
+        }
+    };
+    let apply_policy = match req.apply_policy.as_deref() {
+        None | Some("") | Some("agent") => "agent".to_string(),
+        Some("manual") => "manual".to_string(),
+        Some("pr") => "pr".to_string(),
+        Some(other) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("apply_policy must be \"agent\", \"manual\", or \"pr\", got '{other}'"),
+            );
+        }
+    };
+
+    // Per-worker thinking (Crew payloads): validate ids against the resolved
+    // roster and levels against the shared enum here, so a typo'd Crew
+    // surfaces at the API boundary instead of silently running children at
+    // their profile defaults. When the launch omits them, the session's Grug
+    // Agents roster supplies its saved levels (the same defaulting rule
+    // `workers` follows above); a stale key resolves to nothing rather than
+    // failing the launch.
+    let worker_reasoning = match req.worker_reasoning.as_ref().filter(|map| !map.is_empty()) {
+        None => match session_roster {
+            Some(roster) => roster
+                .worker_reasoning
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(id, level)| {
+                    shared::ReasoningEffort::parse(&level)
+                        .filter(|_| worker_pool.iter().any(|(roster_id, _)| roster_id == &id))
+                        .map(|effort| (id, effort))
+                })
+                .collect::<std::collections::HashMap<_, _>>(),
+            None => Default::default(),
+        },
+        Some(map) => {
+            let mut parsed = std::collections::HashMap::new();
+            for (id, level) in map {
+                if !worker_pool.iter().any(|(roster_id, _)| roster_id == id) {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        format!("worker_reasoning names '{id}', which is not in the resolved worker roster"),
+                    );
+                }
+                let Some(effort) = shared::ReasoningEffort::parse(level) else {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "worker_reasoning['{id}'] must be one of off|minimal|low|medium|high, got '{level}'"
+                        ),
+                    );
+                };
+                parsed.insert(id.clone(), effort);
+            }
+            parsed
+        }
+    };
+
+    // Swarm isolation branches child worktrees from the workspace's HEAD, so
+    // a workspace that isn't a Git repository blocks the swarm. Bootstrap it
+    // here instead of requiring the operator to run `sessions git-bootstrap`
+    // by hand — idempotent (an existing repository is untouched) — and fail
+    // loud with the actionable reason when it can't be prepared.
+    if let Err(error) =
+        runtime::git_bootstrap::ensure_workspace_repository(&state.runtime, &session_id).await
+    {
+        return json_error(
+            StatusCode::CONFLICT,
+            format!("Swarm isolation needs a Git workspace: {error}"),
+        );
+    }
+
     let run_id = uuid::Uuid::new_v4().to_string();
     let generation = state.runtime.generation();
     let created_at = chrono::Utc::now();
@@ -422,6 +516,20 @@ pub(super) async fn run_swarm_goal(
     };
     if let Err(error) = state.runtime.runs().register(ticket).await {
         return json_error(StatusCode::CONFLICT, error.to_string());
+    }
+
+    // Admit the swarm delegation tools into this session's run surface. The
+    // per-session gate (`oxagent.swarm_tools`) holds them out of normal chats'
+    // cached prefixes by default; the launch is the explicit opt-in, stamped
+    // before the supervised run so the planner (and follow-up waves on the
+    // same session) dispatch `swarm_spawn`/`swarm_apply`. Idempotent.
+    if let Err(error) = state
+        .session_service()
+        .set_swarm_tools(&session_id, Some(true))
+        .await
+    {
+        finish_swarm_supervisor(&state, &run_id, shared::supervisor::RunStatus::Failed).await;
+        return json_error_message(error);
     }
 
     if let Err(error) = state
@@ -441,12 +549,7 @@ pub(super) async fn run_swarm_goal(
         )
         .await
     {
-        let _ = state
-            .runtime
-            .runs()
-            .transition(&run_id, shared::supervisor::RunStatus::Failed)
-            .await;
-        let _ = state.runtime.runs().remove(&run_id).await;
+        finish_swarm_supervisor(&state, &run_id, shared::supervisor::RunStatus::Failed).await;
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
     }
 
@@ -458,7 +561,7 @@ pub(super) async fn run_swarm_goal(
     // demotes profiles that failed a recent launch to the back of the ladder —
     // without it, a dead primary costs its full timeout bill on every launch.
     let (planner_candidates, demoted_planners) =
-        shared::failover::global().order(&planner_failover_candidates(&config, &big_brain));
+        shared::failover::global().order(&planner_failover_candidates(&config, &planner));
     if !demoted_planners.is_empty() {
         tracing::warn!(
             demoted = ?demoted_planners,
@@ -470,7 +573,7 @@ pub(super) async fn run_swarm_goal(
     // Roster honesty (F7): a single-entry roster means every worker runs the
     // same model — say that plainly so the planner scopes task size to a small
     // model's capability, instead of listing a bench it cannot choose from.
-    let roster = planner_roster(&small_brains);
+    let roster = planner_roster(&worker_pool);
     let mut user_message = include_str!("../../../../prompts/swarm-task.md")
         .replace("{roster}", &roster)
         .replace("{worker_count}", &worker_count.to_string())
@@ -513,40 +616,6 @@ pub(super) async fn run_swarm_goal(
             ));
         }
     }
-    // P2a/P2b launch overrides: resolve + gate at the API boundary. Full-access
-    // children require `unattended` — the same composed state the chat Full
-    // Access pill represents — and the pair is rejected otherwise so a stray
-    // sandbox flag can never silently escalate children.
-    let child_sandbox_mode = match req.sandbox_mode.as_deref() {
-        None | Some("") => None,
-        Some("full-access") => {
-            if approval_policy != "unattended" {
-                return json_error(
-                    StatusCode::BAD_REQUEST,
-                    "sandbox_mode = full-access requires approval_policy = unattended \
-                     (full-access children skip per-action approvals — both dials or none)",
-                );
-            }
-            Some("full-access".to_string())
-        }
-        Some(other) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                format!("sandbox_mode must be \"full-access\" or omitted, got '{other}'"),
-            );
-        }
-    };
-    let apply_policy = match req.apply_policy.as_deref() {
-        None | Some("") | Some("agent") => "agent".to_string(),
-        Some("manual") => "manual".to_string(),
-        Some("pr") => "pr".to_string(),
-        Some(other) => {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                format!("apply_policy must be \"agent\", \"manual\", or \"pr\", got '{other}'"),
-            );
-        }
-    };
     if apply_policy == "manual" {
         // Host-owned apply policy (P2b): tell the planner the tool will
         // refuse, so it reports artifacts instead of probing the refusal.
@@ -571,55 +640,11 @@ pub(super) async fn run_swarm_goal(
         );
     }
 
-    // Per-worker thinking (Crew payloads): validate ids against the resolved
-    // roster and levels against the shared enum here, so a typo'd Crew
-    // surfaces at the API boundary instead of silently running children at
-    // their profile defaults. When the launch omits them, the session's Grug
-    // Agents roster supplies its saved levels (the same defaulting rule
-    // `workers` follows above); a stale key resolves to nothing rather than
-    // failing the launch.
-    let worker_reasoning = match req.worker_reasoning.as_ref().filter(|map| !map.is_empty()) {
-        None => match state.session_service().grug_roster(&session_id).await {
-            Some(roster) => roster
-                .worker_reasoning
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|(id, level)| {
-                    shared::ReasoningEffort::parse(&level)
-                        .filter(|_| small_brains.iter().any(|(roster_id, _)| roster_id == &id))
-                        .map(|effort| (id, effort))
-                })
-                .collect::<std::collections::HashMap<_, _>>(),
-            None => Default::default(),
-        },
-        Some(map) => {
-            let mut parsed = std::collections::HashMap::new();
-            for (id, level) in map {
-                if !small_brains.iter().any(|(roster_id, _)| roster_id == id) {
-                    return json_error(
-                        StatusCode::BAD_REQUEST,
-                        format!("worker_reasoning names '{id}', which is not in the resolved worker roster"),
-                    );
-                }
-                let Some(effort) = shared::ReasoningEffort::parse(level) else {
-                    return json_error(
-                        StatusCode::BAD_REQUEST,
-                        format!(
-                            "worker_reasoning['{id}'] must be one of off|minimal|low|medium|high, got '{level}'"
-                        ),
-                    );
-                };
-                parsed.insert(id.clone(), effort);
-            }
-            parsed
-        }
-    };
-
-    let worker_profiles = small_brains
+    let worker_profiles = worker_pool
         .iter()
         .map(|(id, _)| id.clone())
         .collect::<Vec<_>>();
-    let big_brain_for_response = big_brain.clone();
+    let planner_for_response = planner.clone();
     let worker_profiles_for_response = worker_profiles.clone();
     // Sticky planner: when the operator didn't dictate one, the resolved
     // planner is pinned to the session after a successful run so later
@@ -664,9 +689,8 @@ pub(super) async fn run_swarm_goal(
             "session_id": session_id,
             "status": "queued",
             // Echo the resolved planner + worker roster so the client can show
-            // what actually launched (the planner may be a fallback Big Brain
-            // when the session's chat agent is a Small Brain).
-            "planner": big_brain_for_response,
+            // what actually launched.
+            "planner": planner_for_response,
             "workers": worker_profiles_for_response,
         })),
     )
@@ -864,6 +888,7 @@ async fn run_swarm_goal_supervised(
                         Some(candidate),
                         sink.clone(),
                         bindings.clone(),
+                        runtime::agent::AgentSeat::Planner,
                     )
                     .await;
                 match attempt {
@@ -1166,7 +1191,7 @@ pub(super) fn swarm_completion_error(
 ) -> Option<String> {
     if response.tokens_used.is_none() {
         return Some(
-            "The Big Brain exhausted its iteration budget before completing the swarm. Increase its Iterations setting and retry."
+            "The planner exhausted its iteration budget before completing the swarm. Increase its Iterations setting and retry."
                 .to_string(),
         );
     }
@@ -1185,7 +1210,7 @@ pub(super) fn swarm_completion_error(
             return None;
         }
         return Some(
-            "The Big Brain completed without delegating any work. Choose a tool-capable Big Brain and retry."
+            "The planner completed without delegating any work. Choose a tool-capable model profile and retry."
                 .to_string(),
         );
     }
@@ -1347,13 +1372,13 @@ pub(super) fn swarm_event_for_session(
 /// The planner prompt's roster block. A single-entry roster collapses to a
 /// plain "all workers run X" line (roster honesty — the planner has no bench
 /// to choose from and should scope task size accordingly); multiple entries
-/// list one line per Small Brain profile.
-fn planner_roster(small_brains: &[(String, String)]) -> String {
-    if small_brains.len() == 1 {
-        let (id, model) = &small_brains[0];
+/// list one line per worker profile.
+fn planner_roster(worker_pool: &[(String, String)]) -> String {
+    if worker_pool.len() == 1 {
+        let (id, model) = &worker_pool[0];
         format!("All workers run {} using model {}", id, model)
     } else {
-        small_brains
+        worker_pool
             .iter()
             .map(|(id, model)| format!("- {} using model {}", id, model))
             .collect::<Vec<_>>()
@@ -1458,6 +1483,99 @@ pub(super) async fn swarm_progress_stream(
         .into_response()
 }
 
+fn is_terminal_swarm_run_status(status: &str) -> bool {
+    matches!(status, "completed" | "failed" | "cancelled" | "interrupted")
+}
+
+/// Build the same `swarm.completed` wire payload the live terminal mapper
+/// emits, using the durable row as the source of truth. A late subscriber
+/// (or one attaching while the terminal transition commits) gets one valid
+/// terminal frame instead of waiting forever for an event that already fired.
+fn durable_terminal_event(
+    session_id: &str,
+    run_id: &str,
+    status: &str,
+    result_json: Option<&str>,
+    error: Option<&str>,
+) -> Event {
+    let result = result_json.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
+    let tokens_used = result
+        .as_ref()
+        .and_then(|value| value.get("tokens_used"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let duration_ms = result
+        .as_ref()
+        .and_then(|value| value.get("duration_ms"))
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let payload = serde_json::json!({
+        "session_id": session_id,
+        "swarm_run_id": run_id,
+        "status": status,
+        "tokens_used": tokens_used,
+        "duration_ms": duration_ms,
+        "error": error,
+    });
+    Event::default()
+        .event(crate::protocol::events::SWARM_COMPLETED)
+        .data(serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string()))
+}
+
+fn swarm_run_event_response(
+    bus: tokio::sync::broadcast::Receiver<std::sync::Arc<crate::event_bus::BusEvent>>,
+    session: String,
+    run: String,
+    terminal: Option<Event>,
+) -> Response {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+    if let Some(terminal) = terminal {
+        tokio::spawn(async move {
+            let _ = tx.send(Ok(terminal)).await;
+        });
+    } else {
+        let mut bus = bus;
+        tokio::spawn(async move {
+            loop {
+                // Lagged (the shared ring wrapped while this subscriber was
+                // slow) must not end the stream: skipped events are lost, but
+                // the connection stays live and everything after still flows —
+                // a dropped token delta self-heals from the persisted transcript
+                // at finalize, a dead stream does not.
+                let message = match bus.recv().await {
+                    Ok(message) => message,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(skipped, session_id = %session, "event stream lagged; skipped events lost, stream continues");
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                let Some(is_terminal) = swarm_event_for_run(&message.message, &session, &run)
+                else {
+                    continue;
+                };
+                let event = message.event();
+                // Pre-serialized by the publisher — see crate::event_bus.
+                if tx
+                    .send(Ok(Event::default()
+                        .event(event.name.as_str())
+                        .data(&message.data_json)))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                if is_terminal {
+                    break;
+                }
+            }
+        });
+    }
+    Sse::new(ReceiverStream::new(rx))
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
 pub(super) async fn swarm_run_events_stream(
     State(state): State<TransportState>,
     Path((session_id, run_id)): Path<(String, String)>,
@@ -1465,57 +1583,30 @@ pub(super) async fn swarm_run_events_stream(
     if !state.runtime.sessions().exists(&session_id).await {
         return session_not_found(&session_id);
     }
-    match state.runtime.durable_runs().swarm_run(&run_id).await {
-        Ok(Some(row)) if row.session_id == session_id => {}
+    // Subscribe before the durable snapshot: an event emitted while we read
+    // the row is buffered for the live loop, and an already terminal row
+    // supplies its own terminal frame when no live listener caught it.
+    let bus = state.event_tx.subscribe();
+    let row = match state.runtime.durable_runs().swarm_run(&run_id).await {
+        Ok(Some(row)) if row.session_id == session_id => row,
         Ok(_) => return json_not_found("Swarm run", &run_id),
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
-
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
-    let mut bus = state.event_tx.subscribe();
-    let session = session_id.clone();
-    let run = run_id.clone();
-    tokio::spawn(async move {
-        loop {
-            // Lagged (the shared ring wrapped while this subscriber was
-            // slow) must not end the stream: skipped events are lost, but
-            // the connection stays live and everything after still flows —
-            // a dropped token delta self-heals from the persisted transcript
-            // at finalize, a dead stream does not.
-            let message = match bus.recv().await {
-                Ok(message) => message,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(skipped, session_id = %session, "event stream lagged; skipped events lost, stream continues");
-                    continue;
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            };
-            let Some(terminal) = swarm_event_for_run(&message.message, &session, &run) else {
-                continue;
-            };
-            let event = message.event();
-            // Pre-serialized by the publisher — see crate::event_bus.
-            if tx
-                .send(Ok(Event::default()
-                    .event(event.name.as_str())
-                    .data(&message.data_json)))
-                .await
-                .is_err()
-            {
-                break;
-            }
-            if terminal {
-                break;
-            }
-        }
+    };
+    let terminal = is_terminal_swarm_run_status(&row.status).then(|| {
+        durable_terminal_event(
+            &session_id,
+            &run_id,
+            &row.status,
+            row.result_json.as_deref(),
+            row.error.as_deref(),
+        )
     });
-    Sse::new(ReceiverStream::new(rx))
-        .keep_alive(KeepAlive::default())
-        .into_response()
+    swarm_run_event_response(bus, session_id, run_id, terminal)
 }
 
 fn swarm_settings_payload(swarm: &config::SwarmConfig) -> serde_json::Value {
     serde_json::json!({
+        "default_on": swarm.default_on,
         "default_workers": swarm.default_workers,
         "max_workers": swarm.max_workers,
         "default_approval_policy": match swarm.default_approval_policy {
@@ -1528,6 +1619,7 @@ fn swarm_settings_payload(swarm: &config::SwarmConfig) -> serde_json::Value {
         // `null` = the child follows its worker profile's own budget (the
         // model's number); a number is the operator's override.
         "max_iterations": swarm.max_iterations,
+        "max_waves": swarm.max_waves,
         "child_wall_clock_seconds": swarm.child_wall_clock_seconds,
         "wave_retention": swarm.wave_retention,
         "planner_probe": swarm.planner_probe,
@@ -1547,6 +1639,7 @@ pub(super) async fn get_swarm_settings(State(state): State<TransportState>) -> R
 
 #[derive(Debug, Deserialize)]
 pub(super) struct SwarmSettingsRequest {
+    default_on: Option<bool>,
     default_workers: Option<u32>,
     max_workers: Option<u32>,
     default_approval_policy: Option<String>,
@@ -1554,6 +1647,7 @@ pub(super) struct SwarmSettingsRequest {
     child_channel: Option<bool>,
     /// `0` clears the override (back to the model's own budget).
     max_iterations: Option<u64>,
+    max_waves: Option<usize>,
     child_wall_clock_seconds: Option<u64>,
     wave_retention: Option<usize>,
     planner_probe: Option<bool>,
@@ -1571,6 +1665,9 @@ pub(super) async fn update_swarm_settings(
         Ok(config) => config,
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
+    if let Some(value) = req.default_on {
+        config.swarm.default_on = value;
+    }
     if let Some(value) = req.default_workers {
         config.swarm.default_workers = value;
     }
@@ -1603,6 +1700,9 @@ pub(super) async fn update_swarm_settings(
     // the dial's empty state is "let the model's own budget decide".
     if let Some(value) = req.max_iterations {
         config.swarm.max_iterations = (value > 0).then_some(value);
+    }
+    if let Some(value) = req.max_waves {
+        config.swarm.max_waves = value;
     }
     if let Some(value) = req.child_wall_clock_seconds {
         config.swarm.child_wall_clock_seconds = value;

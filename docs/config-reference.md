@@ -97,7 +97,7 @@ off — one queued behind a live run fires as soon as that run clears.
 | --- | --- | --- |
 | `model` | `"auto"` | Model for the default agent. |
 | `workspace` | — | Absolute scratch root. |
-| `memory_path` | `db/memory.db` | SQLite database path (relative to the config dir). |
+| `memory_path` | `~/.oxagent/memory.db` | SQLite database path (home dir; temp-dir fallback when no home). A configured relative path resolves against `agent.workspace`, not the config dir. |
 | `max_iterations` | `1234` | Turn ceiling for the **default** agent. |
 | `temperature` | `1.0` when omitted | `0.0` is the agentic-coding norm. |
 | `max_history_window` | `40` | Messages replayed to the model. |
@@ -128,11 +128,12 @@ long chats.
 | Key | Default | Notes |
 | --- | --- | --- |
 | `max_turns` | `200` | Loop budget an unprofiled run is built with. |
+| `parallel_tool_call_width` | `4` | Concurrent independent reads per batch (1–4). Set to 1 for serial execution. Writes and uncertain commands run separately in order. Scored cells use 1. |
 | `max_turn_seconds` | `1800` | Longest a model turn may go with **no model output**: every chunk that carries text, reasoning, or a tool call re-arms it, and local profiles get a ×3 base. A turn that keeps generating is never cut; only silence fails the attempt. |
 | `turn_text_char_cap` | `1000000` | Retained UTF-8 bytes per answer or reasoning field. `0` uses the 8,000,000-byte host ceiling; other values must not exceed it. |
 | `persona` | unset | Name of an operator persona injected as tier zero. |
 | `post_run_hook` | unset | Sandboxed command after every terminal run. |
-| `compression_threshold` | `0.5` | Prompt-pressure ratio that triggers compaction. |
+| `compression_threshold` | `0.8` | Prompt-pressure ratio that triggers compaction. |
 | `protect_last_n` | `20` | Messages compaction never cuts. |
 | `compaction_strategy` | `"llm"` | `llm`, `preview`, or `archive`. |
 | `compaction_archive_retention` | `5` | Archives kept per session (`0` = unbounded). |
@@ -280,12 +281,21 @@ here. Every request also carries a default `User-Agent: oxagent/<version>` (a
 missing UA reads as a bot to Cloudflare-fronted gateways) — override it
 per-connection if the endpoint demands a specific client identity.
 
-`reasoning_effort` (`off|minimal|low|medium|high`, unset = nothing is sent) and
-`thinking_style` (`glm_toggle|qwen_toggle|deepseek_model|openrouter_effort|effort|messages_budget|none`)
-control outbound thinking. `thinking_style` pins the wire dialect instead of
+`reasoning_effort` (`off|minimal|low|medium|high|max`, unset = nothing is sent)
+and the optional pin `thinking_style`
+(`glm_toggle|glm_effort|qwen_toggle|deepseek_thinking|numeric_effort|deepseek_model|openrouter_effort|effort|responses_effort|none`)
+control outbound thinking. `api_mode` selects the wire: `chat_completions`
+(default) or `responses`. `disabled` is the stored state of a retired transport
+and refuses every request until you select one of those two wires. Retired
+`api_mode = "messages"` and `thinking_style = "messages_budget"` values are
+never honored — see [retired keys](#retired-keys). `thinking_style` pins the
+wire dialect instead of
 auto-detecting it from the endpoint host or model prefix; both can also be set
 at connection level as the per-endpoint default, and the profile value wins when
-it contributes its own.
+it contributes its own. The desktop profile form's Thinking style select shows
+Auto first — labelled with the dialect detection resolved to — then Off, then
+the endpoint's own dialect family; the remaining provider dialects sit in a
+second group.
 
 `behavior.context_window_tokens` overrides the token budget the pressure meter
 and compaction use. Unset → resolved from the built-in model catalog (e.g.
@@ -411,15 +421,27 @@ admitted by `sandbox_read_roots`, not by a prefix entry.
 
 ## `[swarm]`
 
-Grug Swarm: a Big Brain delegates to small-Brain children on isolated git
-worktrees via the `delegate` and `swarm_investigate` tools. All fields optional;
-defaults shown in [`oxagent.toml`](../oxagent.toml).
+[Grug Swarm](grug-swarm.md#start-a-swarm) is available by default, but ordinary
+chats start with delegation off. To allow delegation by default, set these
+keys in the existing `[swarm]` section of your active `config.toml`:
+
+```toml
+[swarm]
+enabled = true
+default_on = true
+```
+
+The lead model still decides whether to use a worker (`grug_agent`) or a
+batch (`swarm_spawn`). This does not grant write access.
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `default_workers` | `3` | Worker slots a launched swarm opens (3-up sweet spot). |
-| `max_workers` | `64` | Hard ceiling; per-run `worker_count` clamps to it. |
-| `max_iterations` | unset | Per-child iteration cap; unset inherits the parent ceiling. |
+| `enabled` | `true` | Makes Grug Swarm available on the gateway. When false, neither the chat default nor a thread choice can enable delegation. |
+| `default_on` | `false` | Allow delegation in new and existing ordinary chats unless the thread has an explicit On or Off choice. Settings → Advanced → Grug Swarm by default. Does not enable a disabled swarm subsystem, launch workers or change permissions. |
+| `default_workers` | `3` | Worker slots a launched swarm opens (3-up sweet spot); the session roster's `worker_count` overrides it for that session's launches and delegated waves. An explicit `worker_count` may also be 1 (single-worker swarm); only the implicit default floors at 2. |
+| `max_workers` | `64` | Gateway ceiling from `default_workers` to 2048. Set [Worker ceiling](grug-swarm.md#worker-limits) in the desktop app; thread slots are separate. |
+| `max_iterations` | unset | Per-child iteration cap, resolved launches-first: this override → the worker profile's own `max_iterations` → the spawning session's turn ceiling. The UI's 0 clears the override (it is not "unlimited"); config rejects `max_iterations = 0` when set. |
+| `max_waves` | `64` | Cap on numbered waves a single swarm run may fan out; `> 0` validated (a large value effectively unbinds). The planner is told the budget, and a wave past it is refused. Editable in Swarm settings. |
 | `max_total_tokens` | unset | Run-wide budget across planner + children. |
 | `max_task_chars` | `8000` | Char cap per child task body; bounds `[200, 100000]`. |
 | `preserve_worktrees` | `false` | Keep child worktrees after a run. |
@@ -457,8 +479,14 @@ instructions = """Be fast. Report file paths and line-level facts."""
 ### Big/small roles and the 3-up roster
 
 Agent role is set per profile under `multi_agent.agents.<name>`; it defaults to
-`big`, so existing profiles stay Big Brains. Mark a fast local model `small` to
-use it as a Grug worker:
+`big`. The role is a preference hint, not a gate: any configured profile can
+lead a swarm and any live profile can work as a child. `small` seeds the
+default worker crew (falling back to every live profile when no profile is
+marked small), the planner failover reserve prefers `big`, and Auto
+routing/consult use the mark to pick lanes. Switch it from the brain mark in
+the model picker, the provider list, or the Grug Swarm **Workers** panel (`PATCH
+…/providers/:id/role`). Mark a fast local model `small` to seed it as a default
+Grug worker:
 
 ```toml
 [multi_agent.agents.grug-fast]
@@ -501,11 +529,12 @@ context_window_tokens = 128000   # ling's window; keeps the pressure meter hones
 ## `[consult]`
 
 A Small Brain working a long task can call the `consult` tool to reach up to a
-Big Brain mid-turn. Inert until both a Big and a Small brain are configured.
+Big Brain mid-turn. Off by default and opt-in; even when enabled it stays inert
+until both a Big and a Small brain are configured.
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `enabled` | `true` | The single Consult off-switch. |
+| `enabled` | `false` | The single Consult on/off switch (Settings → Advanced → Consult). |
 | `big_brain_access` | `"read_only"` | `read_only` or `workspace_write`. |
 | `max_iterations` | `24` | Per-consult iteration cap. |
 | `max_turn_seconds` | `600` | Per-consult wall clock. |
@@ -726,6 +755,24 @@ board sorts and folds rows, never what a thread is doing.
 
 The row still names the state it is in; only the shout goes. Nothing is stopped
 or parked by this.
+
+## Retired keys
+
+A retired key never breaks a boot: the loader lifts it in memory with a
+warning and leaves your file untouched, and `oxagent config migrate` parks it
+under `[legacy]` with a comment naming the retirement (`--prune-legacy` is the
+explicit cleanup). Nothing reads a retired key — it is never honored as if it
+still worked. See [configuration
+migration](runtime-contracts.md#deployment-preflight-and-compatibility-migration)
+for the deployment preflight.
+
+Retired with the messages-transport removal:
+
+| Key | Retirement |
+| --- | --- |
+| `[agent.loop] cache_control_breakpoints` | The setting is unused; supported transports manage prompt caching without explicit breakpoints. |
+| `api_mode = "messages"` (profile or connection) | The transport is disabled: the value becomes `disabled`, which refuses use until you select a supported provider. |
+| `thinking_style = "messages_budget"` (profile or connection) | Retired thinking style; the profile inherits its provider default. |
 
 ## Where the code lives
 

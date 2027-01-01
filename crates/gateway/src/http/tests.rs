@@ -34,7 +34,13 @@ fn new_temp_test_workspace(prefix: &str) -> TempArtifact {
 /// file later, from a path it was handed at construction, so no guard owns it:
 /// it is swept, not dropped.
 fn new_temp_test_config_path(prefix: &str) -> PathBuf {
-    TempArtifact::unowned_path(prefix, ".toml")
+    // `benchmark_artifacts_root` is `config_dir.parent()/oxagent-artifacts`, so the
+    // config sits two levels below temp_dir: directly in `/tmp` on Linux that puts
+    // the artifacts root at `/oxagent-artifacts`, which CI cannot write.
+    let dir = TempArtifact::unowned_path(prefix, "");
+    let config_dir = dir.join("config");
+    std::fs::create_dir_all(&config_dir).expect("test config dir");
+    config_dir.join("config.toml")
 }
 
 /// Suite artifact path that must stay uncreated until the test's own step.
@@ -1068,7 +1074,10 @@ async fn clear_route_truncates_the_transcript_only() {
         .runtime
         .store()
         .update_session_metadata(&session_id, |meta| {
-            shared::types::apply_project_root(meta, Some("/tmp"));
+            shared::types::apply_project_root(
+                meta,
+                Some(std::env::temp_dir().to_string_lossy().as_ref()),
+            );
         })
         .await
         .unwrap();
@@ -1422,7 +1431,7 @@ async fn test_guarded_cancel_quiesces_a_run_blocked_in_a_tool() {
             sandbox_read_only: false,
         };
         async move {
-            let error = agent
+            let answer = agent
                 .process_message_with_bindings(
                     session_id,
                     "Call the barrier tool.",
@@ -1432,11 +1441,12 @@ async fn test_guarded_cancel_quiesces_a_run_blocked_in_a_tool() {
                     None,
                 )
                 .await
-                .expect_err("the runner must surface cancellation from the tool boundary");
+                .expect("a cancelled run answers as cancelled, not as an error");
             assert!(
-                matches!(error, Error::Agent(message) if message.starts_with(
-                    "Run cancelled during the quiescence_barrier tool call"
-                ))
+                answer
+                    .content
+                    .starts_with("Cancelled during tool execution"),
+                "the runner must surface cancellation from the tool boundary: {answer:?}"
             );
             runs.transition(&bindings.run_id, RunStatus::Cancelled)
                 .await
@@ -1562,8 +1572,9 @@ async fn assert_requested_base_and_guarded_stop(write_artifact: bool) {
     use std::time::Duration;
 
     let (state, _, workspace) = make_test_state_with_responses(Vec::new()).await;
-    let repo = workspace.join("checkout");
-    std::fs::create_dir(&repo).unwrap();
+    // Keep Git's linked-worktree admin paths short on Windows.
+    let checkout = tempfile::tempdir().unwrap();
+    let repo = checkout.path().to_path_buf();
     runtime::git::ensure_repository(&repo).await.unwrap();
     let git = |cwd: &Path, args: &[&str]| {
         let out = std::process::Command::new("git")
@@ -1574,6 +1585,8 @@ async fn assert_requested_base_and_guarded_stop(write_artifact: bool) {
         assert!(out.status.success(), "{args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    git(&repo, &["config", "commit.gpgsign", "false"]);
     git(&repo, &["tag", "requested"]);
     git(
         &repo,
@@ -1621,7 +1634,7 @@ async fn assert_requested_base_and_guarded_stop(write_artifact: bool) {
         health_checks: AtomicUsize::new(0),
     }, Arc::clone(&park)).park_first_n(2));
     let mut config = config::Config::default();
-    config.agent.workspace = repo.canonicalize().unwrap();
+    config.agent.workspace = runtime::git::strip_verbatim_prefix(&repo.canonicalize().unwrap());
     let pool = Arc::new(
         AgentPool::from_test_provider(Arc::new(config), memory.clone(), provider.clone())
             .await
@@ -1727,9 +1740,13 @@ async fn assert_requested_base_and_guarded_stop(write_artifact: bool) {
         .unwrap()
         .expect("receipt for exact execution id");
     if write_artifact {
-        let artifact_ref = receipt.metadata["artifact_ref"]
-            .as_str()
-            .expect("cancelled seat's artifact must be retrievable by exact execution id");
+        let artifact_ref = receipt.metadata["artifact_ref"].as_str().unwrap_or_else(|| {
+            panic!(
+                "cancelled seat's artifact must be retrievable by exact execution id; receipt metadata: {}, refs: {}, wave: {result:?}",
+                receipt.metadata,
+                git(&repo, &["for-each-ref", "refs/oxagent/swarm/"])
+            )
+        });
         assert_eq!(receipt.metadata["integration_state"], "pending_review");
         assert_eq!(receipt.base_revision.as_deref(), Some(requested.as_str()));
         assert_eq!(
@@ -2905,7 +2922,7 @@ async fn test_benchmark_run_completes_with_failed_tasks_when_provider_errors() {
     let mut stored = None;
     let in_flight: Arc<tokio::sync::Mutex<std::collections::HashSet<String>>> =
         Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::new()));
-    for _ in 0..50 {
+    for _ in 0..600 {
         // The HTTP handler only seeds the queued run; the worker drains it.
         // Drive one drain tick per poll so the spawned execution makes
         // progress (mirroring the runtime-owned queue worker's loop).
@@ -3317,8 +3334,8 @@ async fn agent_settings_round_trips_projects_root_and_rejects_relative_paths() {
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     // Both paths are absolute and distinct knobs: scratch workspace vs the
     // parent a new project folder is created under.
-    assert!(json["projects_root"].as_str().unwrap().starts_with('/'));
-    assert!(json["workspace"].as_str().unwrap().starts_with('/'));
+    assert!(std::path::Path::new(json["projects_root"].as_str().unwrap()).is_absolute());
+    assert!(std::path::Path::new(json["workspace"].as_str().unwrap()).is_absolute());
 
     // A relative root would resolve against the gateway's launch directory.
     let response = send_request(
@@ -3332,13 +3349,15 @@ async fn agent_settings_round_trips_projects_root_and_rejects_relative_paths() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
+    let projects_root_target = std::env::temp_dir().join("projects-root-under-test");
     let response = send_request(
         app,
         json_request(
             "PATCH",
             "/api/v1/agent-settings",
             Body::from(
-                serde_json::json!({ "projects_root": "/tmp/projects-root-under-test" }).to_string(),
+                serde_json::json!({ "projects_root": projects_root_target.to_string_lossy() })
+                    .to_string(),
             ),
         ),
     )
@@ -3346,7 +3365,10 @@ async fn agent_settings_round_trips_projects_root_and_rejects_relative_paths() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(json["projects_root"], "/tmp/projects-root-under-test");
+    assert_eq!(
+        std::path::Path::new(json["projects_root"].as_str().unwrap()),
+        projects_root_target.as_path()
+    );
 }
 
 #[tokio::test]
@@ -4972,6 +4994,8 @@ async fn consults_read_omits_turn_budget_when_nothing_is_reported() {
     config.agent.workspace = workspace.to_path_buf();
     config.agent.model = "scripted-model".to_string();
     config.gateway.auth.token = Some("test-gateway-token".to_string());
+    // The read surface is gated on the switch, which is opt-in by default.
+    config.consult.enabled = true;
 
     let provider = Arc::new(recording_provider(&config.agent.model));
     let llm: Arc<dyn LLMProvider> = provider;
@@ -11028,6 +11052,7 @@ async fn test_swarm_settings_get_returns_defaults() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     // The config defaults are set in SwarmConfig::default().
+    assert_eq!(json["default_on"], false);
     assert_eq!(json["default_workers"], 3);
     assert_eq!(json["max_workers"], 64);
     assert_eq!(json["default_approval_policy"], "workspace");
@@ -11082,7 +11107,9 @@ async fn test_swarm_settings_patch_updates_and_persists() {
             "/api/v1/swarm-settings",
             Body::from(
                 serde_json::json!({
+                    "default_on": true,
                     "default_workers": 4,
+                    "max_workers": 1500,
                     "default_approval_policy": "unattended",
                     "child_channel": false,
                     "wave_retention": 250,
@@ -11095,6 +11122,7 @@ async fn test_swarm_settings_patch_updates_and_persists() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["default_on"], true);
     assert_eq!(json["default_workers"], 4);
     assert_eq!(json["default_approval_policy"], "unattended");
     assert_eq!(
@@ -11102,12 +11130,13 @@ async fn test_swarm_settings_patch_updates_and_persists() {
         "sibling communication toggles off"
     );
     assert_eq!(json["wave_retention"], 250);
-    // Unchanged fields are preserved.
-    assert_eq!(json["max_workers"], 64);
+    assert_eq!(json["max_workers"], 1500);
 
     // The PATCH persisted to disk — reload and confirm.
     let reloaded = config::Config::load_from_path(state.config_path.as_ref().as_path()).unwrap();
+    assert!(reloaded.swarm.default_on);
     assert_eq!(reloaded.swarm.default_workers, 4);
+    assert_eq!(reloaded.swarm.max_workers, 1500);
     assert_eq!(
         reloaded.swarm.default_approval_policy,
         config::ApprovalPolicy::Unattended
@@ -11274,6 +11303,30 @@ async fn test_swarm_child_clock_settings_default_and_override() {
     }
     let reloaded = config::Config::load_from_path(state.config_path.as_ref().as_path()).unwrap();
     assert_eq!(reloaded.swarm.child_wall_clock_seconds, 90);
+}
+
+#[tokio::test]
+async fn test_swarm_wave_budget_settings_default_and_override() {
+    let (state, _, _workspace) = make_test_state_with_responses(Vec::new()).await;
+    let app = build_rest_router(state.clone());
+    let response = send_request(app.clone(), auth_request("GET", "/api/v1/swarm-settings")).await;
+    let json: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(json["max_waves"], 64);
+    for (waves, status) in [(12, StatusCode::OK), (0, StatusCode::BAD_REQUEST)] {
+        let response = send_request(
+            app.clone(),
+            json_request(
+                "PATCH",
+                "/api/v1/swarm-settings",
+                Body::from(format!(r#"{{"max_waves":{waves}}}"#)),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+    }
+    let reloaded = config::Config::load_from_path(state.config_path.as_ref().as_path()).unwrap();
+    assert_eq!(reloaded.swarm.max_waves, 12);
 }
 
 #[tokio::test]
@@ -11857,10 +11910,10 @@ async fn bind_swarm_launch_workspace(state: &TransportState, session_id: &str) -
 }
 
 #[tokio::test]
-async fn swarm_launch_falls_back_to_big_brain_when_session_agent_is_small() {
-    // The regression behind the desktop's "Swarm failed" card: a session
-    // whose selected chat agent is a Small Brain must not 409 the launch —
-    // the planner falls back to the first configured Big Brain.
+async fn swarm_launch_uses_the_selected_small_profile_as_planner() {
+    // Any picked model leads: a session whose selected chat agent is marked
+    // Small launches with THAT profile as the planner (no Big-Brain fallback),
+    // and the default worker pool stays every Small-marked profile.
     let (state, _workspace) = make_swarm_launch_state(llm_providers::AgentRole::Big).await;
     let session_id = "swarm-fallback";
     let _workspace = new_temp_test_workspace("swarm-launch-ws");
@@ -11885,26 +11938,76 @@ async fn swarm_launch_falls_back_to_big_brain_when_session_agent_is_small() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "launch body: {json}");
     assert_eq!(
-        json["planner"], "local",
-        "planner falls back to the Big Brain: {json}"
+        json["planner"], "grug",
+        "the picked Small-role profile leads the swarm: {json}"
     );
     assert_eq!(
         json["workers"].as_array().map(Vec::len),
         Some(2),
-        "default roster is every Small Brain: {json}"
+        "default roster is every Small-marked profile: {json}"
     );
 }
 
 #[tokio::test]
-async fn swarm_launch_worker_roster_excludes_small_brains() {
-    // An explicit `workers` list narrows the delegation pool; the response
-    // echoes the resolved roster.
+async fn swarm_launch_rejections_leave_the_session_reusable() {
+    use serde_json::json;
+    let (state, _root) = make_swarm_launch_state(llm_providers::AgentRole::Big).await;
+    let session = "swarm-rejected".to_string();
+    let _workspace = bind_swarm_launch_workspace(&state, &session).await;
+    let app = build_rest_router(state.clone());
+    let route = format!("/api/v1/sessions/{session}/swarm");
+    for mut body in [
+        json!({"sandbox_mode":"full-access", "approval_policy":"prompt"}),
+        json!({"sandbox_mode":"invalid"}),
+        json!({"approval_policy":"invalid"}),
+        json!({"apply_policy":"invalid"}),
+        json!({"workers":["missing"]}),
+        json!({"workers":["grug2"], "worker_reasoning":{"missing":"low"}}),
+        json!({"workers":["grug2"], "worker_reasoning":{"grug2":"invalid"}}),
+    ] {
+        body["goal"] = json!("reject me");
+        let (status, response) = contract_request(app.clone(), "POST", &route, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+        let tickets = state.runtime.runs().session_runs(&session).await.unwrap();
+        let rows = state
+            .runtime
+            .durable_runs()
+            .swarm_runs_for_session(&session, 1)
+            .await
+            .unwrap();
+        let metadata = state
+            .runtime
+            .store()
+            .get_session_metadata(&session)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                tickets.len(),
+                rows.len(),
+                shared::types::swarm_tools_override(&metadata)
+            ),
+            (0, 0, None),
+            "{response}"
+        );
+    }
+    let (status, response) =
+        contract_request(app, "POST", &route, Some(json!({"goal":"retry"}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{response}");
+}
+
+#[tokio::test]
+async fn swarm_launch_worker_roster_takes_any_live_profile() {
+    // An explicit `workers` list narrows the delegation pool; any configured
+    // profile of any role is eligible (role is a preference hint).
     let (state, _workspace) = make_swarm_launch_state(llm_providers::AgentRole::Big).await;
     let session_id = "swarm-roster";
     let _workspace = bind_swarm_launch_workspace(&state, session_id).await;
+    let big_session = "swarm-roster-big";
+    let _big_workspace = bind_swarm_launch_workspace(&state, big_session).await;
     let app = build_rest_router(state);
     let (status, json) = contract_request(
-        app,
+        app.clone(),
         "POST",
         &format!("/api/v1/sessions/{session_id}/swarm"),
         Some(serde_json::json!({"goal": "ship it", "workers": ["grug2"]})),
@@ -11915,6 +12018,115 @@ async fn swarm_launch_worker_roster_excludes_small_brains() {
         json["workers"],
         serde_json::json!(["grug2"]),
         "workers roster honors the request: {json}"
+    );
+
+    // A Big-marked profile is a legitimate worker too.
+    let (status, json) = contract_request(
+        app,
+        "POST",
+        &format!("/api/v1/sessions/{big_session}/swarm"),
+        Some(serde_json::json!({"goal": "ship it", "workers": ["local"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "launch body: {json}");
+    assert_eq!(
+        json["workers"],
+        serde_json::json!(["local"]),
+        "a Big-role profile can be a worker: {json}"
+    );
+}
+
+#[tokio::test]
+async fn grug_roster_patch_persists_worker_count_and_bound_checks_it() {
+    // The worker-slot dial persists on the session roster so delegated waves
+    // (chat-path and implicit launches) read the number the knob shows. The
+    // route validates against the live `[swarm] max_workers`.
+    let (state, _workspace) = make_swarm_launch_state(llm_providers::AgentRole::Big).await;
+    let session_id = "grug-roster-worker-count";
+    let _workspace = bind_swarm_launch_workspace(&state, session_id).await;
+    let app = build_rest_router(state);
+
+    let (status, json) = contract_request(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/sessions/{session_id}/grug-roster"),
+        Some(serde_json::json!({"roster": {"worker_count": 24}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "patch body: {json}");
+    assert_eq!(json["roster"]["worker_count"], serde_json::json!(24));
+
+    let (status, json) = contract_request(
+        app.clone(),
+        "GET",
+        &format!("/api/v1/sessions/{session_id}/grug-roster"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "get body: {json}");
+    assert_eq!(
+        json["roster"]["worker_count"],
+        serde_json::json!(24),
+        "the count reads back from the stored roster: {json}"
+    );
+
+    for bad in [0, 65] {
+        let (status, json) = contract_request(
+            app.clone(),
+            "PATCH",
+            &format!("/api/v1/sessions/{session_id}/grug-roster"),
+            Some(serde_json::json!({"roster": {"worker_count": bad}})),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "worker_count {bad}: {json}"
+        );
+        assert!(
+            json.to_string().contains("roster.worker_count"),
+            "the error names the axis: {json}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn swarm_launch_without_worker_count_uses_the_session_roster_count() {
+    // An implicit launch (no worker_count in the body) sizes from the
+    // session's saved roster count before the global default, so the dial
+    // matches the launch's persisted width.
+    let (state, _workspace) = make_swarm_launch_state(llm_providers::AgentRole::Big).await;
+    let session_id = "swarm-roster-count";
+    let _workspace = bind_swarm_launch_workspace(&state, session_id).await;
+    let read_back = state.clone();
+    let app = build_rest_router(state);
+    let (status, json) = contract_request(
+        app.clone(),
+        "PATCH",
+        &format!("/api/v1/sessions/{session_id}/grug-roster"),
+        Some(serde_json::json!({"roster": {"worker_count": 5}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "patch body: {json}");
+    let (status, json) = contract_request(
+        app,
+        "POST",
+        &format!("/api/v1/sessions/{session_id}/swarm"),
+        Some(serde_json::json!({"goal": "ship it"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "launch body: {json}");
+    let run_id = json["swarm_run_id"].as_str().expect("run id echoed");
+    let row = read_back
+        .runtime
+        .durable_runs()
+        .swarm_run(run_id)
+        .await
+        .expect("run row readable")
+        .expect("run row persisted at 202 time");
+    assert_eq!(
+        row.worker_count, 5,
+        "the session roster's worker_count reaches the persisted launch"
     );
 }
 
@@ -12184,7 +12396,7 @@ async fn launch_skips_a_dead_planner_after_probe_failure() {
     // Wait for the supervised run to terminal-state, then read the persisted
     // planners_tried order.
     let mut result = None;
-    for _ in 0..300 {
+    for _ in 0..600 {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         if let Ok(Some(row)) = read_back.runtime.durable_runs().swarm_run(&run_id).await {
             if ["completed", "failed", "cancelled", "interrupted"].contains(&row.status.as_str()) {
@@ -12291,9 +12503,11 @@ async fn test_swarm_tools_route_round_trips() {
 }
 
 #[tokio::test]
-async fn swarm_launch_conflicts_when_no_big_brain_configured() {
+async fn swarm_launch_accepts_a_small_only_fleet() {
+    // With every profile marked Small, the selected/default profile still
+    // leads and the default worker pool is every live profile.
     let (state, _workspace) = make_swarm_launch_state(llm_providers::AgentRole::Small).await;
-    let session_id = "swarm-no-big";
+    let session_id = "swarm-all-small";
     let _workspace = bind_swarm_launch_workspace(&state, session_id).await;
     let app = build_rest_router(state);
     let (status, json) = contract_request(
@@ -12303,10 +12517,12 @@ async fn swarm_launch_conflicts_when_no_big_brain_configured() {
         Some(serde_json::json!({"goal": "ship it"})),
     )
     .await;
-    assert_eq!(status, StatusCode::CONFLICT, "body: {json}");
-    assert!(
-        json.to_string().to_lowercase().contains("big brain"),
-        "error says a Big Brain is missing: {json}"
+    assert_eq!(status, StatusCode::ACCEPTED, "body: {json}");
+    assert_eq!(json["planner"], "local", "planner is the resolved profile");
+    assert_eq!(
+        json["workers"],
+        serde_json::json!(["grug", "grug2", "local"]),
+        "all Small-marked profiles form the default crew: {json}"
     );
 }
 
@@ -12798,6 +13014,166 @@ async fn test_swarm_run_events_stream_forwards_activity_and_closes() {
     })
     .await
     .expect("swarm run events stream did not close within 10s");
+}
+
+#[tokio::test]
+async fn test_swarm_run_events_stream_replays_durable_terminal_for_late_subscriber() {
+    use axum::http::StatusCode;
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let (event_tx, _event_rx) =
+            tokio::sync::broadcast::channel::<std::sync::Arc<crate::event_bus::BusEvent>>(16);
+        let (state, _workspace) = make_test_state_with_event_bus(event_tx.clone()).await;
+        {
+            let memory = state.runtime.store().as_ref();
+            memory
+                .create_session("big-1".to_string(), shared::types::SessionMetadata::new())
+                .await
+                .unwrap();
+            let started = chrono::Utc::now();
+            let finished = chrono::Utc::now();
+            memory
+                .upsert_swarm_run(
+                    "run-late",
+                    "big-1",
+                    "build it",
+                    "completed",
+                    4,
+                    "unattended",
+                    &started,
+                    Some(&finished),
+                    Some(r#"{"status":"completed","tokens_used":4200,"duration_ms":610}"#),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+
+        let (event_tx, request_task) = open_sse_stream(
+            event_tx,
+            state,
+            "/api/v1/sessions/big-1/swarm/runs/run-late/events",
+            &[],
+        )
+        .await;
+
+        // A terminal event for another run must never leak into this replay.
+        event_tx
+            .send(std::sync::Arc::new(crate::event_bus::BusEvent::new(
+                crate::protocol::GatewayMessage::event(
+                    crate::protocol::events::SWARM_COMPLETED,
+                    serde_json::json!({
+                        "swarm_run_id": "run-foreign",
+                        "session_id": "big-1",
+                        "status": "completed",
+                    }),
+                ),
+            )))
+            .unwrap();
+
+        let (status, text) = sse_text(request_task).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            text.matches("event: swarm.completed").count(),
+            1,
+            "exactly one terminal frame: {text}"
+        );
+        assert!(!text.contains("run-foreign"), "foreign terminal leaked");
+        let payload_line = text
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .expect("terminal data frame");
+        let payload: serde_json::Value = serde_json::from_str(payload_line).unwrap();
+        assert_eq!(payload["session_id"], "big-1");
+        assert_eq!(payload["swarm_run_id"], "run-late");
+        assert_eq!(payload["status"], "completed");
+        assert_eq!(payload["tokens_used"], 4200);
+        assert_eq!(payload["duration_ms"], 610);
+    })
+    .await
+    .expect("late swarm run subscriber must receive the durable terminal");
+}
+
+#[tokio::test]
+async fn test_swarm_run_events_stream_completion_during_attach_emits_once() {
+    use axum::http::StatusCode;
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let (event_tx, _event_rx) =
+            tokio::sync::broadcast::channel::<std::sync::Arc<crate::event_bus::BusEvent>>(16);
+        let (state, _workspace) = make_test_state_with_event_bus(event_tx.clone()).await;
+        let memory = state.runtime.store().clone();
+        memory
+            .create_session("big-1".to_string(), shared::types::SessionMetadata::new())
+            .await
+            .unwrap();
+        memory
+            .upsert_swarm_run(
+                "run-race",
+                "big-1",
+                "build it",
+                "running",
+                4,
+                "unattended",
+                &chrono::Utc::now(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let app = build_rest_router(state);
+        let request_task = tokio::spawn(async move {
+            let request = Request::builder()
+                .uri("/api/v1/sessions/big-1/swarm/runs/run-race/events")
+                .header("Authorization", TEST_AUTH_HEADER)
+                .body(Body::empty())
+                .unwrap();
+            app.oneshot(request).await.unwrap()
+        });
+
+        // Completion races the attach: whether the handler subscribes before
+        // or after these statements, it must observe the queued event or the
+        // durable terminal and emit exactly one terminal frame.
+        let finished = chrono::Utc::now();
+        memory
+            .update_swarm_run_status(
+                "run-race",
+                "completed",
+                Some(&finished),
+                Some(r#"{"status":"completed","tokens_used":900,"duration_ms":55}"#),
+                None,
+            )
+            .await
+            .unwrap();
+        event_tx
+            .send(std::sync::Arc::new(crate::event_bus::BusEvent::new(
+                crate::protocol::GatewayMessage::event(
+                    crate::protocol::events::SWARM_COMPLETED,
+                    serde_json::json!({
+                        "swarm_run_id": "run-race",
+                        "session_id": "big-1",
+                        "status": "completed",
+                        "tokens_used": 900,
+                        "duration_ms": 55,
+                    }),
+                ),
+            )))
+            .unwrap();
+
+        let (status, text) = sse_text(request_task).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            text.matches("event: swarm.completed").count(),
+            1,
+            "one terminal across the attach race: {text}"
+        );
+        assert!(text.contains("\"swarm_run_id\":\"run-race\""), "{text}");
+        assert!(text.contains("\"status\":\"completed\""), "{text}");
+    })
+    .await
+    .expect("a terminal during attach must close the stream");
 }
 
 // ── swarm child artifact routes (P3-c coverage) ────────────────────────
@@ -19099,6 +19475,60 @@ async fn mcp_master_toggle_reloads_the_generation() {
     assert_eq!(json["enabled"], true, "{json}");
 }
 
+#[tokio::test]
+async fn consult_master_toggle_reloads_the_generation() {
+    // PATCH /api/v1/consult-settings — the `[consult] enabled` switch lands
+    // through a config reload and is visible on the settings read and the
+    // live generation. Consult is off by default and opt-in, and the read
+    // stays answerable while off so the operator can reverse it.
+    let (state, _provider, _workspace) = make_test_state_with_config(
+        Vec::new(),
+        "http://127.0.0.1:9/v1".to_string(),
+        "upstream-secret".to_string(),
+        false,
+        |_| {},
+    )
+    .await;
+    let app = build_rest_router(state.clone());
+    assert!(
+        !state.config_snapshot().unwrap().consult.enabled,
+        "consult defaults to off"
+    );
+
+    let response = send_request(app.clone(), auth_request("GET", "/api/v1/consult-settings")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["enabled"], false, "{json}");
+
+    let response = send_request(
+        app.clone(),
+        json_request(
+            "PATCH",
+            "/api/v1/consult-settings",
+            Body::from(r#"{"enabled": true}"#),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["enabled"], true, "{json}");
+    assert!(state.config_snapshot().unwrap().consult.enabled);
+
+    let response = send_request(
+        app,
+        json_request(
+            "PATCH",
+            "/api/v1/consult-settings",
+            Body::from(r#"{"enabled": false}"#),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!state.config_snapshot().unwrap().consult.enabled);
+}
+
 /// Phone profile × approvals (D1): a paired device MAY one-shot respond —
 /// this is the route an approve-from-phone push deep-links to — with its
 /// identity DERIVED SERVER-SIDE (a body claiming "operator" is overridden to
@@ -19769,9 +20199,14 @@ async fn test_chatgpt_auth_start_binds_loopback_and_status_reports_the_flow() {
         ),
     )
     .await;
-    assert_eq!(response.status(), 200);
+    let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
     let started: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert!(started["authorize_url"]
+        .as_str()
+        .unwrap()
+        .contains("ext_agent_host_id=urn%3Auuid%3A"));
     assert!(started["authorize_url"]
         .as_str()
         .unwrap()
@@ -21333,4 +21768,62 @@ async fn device_list_reports_the_credential_expiry() {
         (expiry.with_timezone(&chrono::Utc) - created_at).num_days(),
         crate::devices::DEVICE_TOKEN_TTL_DAYS
     );
+}
+
+#[test]
+fn chatgpt_effort_preview_matches_model() {
+    use runtime::llm_providers::{thinking_preview, ApiMode};
+    use shared::types::ReasoningEffort;
+    let preview = thinking_preview(
+        "https://api.openai.com/v1",
+        "gpt-6.1-sol",
+        ApiMode::Responses,
+        None,
+        Some(ReasoningEffort::Max),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        preview["thinking_levels"],
+        serde_json::json!(["low", "medium", "high", "max"])
+    );
+
+    assert_eq!(preview["request_body"]["reasoning"]["effort"], "max");
+    for (model, effort, expected) in [
+        ("gpt-5.4", ReasoningEffort::Max, "xhigh"),
+        ("gpt-5.5", ReasoningEffort::Off, "none"),
+        ("gpt-6.1-sol", ReasoningEffort::Minimal, "low"),
+        ("gpt-6.1-sol", ReasoningEffort::High, "high"),
+        ("unknown", ReasoningEffort::Max, "high"),
+    ] {
+        let preview = thinking_preview(
+            "https://api.openai.com/v1",
+            model,
+            ApiMode::Responses,
+            None,
+            Some(effort),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            preview["request_body"]["reasoning"]["effort"], expected,
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn chatgpt_retry_keeps_registration_but_rotates_attempt() {
+    use runtime::llm_providers::subscription::begin;
+    let host = "urn:uuid:host";
+    let redirect = "http://127.0.0.1:1455/auth/callback";
+    let first = begin(host, redirect, None, None).unwrap();
+    let retry = begin(host, redirect, Some("oaiapp_issued"), None).unwrap();
+    for req in [&first, &retry] {
+        assert!(req.url.contains("ext_agent_host_id=urn%3Auuid%3Ahost"));
+    }
+    assert!(retry.url.contains("client_id=oaiapp_issued"));
+    assert!(!retry.url.contains("dynamic_agent_client"));
+    assert_ne!(first.pending.state(), retry.pending.state());
+    assert_ne!(first.pending.nonce(), retry.pending.nonce());
 }

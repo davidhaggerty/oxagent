@@ -142,6 +142,8 @@ const agentsMode = (() => {
     if (enabled) migrated[id] = "on";
   }
   for (const [id, mode] of Object.entries(storedAgentsMode)) {
+    // A reset must also outrank any legacy composer pin on the next boot.
+    if (mode === "auto") delete migrated[id];
     const next = normalize(mode);
     if (next) migrated[id] = next;
   }
@@ -416,6 +418,10 @@ export const state = {
   // `{ network_policy: { enabled } }`. Whether a `network: true` call may be
   // asked for at all — Settings → Advanced → Network owns the dial.
   securitySettings: null,
+  // The `[consult] enabled` switch (GET /api/v1/consult-settings):
+  // `{ enabled }`. Settings → Advanced owns the dial; the gateway registers
+  // or unregisters the `consult` tool from it on reload.
+  consultSettings: null,
   // The live config file as text (GET /api/v1/config-file):
   // `{ path, contents }`. Settings → Advanced → "Config file" edits it, and a
   // save lands through the same reload a hand edit does — no restart.
@@ -795,12 +801,15 @@ export const state = {
   // Git repository. `{ sessionId, isRepo, checked }`; `null` = not yet probed
   // (treated as ready; the swarm hint appears once a probe lands).
   workspaceGit: null,
-  // Active swarm run state for the in-flight Grug Swarm. `null` when idle;
-  // otherwise the freshSwarmState() shape from state/swarm.js — status is one
-  // of 'launching' (subscription opening), 'running' (waves executing),
-  // 'completed', 'failed', 'cancelled'. The render layer shows a live banner
-  // + post-completion summary card from this.
-  swarm: null,
+  // Selected-session view for the composer; background callbacks retain their owner.
+  swarms: new Map(),
+  get swarm() {
+    return this.swarms.get(this.selectedSessionId) ?? null;
+  },
+  set swarm(run) {
+    if (run) this.swarms.set(run.sessionId, run);
+    else this.swarms.delete(this.selectedSessionId);
+  },
 
   // Chat-run subagents (Grug Agents): per-session mirrors of delegation
   // child activity arriving on the chat send stream — envelopes carrying a
@@ -887,9 +896,9 @@ export const state = {
   fileViewMode: "preview", // "preview" | "source"
   // The tabbed right dock (state/side-panel.js): N open surfaces as tabs
   // over the SIDE_PANEL_TYPES registry. Tab ids are stable content keys —
-  // the panel viewport host mounts live content against them. Not persisted,
-  // and nothing opens it but the operator: an agent canvas push refreshes an
-  // open panel but never forces it open.
+  // the panel viewport host mounts live content against them. Not persisted;
+  // the operator opens it, and an agent canvas show opens/focuses it on the
+  // pushed tab for the viewed session.
   sidePanel: {
     open: false,
     tabs: [], // [{ id, type }] — open order
@@ -1297,16 +1306,16 @@ export const currentDraft = () => state.drafts[state.selectedSessionId] || "";
 //
 // An explicit stored choice wins in BOTH directions — that is what makes a
 // deliberate Off beat a stale `oxagent.swarm_tools` launch stamp on an
-// ordinary Send. Without a stored choice, a hydrated server surface of "on"
-// means the operator armed delegation from another client; anything else
-// (auto/off/unhydrated) reads off.
+// ordinary Send. Only an unpinned top-level chat follows the gateway default.
 export function getAgentsMode(sessionId) {
   const id = sessionId || state.selectedSessionId;
   if (!id) return "off";
   const stored = state.agentsMode?.[id];
   if (stored === "on" || stored === "off") return stored;
-  if (state.grugRosters?.[id]?.surface === "on") return "on";
-  return "off";
+  const surface = state.grugRosters?.[id]?.surface;
+  if (surface === "on" || surface === "off") return surface;
+  if (state.swarmConfig?.default_on !== true) return "off";
+  return state.sessions.find((session) => session.session_id === id)?.parent_session_id ? "off" : "on";
 }
 
 export function setAgentsMode(mode, sessionId) {
@@ -1317,10 +1326,13 @@ export function setAgentsMode(mode, sessionId) {
     : mode === "off" || mode === "solo"
       ? "off"
       : null;
-  if (!next) return;
+  if (!next && mode !== "auto") return;
   if (!state.agentsMode) state.agentsMode = {};
-  state.agentsMode[id] = next;
-  localStorage.setItem("oxagent.agentsMode", JSON.stringify(state.agentsMode));
+  if (mode === "auto") delete state.agentsMode[id];
+  else state.agentsMode[id] = next;
+  const saved = { ...storedJson("oxagent.agentsMode", {}), ...state.agentsMode };
+  if (mode === "auto") saved[id] = "auto";
+  localStorage.setItem("oxagent.agentsMode", JSON.stringify(saved));
 }
 
 /// Whether the operator explicitly armed a swarm launch for this session (the

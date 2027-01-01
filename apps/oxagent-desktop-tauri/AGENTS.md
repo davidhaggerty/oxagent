@@ -27,7 +27,9 @@ npm run build          # full production Tauri build
 3. **Streaming text advances every delta paint, never on parse completion**
    (`lib/markdown-blocks.js`): a live row's parse covers only the tail past its
    frozen prefix; the body composes from that boundary, formatted per paint —
-   identical dirty vs parsed. Seals parse whole and drop the state.
+   identical dirty vs parsed. Live text patches skip only verified frozen DOM
+   siblings (`patch`'s `afterChild`); wider paints reset that boundary. Seals
+   parse whole and drop the state.
 
 **The transcript owns its children.** The pane patches its own root, skipping identical HTML; live content (canvas/terminal iframes) mounts outside the patch cycle — re-inserting reloads it. Details: § Desktop surface ownership.
 
@@ -44,11 +46,12 @@ Detailed surface ownership: `docs/runtime-contracts.md` § Desktop surface owner
   macOS-only (`desktopDictationAvailable`). Explicit session
   picks override inherited worker settings; untouched worker dials inherit.
 - **ChatGPT plan sign-in is one credential with two controls**
-  (`render/providers.js`): Connect re-authorizes the registration the gateway
-  already holds, so a registration that has spent its share of the operator's
-  plan stays spent. Sign out drops the credential and the next Connect registers
-  a new app, which ChatGPT's Settings → Usage → App limits lists with its own
-  untouched share — the control shows only while a credential is stored.
+  (`render/providers.js`): Sign out removes local tokens but keeps verified
+  registration for reconnecting. Show it only while a credential is stored.
+- **Disabled transports:** preserve the disabled selection on edit. No automatic
+  discovery or implicit provider switch. A linked profile uses its connection.
+- **Thinking picker:** display the effective Responses level when a retained
+  Off or Minimal pin maps to Low. Preserve the pin for other models.
 - **Mid-run Send is one pill, two behaviors** (`state.sendWhileRunning`,
   Settings → Advanced): a Send while a run is live takes the stored pick —
   interrupt (stop the run, deliver right after, partial output kept) or queue
@@ -56,14 +59,21 @@ Detailed surface ownership: `docs/runtime-contracts.md` § Desktop surface owner
   gesture away mid-run (hold Send; ⌘Enter stays Steer). Both behaviors queue;
   only the stop differs. Dispatch and the tooltip use the same resolver.
 - **Grug swarm is Off/On, not a dispatch mode** (`render/swarm.js` + `state/core.js`):
-  both states take the ordinary Send path — Off writes
+  unpinned chats inherit Settings → Advanced → Grug Swarm by default
+  (`swarmConfig.default_on`, off unless set). Use Settings default restores
+  inheritance via `surface: auto` without changing workers. Both states take
+  the ordinary Send path — Off writes
   `oxagent.grug_roster.surface = off` (which also retires a stale
   `oxagent.swarm_tools` launch stamp, so an explicit Off beats old launch
   metadata), On writes `on`. Neither forces a worker, a planning turn, or git. A
   deliberate launch is the popover's "Run as Swarm…" quick action
   (`getSwarmLaunchArmed`/`setSwarmLaunchArmed`, transient, one Send long) — never
   a persisted third mode. Worker tuning and permission arms live under the
-  popover's Advanced section.
+  popover's Advanced section. Save worker ceiling PATCHes gateway max_workers
+  separately from thread slots (default ceiling 64, maximum 2048).
+- **Swarm ownership:** `state.swarms` keys launches by session; `state.swarm`
+  projects the selected thread. Bind callbacks to the original launch object.
+  Retire polls per session, never on navigation alone.
 - **Every nested swarm-child row carries its own status**
   (`render/nav.js::childRunStatus`): the shared running indicator while that child
   is live, then a quiet text status (Done / Failed / Out of turns / Interrupted /
@@ -77,7 +87,9 @@ Detailed surface ownership: `docs/runtime-contracts.md` § Desktop surface owner
 - Goal controls follow status/park reason; typing never revives parked goals.
   Iteration boundaries are system/harness marks, never user bubbles.
 - Subagent events stay out of the parent bubble; show child activity/approvals in
-  the shared child-card surfaces. Slash recognition belongs to `render/slash-ink.js`.
+  the shared child-card surfaces. Fold chat workers immediately; batch previews
+  and tools across workers at 32 ms, scoped to mounted cards. Approvals and
+  lifecycle changes bypass the batch. Slash recognition belongs to `render/slash-ink.js`.
   One Delegations float merges the selected thread’s saved worker records with
   live cards; saved rows cannot imply liveness (§ Desktop surface ownership).
 - **Tool-row groups** (`render/tool-group.js`, Settings → Advanced
@@ -93,13 +105,22 @@ Detailed surface ownership: `docs/runtime-contracts.md` § Desktop surface owner
   (`api.js::armNewThreadFullAccess` → `setFullAccess`) and its pill re-derives
   from server truth. Existing threads, CLI runs, swarm children, and benchmark
   cells never read it.
+- **Consult switch** (Settings → Advanced, `state.consultSettings`): the
+  `[consult] enabled` config key behind a server PATCH
+  (`/api/v1/consult-settings`, config reload). Off by default (opt-in);
+  loaded when Settings opens and stays readable while off so the switch can
+  turn it back on. Off unregisters the `consult` tool for new runs; it is
+  global, never a per-session mode.
 - Theme follows the live system setting when selected; reduced-motion remains
   authoritative. Global mute gates synth, OS banner, and push without overwriting
   the underlying completion-sound preference.
-- **Rendered links open the link menu** (`actions/links.js`): the webview IS the
-  app shell, so a click on an `a[href]` offers Open in Browser, Open in Canvas
-  (loopback targets only) and Copy Link; modified or middle clicks go straight to
-  the browser. An anchor's `target="_blank"` has no window to open here, so a link
+- **Rendered links open directly** (`actions/links.js`): the webview IS the
+  app shell, so a click on an `a[href]` is claimed. A plain click on a loopback
+  http(s) link opens it in the Canvas when Canvas is enabled (an open tab at
+  that URL is focused, never forked); anything else opens in the browser;
+  modified or middle clicks always go to the browser. Right-click opens the
+  link menu: Open in Browser, Open in Canvas (loopback + Canvas enabled), Copy
+  Link. An anchor's `target="_blank"` has no window to open here, so a link
   must never be left to navigate the shell. A schemeless href is a workspace link
   (`[README](README.md)`): its click opens the file in the Explorer viewer,
   ⌘/Ctrl-click reveals it, `..` never resolves.
@@ -124,6 +145,16 @@ Detailed surface ownership: `docs/runtime-contracts.md` § Desktop surface owner
   runs" is an explicit chip offering the suite history, and both chips carry
   their cell counts. An unscoped `compare-task-artifacts` click means the
   history, never a guessed run.
+- Restore the previous prompt if benchmark tool admission fails; report
+  uncertain state if restoration also fails.
+- **Benchmark authoring is chat-first** (`actions/benchmark-authoring.js`,
+  `actions/sessions.js::createThread`): `new-benchmark` opens a fresh thread
+  armed with the benchmark-engineer prompt + domain tools (one `createThread`
+  call, composer focused on the create prefill) — the welcome's primary tile
+  and the header CTA. `new-benchmark-form` ("Build by hand") and a definition's
+  `edit-benchmark` open the editor modal; `refine-benchmark-in-chat` names the
+  suite by id (a locked suite saves a new id); the editor's only chat handoff
+  is `describe-benchmark-in-chat`, carrying the text into a new thread.
 - **Right dock** (`SIDE_PANEL_TYPES`: Canvas / Review / Explorer): launcher
   grid as the empty state, a `+` on the strip, Float/Close as words, and the
   handle flipping (`«` closed, `»` open). Explorer holds the workspace tree +
@@ -137,7 +168,7 @@ Detailed surface ownership: `docs/runtime-contracts.md` § Desktop surface owner
 (`--parent-pid` arms `gateway::parent_watch`). `manager.rs` supervises the
 gateway, `proxy.rs` the TCP proxy (660 s long sends, 30 s otherwise), `events.rs`
 the Tauri channels — one live stream per `(kind, path)` (global cap 32), drains
-stop at terminal frames, and activity deltas coalesce in a 32 ms window carrying
+stop at terminal frames, and activity deltas coalesce in a 16 ms window carrying
 a `delta_coalesced` count. `gateway_watch.rs` probes `/health` every 15 s and
 recycles a dead or wedged child after 3 misses (TERM → bounded SIGKILL; stacks
 captured to `gateway-hang-<ts>.txt`); a healthy listener is kept only when it is
@@ -167,10 +198,14 @@ ownership.
 
 ## Canvas panel
 
-Operator-opened localhost browser + artifact surfaces; dead ports hold a waiting
+Operator-controlled localhost browser + artifact surfaces; dead ports hold a waiting
 card (never a WebKit error page). The agent starts that server (first free port
-from 4173, bind 127.0.0.1) and keeps it running; `canvas` refreshes an open
-panel, never forces it open. Every tab wears browser chrome; `html` artifacts
+from 4173, bind 127.0.0.1), keeps it running, and calls `canvas show_url` — a
+`show_*` for the viewed session opens/focuses the panel on the pushed tab (a
+background session never hijacks the view). `show_url` reuses an open browser
+tab at that URL; `tab_id` repoints one in place. Opening the panel on a session
+with no tabs installs a client-only preview tab (never persisted) that mints a
+real tab on first navigation. Every tab wears browser chrome; `html` artifacts
 ride the artifact route's own CSP. A benchmark cell's page is addressed so its
 own relative imports (a vendored three.js) resolve through the same ticket.
 Details: § Desktop surface ownership.

@@ -29,7 +29,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SHEET_VIEWPORT_MAX } from "../float-gesture.js";
 
-const css = readFileSync(join(import.meta.dirname, "..", "styles.css"), "utf8");
+const css = readFileSync(join(import.meta.dirname, "..", "styles.css"), "utf8").replace(/\r\n/g, "\n");
 
 /// Every rule body inside a block headed by `head` — brace matched, so the
 /// ladder's nesting doesn't confuse the scan.

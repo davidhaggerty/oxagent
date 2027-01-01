@@ -223,9 +223,9 @@ fn remap_reasoning_effort_for_switch(
     next_agent: Option<&str>,
     current: Option<shared::types::ReasoningEffort>,
 ) -> Option<shared::types::ReasoningEffort> {
-    Some(runtime::llm_providers::remap_effort_pin_for_style_change(
-        profile_thinking_style(config, previous_agent?)?,
-        profile_thinking_style(config, next_agent?)?,
+    Some(runtime::llm_providers::remap_effort_pin_for_levels(
+        profile_thinking_levels(config, previous_agent?)?,
+        profile_thinking_levels(config, next_agent?)?,
         current?,
     ))
 }
@@ -234,29 +234,35 @@ fn remap_reasoning_effort_for_switch(
 /// resolve through their (possibly connection-referencing) provider;
 /// connection-scoped model pins (`<connection>::<model>`) resolve through the
 /// connection. Unknown ids yield `None` and the switch becomes a no-op.
-fn profile_thinking_style(
+fn profile_thinking_levels(
     config: &config::Config,
     agent_id: &str,
-) -> Option<runtime::llm_providers::ThinkingStyle> {
+) -> Option<&'static [&'static str]> {
     let connections = &config.multi_agent.connections;
     if let Some(agent) = config.multi_agent.agents.get(agent_id) {
         let provider = agent
             .resolve_provider(connections)
             .unwrap_or_else(|_| agent.provider.clone());
-        return Some(runtime::llm_providers::resolve_thinking_style(
-            provider.thinking_style,
-            &provider.base_url,
+        return Some(runtime::llm_providers::model_control_levels(
+            runtime::llm_providers::resolve_thinking_style(
+                provider.thinking_style,
+                &provider.base_url,
+                &provider.model,
+                provider.api_mode,
+            ),
             &provider.model,
-            provider.api_mode,
         ));
     }
     let (connection_id, model) = agent_id.split_once("::")?;
     let connection = connections.get(connection_id)?;
-    Some(runtime::llm_providers::resolve_thinking_style(
-        connection.thinking_style,
-        &connection.base_url,
+    Some(runtime::llm_providers::model_control_levels(
+        runtime::llm_providers::resolve_thinking_style(
+            connection.thinking_style,
+            &connection.base_url,
+            model,
+            connection.api_mode,
+        ),
         model,
-        connection.api_mode,
     ))
 }
 
@@ -1180,7 +1186,10 @@ pub(super) async fn get_session_grug_roster(
 /// `full_access_children` stores the operator's answer verbatim — `true` (the
 /// default, since a Full Access parent hands its tier down) or an explicit
 /// `false` veto; the chat binding still requires the parent session's Full
-/// Access posture before either has any effect.
+/// Access posture before either has any effect. `worker_count` sets the
+/// session's delegated-wave width (validated in `1..=swarm.max_workers`) —
+/// both chat-path waves and launches that omit an explicit count size from
+/// it, so the worker-slot dial reaches every delegation shape.
 pub(super) async fn update_session_grug_roster(
     State(state): State<TransportState>,
     Path(session_id): Path<String>,
@@ -1199,6 +1208,18 @@ pub(super) async fn update_session_grug_roster(
     let Some(mut roster) = req.roster else {
         return clear_grug_roster(state, session_id).await;
     };
+    if let Some(worker_count) = roster.worker_count {
+        let max_workers = config.swarm.max_workers;
+        if worker_count == 0 || worker_count > max_workers {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "roster.worker_count must be in 1..={max_workers} \
+                     (the gateway's swarm.max_workers), got {worker_count}"
+                ),
+            );
+        }
+    }
     if let Some(surface) = roster.surface.as_deref() {
         if GrugSurface::parse(surface).is_none() {
             return json_error(

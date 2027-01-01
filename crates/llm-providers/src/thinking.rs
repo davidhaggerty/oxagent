@@ -4,7 +4,7 @@
 //! dialect the provider family accepts — GLM's `thinking.type` toggle, Qwen's
 //! `enable_thinking`, DeepSeek's `thinking` object (and its legacy model-name
 //! pair), OpenAI-style `reasoning_effort`, OpenRouter's `reasoning.effort`,
-//! numeric 0–100 effort scales, and the Anthropic Messages budget shape. The
+//! numeric 0–100 effort scales. The
 //! style is resolved per request from an explicit `thinking_style` config pin,
 //! then the OpenCode Go gateway (its one uniform dialect), then the endpoint
 //! host, then the model-name prefix, and finally
@@ -33,9 +33,7 @@ pub enum ThinkingStyle {
     /// `thinking: {"type": "enabled"}`. The vendor's own migration for a
     /// `disabled` caller is enabled + `low`, which is also how `Off` maps
     /// here: the surface has no off shape, and absence would serve the
-    /// vendor default (`max`). (The Anthropic-protocol endpoint carries the
-    /// same levels as `output_config.effort`; that wire resolves to
-    /// [`ThinkingStyle::MessagesBudget`] before detection, unchanged.)
+    /// vendor default (`max`).
     GlmEffort,
     /// Qwen (DashScope hosts, `qwen*` models): `enable_thinking: true|false`.
     QwenToggle,
@@ -60,8 +58,7 @@ pub enum ThinkingStyle {
     Effort,
     /// OpenAI Responses API: the nested `reasoning: {"effort": "<level>"}`
     /// object, not the chat-completions `reasoning_effort` string. Resolved
-    /// for every `api_mode = responses` profile without a more specific pin,
-    /// the way the Messages wire resolves [`ThinkingStyle::MessagesBudget`] —
+    /// for every `api_mode = responses` profile without a more specific pin —
     /// the mode is a statement about the wire, and this is that wire's one
     /// known thinking dialect. Off and the unset level are absence: the field
     /// carries no disable value.
@@ -73,11 +70,6 @@ pub enum ThinkingStyle {
     /// accepts one. Strict servers that reject a numeric `reasoning_effort`
     /// never see it unless the operator pinned this style.
     NumericEffort,
-    /// Anthropic Messages wire: `thinking: {"type": "enabled",
-    /// "budget_tokens": N}`. Requires the temperature key to be absent and
-    /// `max_tokens` above the budget — the Messages builder handles both when
-    /// this style is active.
-    MessagesBudget,
     /// Emit nothing, whatever the endpoint or model — the operator's pin when
     /// auto-detection would pick a style the server rejects. This is also the
     /// resolution for anything unrecognized, so a knob never ships to a family
@@ -98,7 +90,6 @@ impl ThinkingStyle {
             Self::Effort => "effort",
             Self::ResponsesEffort => "responses_effort",
             Self::NumericEffort => "numeric_effort",
-            Self::MessagesBudget => "messages_budget",
             Self::None => "none",
         }
     }
@@ -115,7 +106,6 @@ impl ThinkingStyle {
             "effort" => Some(Self::Effort),
             "responses_effort" => Some(Self::ResponsesEffort),
             "numeric_effort" => Some(Self::NumericEffort),
-            "messages_budget" => Some(Self::MessagesBudget),
             "none" => Some(Self::None),
             _ => None,
         }
@@ -151,8 +141,7 @@ pub fn control_shape(style: ThinkingStyle) -> ThinkingControlShape {
         | ThinkingStyle::OpenrouterEffort
         | ThinkingStyle::Effort
         | ThinkingStyle::ResponsesEffort
-        | ThinkingStyle::NumericEffort
-        | ThinkingStyle::MessagesBudget => ThinkingControlShape::Effort,
+        | ThinkingStyle::NumericEffort => ThinkingControlShape::Effort,
     }
 }
 
@@ -168,15 +157,49 @@ pub fn control_levels(style: ThinkingStyle) -> &'static [&'static str] {
         ThinkingStyle::GlmEffort => &["low", "high", "max"],
         ThinkingStyle::DeepseekThinking => &["off", "low", "high", "max"],
         ThinkingStyle::OpenrouterEffort => &["off", "minimal", "low", "medium", "high", "max"],
-        ThinkingStyle::Effort
-        | ThinkingStyle::ResponsesEffort
-        | ThinkingStyle::NumericEffort
-        | ThinkingStyle::MessagesBudget => &["off", "minimal", "low", "medium", "high"],
+        ThinkingStyle::Effort | ThinkingStyle::ResponsesEffort | ThinkingStyle::NumericEffort => {
+            &["off", "minimal", "low", "medium", "high"]
+        }
         ThinkingStyle::GlmToggle
         | ThinkingStyle::QwenToggle
         | ThinkingStyle::DeepseekModel
         | ThinkingStyle::None => &[],
     }
+}
+
+/// Responses models have distinct ladders even on the same connection.
+/// Keep unknown slugs on the conservative, compatible-server path.
+struct ResponsesLevels {
+    off: bool,
+    top: &'static str,
+    default: Option<ReasoningEffort>,
+}
+
+fn responses_levels(model: &str) -> Option<ResponsesLevels> {
+    use ReasoningEffort::{Medium, Off};
+    let (off, top, default) = match model {
+        "gpt-5.2" | "gpt-5.4" => (true, "xhigh", Some(Off)),
+        "gpt-5.5" => (true, "xhigh", Some(Medium)),
+        "gpt-5.3-codex" => (false, "xhigh", None),
+        "gpt-6-sol" => (true, "max", Some(Medium)),
+        "gpt-6.1-sol" => (false, "max", Some(Medium)),
+        "gpt-6.3-astra" => (false, "max", None),
+        _ => return None,
+    };
+    Some(ResponsesLevels { off, top, default })
+}
+
+pub fn model_control_levels(style: ThinkingStyle, model: &str) -> &'static [&'static str] {
+    if style == ThinkingStyle::ResponsesEffort {
+        if let Some(levels) = responses_levels(model) {
+            return if levels.off {
+                &["off", "low", "medium", "high", "max"]
+            } else {
+                &["low", "medium", "high", "max"]
+            };
+        }
+    }
+    control_levels(style)
 }
 
 /// The session thinking pin carried across a model switch, re-expressed on the
@@ -193,6 +216,14 @@ pub fn remap_effort_pin_for_style_change(
     next: ThinkingStyle,
     pin: ReasoningEffort,
 ) -> ReasoningEffort {
+    remap_effort_pin_for_levels(control_levels(previous), control_levels(next), pin)
+}
+
+pub fn remap_effort_pin_for_levels(
+    previous: &[&str],
+    next: &[&str],
+    pin: ReasoningEffort,
+) -> ReasoningEffort {
     match (style_ceiling(previous), style_ceiling(next)) {
         (Some(previous_ceiling), Some(next_ceiling))
             if previous_ceiling != next_ceiling && pin == previous_ceiling =>
@@ -206,8 +237,8 @@ pub fn remap_effort_pin_for_style_change(
 /// A dialect's top effort level — the last rung of its wire-accepted ladder.
 /// `None` for the shapes without a level list (toggle/pair collapse to Off/On;
 /// `none` emits nothing), which the pin remap treats as "leave the pin alone".
-fn style_ceiling(style: ThinkingStyle) -> Option<ReasoningEffort> {
-    control_levels(style)
+fn style_ceiling(levels: &[&str]) -> Option<ReasoningEffort> {
+    levels
         .last()
         .and_then(|level| ReasoningEffort::parse(level))
 }
@@ -228,6 +259,9 @@ fn style_ceiling(style: ThinkingStyle) -> Option<ReasoningEffort> {
 /// `model` is the configured model string: the `deepseek_model` pair's control
 /// IS the model name, so its default is the side the profile already points at.
 pub fn control_default(style: ThinkingStyle, model: &str) -> Option<ReasoningEffort> {
+    if style == ThinkingStyle::ResponsesEffort {
+        return responses_levels(model).and_then(|levels| levels.default);
+    }
     match style {
         // Absence serves the vendor-default effort `max` — the reason every
         // configured level emits explicitly on this wire.
@@ -244,9 +278,6 @@ pub fn control_default(style: ThinkingStyle, model: &str) -> Option<ReasoningEff
         } else {
             ReasoningEffort::Off
         }),
-        // Extended thinking is opt-in on the Messages wire: no `thinking` key
-        // means no thinking, so absence really is Off here.
-        ThinkingStyle::MessagesBudget => Some(ReasoningEffort::Off),
         ThinkingStyle::Effort
         | ThinkingStyle::ResponsesEffort
         | ThinkingStyle::OpenrouterEffort
@@ -264,10 +295,9 @@ pub const DEEPSEEK_REASONER_MODEL: &str = "deepseek-reasoner";
 
 /// Resolve the effective style: explicit configuration wins, then the
 /// OpenCode Go gateway, then the endpoint host, then the model-name prefix,
-/// then [`ThinkingStyle::None`]. `api_mode = messages` resolves to
-/// [`ThinkingStyle::MessagesBudget`] and `api_mode = responses` to
+/// then [`ThinkingStyle::None`]. `api_mode = responses` resolves to
 /// [`ThinkingStyle::ResponsesEffort`] when nothing more specific is pinned —
-/// each wire's one known dialect.
+/// that wire's one known dialect.
 pub fn resolve_thinking_style(
     explicit: Option<ThinkingStyle>,
     base_url: &str,
@@ -276,9 +306,6 @@ pub fn resolve_thinking_style(
 ) -> ThinkingStyle {
     if let Some(style) = explicit {
         return style;
-    }
-    if api_mode == ApiMode::Messages {
-        return ThinkingStyle::MessagesBudget;
     }
     if api_mode == ApiMode::Responses {
         return ThinkingStyle::ResponsesEffort;
@@ -294,20 +321,18 @@ pub fn resolve_thinking_style(
 /// The request-body changes a resolved style + level produce. `fields` merge
 /// after raw `request_options` (the first-class knob outranks the raw escape
 /// hatch for the keys it owns); `model_override` replaces the request's model
-/// string; `omit_temperature` drops the temperature key (Anthropic extended
-/// thinking rejects any temperature ≠ 1).
+/// string.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThinkingEmission {
     pub fields: Vec<(String, Value)>,
     pub model_override: Option<String>,
-    pub omit_temperature: bool,
 }
 
 impl ThinkingEmission {
     /// Whether the body needs the merge path at all. An empty emission keeps
     /// today's single-pass serialization and byte-identical bodies.
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty() && self.model_override.is_none() && !self.omit_temperature
+        self.fields.is_empty() && self.model_override.is_none()
     }
 }
 
@@ -345,18 +370,16 @@ pub fn emission_for(
             }
         }
         ThinkingStyle::ResponsesEffort => {
-            if off {
-                // Absence: the Responses reasoning field has no disable
-                // value, and an unknown enum value is a hard 400.
-                ThinkingEmission::default()
-            } else {
-                ThinkingEmission {
-                    fields: vec![(
-                        "reasoning".to_string(),
-                        json!({"effort": effort.effort_wire_value()}),
-                    )],
-                    ..ThinkingEmission::default()
-                }
+            let value = match (responses_levels(model), effort) {
+                (Some(levels), ReasoningEffort::Off) if levels.off => "none",
+                (Some(_), ReasoningEffort::Minimal | ReasoningEffort::Off) => "low",
+                (Some(levels), ReasoningEffort::Max) => levels.top,
+                (None, ReasoningEffort::Off) => return ThinkingEmission::default(),
+                _ => effort.effort_wire_value(),
+            };
+            ThinkingEmission {
+                fields: vec![("reasoning".to_string(), json!({"effort": value}))],
+                ..ThinkingEmission::default()
             }
         }
         ThinkingStyle::OpenrouterEffort => {
@@ -439,47 +462,7 @@ pub fn emission_for(
                 }
             }
         }
-        ThinkingStyle::MessagesBudget => {
-            if off {
-                ThinkingEmission::default()
-            } else {
-                ThinkingEmission {
-                    fields: vec![(
-                        "thinking".to_string(),
-                        json!({"type": "enabled", "budget_tokens": messages_budget_tokens(effort)}),
-                    )],
-                    omit_temperature: true,
-                    ..ThinkingEmission::default()
-                }
-            }
-        }
     }
-}
-
-/// The completion cap a Messages request carries when the operator sets no
-/// `request_options` `max_tokens`. One name for the one number the wire
-/// fallback and the thinking raise must agree on; the compaction reserve's
-/// documented default is sized to cover it (see
-/// `shared::compaction::DEFAULT_COMPACTION_RESERVE_TOKENS`).
-pub const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 4096;
-
-/// The Anthropic Messages `budget_tokens` for a level. `Off` never reaches
-/// this map (the off-shape is absence), so it folds into the highest budget.
-fn messages_budget_tokens(effort: ReasoningEffort) -> u64 {
-    match effort {
-        ReasoningEffort::Minimal => 1024,
-        ReasoningEffort::Low => 2048,
-        ReasoningEffort::Medium => 8192,
-        ReasoningEffort::High | ReasoningEffort::Max | ReasoningEffort::Off => 24576,
-    }
-}
-
-/// The minimum `max_tokens` a Messages request must carry so the thinking
-/// budget fits (`budget_tokens < max_tokens` is a wire requirement). The
-/// builder raises its `max_tokens` to at least budget +
-/// `DEFAULT_MAX_OUTPUT_TOKENS` when this style emits.
-pub fn messages_min_max_tokens(effort: ReasoningEffort) -> u64 {
-    messages_budget_tokens(effort) + DEFAULT_MAX_OUTPUT_TOKENS
 }
 
 /// The DeepSeek sibling model for a level: any non-off level thinks
@@ -758,7 +741,7 @@ mod tests {
             ThinkingStyle::DeepseekThinking
         );
         assert_eq!(
-            style_for("https://openrouter.ai/api/v1", "anthropic/claude-x"),
+            style_for("https://openrouter.ai/api/v1", "acme/opaque-model"),
             ThinkingStyle::OpenrouterEffort
         );
     }
@@ -1020,7 +1003,6 @@ mod tests {
             ThinkingStyle::Effort,
             ThinkingStyle::ResponsesEffort,
             ThinkingStyle::NumericEffort,
-            ThinkingStyle::MessagesBudget,
         ] {
             assert_eq!(
                 control_levels(style),
@@ -1052,11 +1034,6 @@ mod tests {
         assert_eq!(
             control_default(ThinkingStyle::DeepseekThinking, "deepseek-v4.1-flash"),
             Some(ReasoningEffort::High)
-        );
-        // Extended thinking is opt-in on the Messages wire — absence is Off.
-        assert_eq!(
-            control_default(ThinkingStyle::MessagesBudget, "claude-x"),
-            Some(ReasoningEffort::Off)
         );
         // Toggles default to thinking ON (any non-off level renders as On).
         for style in [ThinkingStyle::GlmToggle, ThinkingStyle::QwenToggle] {
@@ -1106,7 +1083,6 @@ mod tests {
             ThinkingStyle::Effort,
             ThinkingStyle::OpenrouterEffort,
             ThinkingStyle::NumericEffort,
-            ThinkingStyle::MessagesBudget,
         ] {
             let Some(default) = control_default(style, "any-model") else {
                 continue;
@@ -1118,29 +1094,6 @@ mod tests {
                 default.as_str()
             );
         }
-    }
-
-    #[test]
-    fn messages_mode_resolves_to_budget_style_when_unpinned() {
-        assert_eq!(
-            resolve_thinking_style(
-                None,
-                "https://api.anthropic.com",
-                "claude-x",
-                ApiMode::Messages
-            ),
-            ThinkingStyle::MessagesBudget
-        );
-        // The pin still wins on the messages wire.
-        assert_eq!(
-            resolve_thinking_style(
-                Some(ThinkingStyle::None),
-                "https://api.anthropic.com",
-                "claude-x",
-                ApiMode::Messages
-            ),
-            ThinkingStyle::None
-        );
     }
 
     #[test]
@@ -1179,10 +1132,6 @@ mod tests {
         );
         assert_eq!(
             control_shape(ThinkingStyle::OpenrouterEffort),
-            ThinkingControlShape::Effort
-        );
-        assert_eq!(
-            control_shape(ThinkingStyle::MessagesBudget),
             ThinkingControlShape::Effort
         );
     }
@@ -1282,8 +1231,7 @@ mod tests {
         );
         assert!(emission_for(ThinkingStyle::Effort, off, "gpt-5.2").is_empty());
 
-        // Responses API: the nested reasoning object; off is absence; max
-        // clamps to the surface's ceiling.
+        // Responses API: the nested reasoning object; the Sol model supports max.
         assert_eq!(
             emission_for(ThinkingStyle::ResponsesEffort, high, "gpt-6.1-sol").fields,
             vec![("reasoning".to_string(), json!({"effort": "high"}))]
@@ -1295,9 +1243,13 @@ mod tests {
                 "gpt-6.1-sol"
             )
             .fields,
-            vec![("reasoning".to_string(), json!({"effort": "high"}))]
+            vec![("reasoning".to_string(), json!({"effort": "max"}))]
         );
-        assert!(emission_for(ThinkingStyle::ResponsesEffort, off, "gpt-6.1-sol").is_empty());
+        assert!(emission_for(ThinkingStyle::ResponsesEffort, off, "unknown").is_empty());
+        assert_eq!(
+            emission_for(ThinkingStyle::ResponsesEffort, off, "gpt-6.1-sol").fields[0].1,
+            json!({"effort":"low"})
+        );
 
         // DeepSeek's thinking object: levels fold onto low/high, max is the
         // vendor's own top tier, off disables.
@@ -1421,7 +1373,6 @@ mod tests {
             ThinkingStyle::Effort,
             ThinkingStyle::ResponsesEffort,
             ThinkingStyle::NumericEffort,
-            ThinkingStyle::MessagesBudget,
         ] {
             assert!(
                 emission_for(style, None, "any-model").is_empty(),
@@ -1475,34 +1426,6 @@ mod tests {
     }
 
     #[test]
-    fn messages_budget_shapes() {
-        let high = Some(ReasoningEffort::High);
-        let emission = emission_for(ThinkingStyle::MessagesBudget, high, "claude-x");
-        assert_eq!(
-            emission.fields,
-            vec![(
-                "thinking".to_string(),
-                json!({"type": "enabled", "budget_tokens": 24576})
-            )]
-        );
-        assert!(
-            emission.omit_temperature,
-            "extended thinking requires temperature to be absent"
-        );
-        assert_eq!(messages_min_max_tokens(ReasoningEffort::High), 24576 + 4096);
-        assert_eq!(
-            messages_min_max_tokens(ReasoningEffort::Minimal),
-            1024 + 4096
-        );
-        assert!(emission_for(
-            ThinkingStyle::MessagesBudget,
-            Some(ReasoningEffort::Off),
-            "c"
-        )
-        .is_empty());
-    }
-
-    #[test]
     fn host_of_strips_scheme_path_port_and_userinfo() {
         assert_eq!(host_of("https://api.z.ai/api/paas/v4"), "api.z.ai");
         assert_eq!(host_of("http://localhost:1234/v1"), "localhost");
@@ -1525,7 +1448,6 @@ mod tests {
             ThinkingStyle::Effort,
             ThinkingStyle::ResponsesEffort,
             ThinkingStyle::NumericEffort,
-            ThinkingStyle::MessagesBudget,
             ThinkingStyle::None,
         ] {
             assert_eq!(ThinkingStyle::parse(style.as_str()), Some(style));

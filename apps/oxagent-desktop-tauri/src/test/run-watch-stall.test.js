@@ -275,7 +275,7 @@ describe("swarm and router event feeds prove run activity to the stall clock", (
     state.streaming = { ...freshStreamingState("s1"), status: "done" };
     state.streams = { s1: state.streaming };
     state.oxloop = { run_id: "r1", session_id: "s1", status: "running" };
-    state.swarm = { sessionId: "s1", seq: 0 };
+    state.swarm = { sessionId: "s1", status: "running", seq: 0 };
     const frozenStamp = new Date(t0).toISOString();
     invokeMock.mockImplementation(async (cmd) => {
       if (cmd === "gateway_request") return gatewaySnapshot(frozenStamp);

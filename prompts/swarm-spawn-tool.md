@@ -18,11 +18,10 @@ Write each task as a contract, not a transcript: the goal, the interfaces siblin
   `background: false` only when your very next step needs that wave's results;
   a blocking wave waits inline without a wall-clock deadline. Background
   children keep running even if the parent stops waiting.
-- `swarm_status {wait_seconds}` rechecks detached waves on demand: it reports
-  the in-flight count and any freshly finished child digests, waiting up to
-  `wait_seconds` (cap 600) and returning as soon as something reports. Use it
-  when you are out of independent work and waiting on a wave. It **consumes**
-  what it returns — those updates will not repeat as system notes.
+- No polling needed. Results arrive between iterations without interrupting
+  work. If only this turn's children remain, yield with a short progress update
+  and no tool calls. The host waits for the next completion within its budget.
+  `swarm_status` is for inspection; it consumes any fresh updates it returns.
 - `resume` is a list of unfinished child session ids (an earlier wave's `resume_hint` lines carry them). Each is validated before anything spawns — it must exist, be a child of this swarm's session, and have no run in flight; a bad id is a clear error naming the id. A resumed child continues its own conversation (its transcript carries the original contract and its progress) on its prior worktree when that survived, a fresh one otherwise — do not restate its task. Resumes count against the same worker slots and may be combined with new `tasks` in one call.
 
 The result contains a compact summary per child in input order: status, final answer (one line from wave 2 on), changed files, artifact id and commit for `swarm_apply`, token totals, and a tool-name/count breakdown. A child that did not finish also carries a `resume_hint` with its session id — that id is your `resume` input for a later wave. The full per-step trajectory remains in each child's flight receipt.

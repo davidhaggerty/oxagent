@@ -29,6 +29,74 @@ describe("thinking-level select (profile knob)", () => {
   });
 });
 
+describe("thinking-style select (Auto-first)", () => {
+  // The old select listed ten wire dialects as peers, so the one row that
+  // matters — Auto — was buried and the rest read as competing choices.
+  it("labels Auto with the resolved dialect and groups the rest", async () => {
+    const { providerForm } = await import("./providers.js");
+    const form = parse(providerForm({
+      agent_id: "gpt",
+      model: "gpt-5.2",
+      api_mode: "responses",
+      thinking_style: "responses_effort",
+      thinking_style_pin: null,
+    })).querySelector("form");
+    const select = form.querySelector('[name="thinking_style"]');
+    const options = [...select.querySelectorAll("option")];
+    expect(options[0].value).toBe("");
+    expect(options[0].hasAttribute("selected")).toBe(true);
+    expect(options[0].textContent).toContain("OpenAI Responses — reasoning.effort object");
+    expect(options[1].value).toBe("none");
+    expect(options[1].textContent).toContain("Off");
+    expect([...select.querySelectorAll("optgroup")].map((group) => group.label)).toEqual([
+      "Detected for this endpoint",
+      "Other provider dialects",
+    ]);
+    const detected = select.querySelector('optgroup[label="Detected for this endpoint"]');
+    expect([...detected.querySelectorAll("option")].map((option) => option.value)).toEqual(["responses_effort"]);
+  });
+
+  it("says nothing is sent when detection recognizes no dialect", async () => {
+    const { providerForm } = await import("./providers.js");
+    const form = parse(providerForm({ agent_id: "local", model: "qwen-4b", thinking_style: "none", thinking_style_pin: null })).querySelector("form");
+    const select = form.querySelector('[name="thinking_style"]');
+    expect(select.querySelector("option").textContent).toContain("nothing sent");
+    // No detected family → one plain group holding every dialect.
+    expect([...select.querySelectorAll("optgroup")].map((group) => group.label)).toEqual(["Thinking dialects"]);
+  });
+
+  it("keeps the GLM 5.3 dialect pinnable and selects the stored pin", async () => {
+    const { providerForm } = await import("./providers.js");
+    const form = parse(providerForm({ agent_id: "glm", model: "glm-5.3", thinking_style_pin: "glm_effort", thinking_style: "glm_effort" })).querySelector("form");
+    const select = form.querySelector('[name="thinking_style"]');
+    const selected = [...select.querySelectorAll("option")].filter((option) => option.hasAttribute("selected"));
+    expect(selected.map((option) => option.value)).toEqual(["glm_effort"]);
+  });
+
+  it("orders the connection select by the wire mode it speaks", async () => {
+    const { thinkingStyleOptions } = await import("./providers.js");
+    const select = parse(`<select>${thinkingStyleOptions({ pin: "", apiMode: "responses" })}</select>`);
+    const first = select.querySelector("optgroup");
+    expect(first.label).toBe("Detected for this endpoint");
+    expect([...first.querySelectorAll("option")].map((option) => option.value)).toEqual(["responses_effort"]);
+  });
+
+  it("offers every ThinkingStyle wire id the runtime can store", async () => {
+    // The select is the only pin surface: a style the enum stores but the
+    // list omits is unpinnable (responses_effort sat in that gap once).
+    const { thinkingStyleOptions } = await import("./providers.js");
+    const source = readFileSync(join(process.cwd(), "../../crates/llm-providers/src/thinking.rs"), "utf8");
+    const asStr = source.slice(source.indexOf("pub fn as_str(self)"), source.indexOf("pub fn parse("));
+    const wireIds = [...asStr.matchAll(/=> "([a-z_]+)"/g)].map((match) => match[1]);
+    expect(wireIds.length).toBeGreaterThan(5);
+    const select = parse(`<select>${thinkingStyleOptions({ pin: "" })}</select>`);
+    const offered = new Set([...select.querySelectorAll("option")].map((option) => option.value));
+    for (const wireId of wireIds) {
+      expect(offered.has(wireId), wireId).toBe(true);
+    }
+  });
+});
+
 describe("per-profile stream output cap", () => {
   const baseSave = {
     agent_id: "worker",
@@ -392,7 +460,6 @@ describe("provider swarm roles", () => {
     const { providerForm } = await import("./providers.js");
     const cloudUrls = {
       openai: "https://api.openai.com/v1",
-      anthropic: "https://api.anthropic.com/v1",
       deepseek: "https://api.deepseek.com/v1",
       openrouter: "https://openrouter.ai/api/v1",
       glm: "https://api.z.ai/api/paas/v4",
@@ -410,9 +477,10 @@ describe("provider swarm roles", () => {
 describe("provider presets", () => {
   it("carries the full named-provider catalog with wire modes", async () => {
     const { presetDefaults } = await import("./providers.js");
-    expect(presetDefaults("anthropic")).toMatchObject({
-      baseUrl: "https://api.anthropic.com/v1", apiMode: "messages", keyRequired: true, providerType: "cloud",
+    expect(presetDefaults("openai_responses")).toMatchObject({
+      baseUrl: "https://api.openai.com/v1", apiMode: "responses", keyRequired: true, providerType: "cloud",
     });
+    expect(presetDefaults("unknown_vendor").name).toBe("OpenAI-compatible");
     expect(presetDefaults("deepseek")).toMatchObject({
       baseUrl: "https://api.deepseek.com/v1", apiMode: "chat_completions", keyRequired: true,
     });
@@ -442,7 +510,6 @@ describe("provider presets", () => {
 
   it("infers the preset from each named provider's base URL", async () => {
     const { providerPreset } = await import("./providers.js");
-    expect(providerPreset({ base_url: "https://api.anthropic.com/v1" })).toBe("anthropic");
     expect(providerPreset({ base_url: "https://api.deepseek.com/v1" })).toBe("deepseek");
     expect(providerPreset({ base_url: "https://openrouter.ai/api/v1" })).toBe("openrouter");
     expect(providerPreset({ base_url: "https://api.z.ai/api/paas/v4" })).toBe("glm");
@@ -459,26 +526,62 @@ describe("provider presets", () => {
     expect(providerPreset({ base_url: "http://localhost:1234/v1", provider_type: "local" })).toBe("lm_studio");
   });
 
-  it("an Anthropic wire mode always infers the Anthropic preset, even behind a proxy", async () => {
-    // The save path writes api_mode from the preset — a messages-mode provider
-    // whose base_url is a custom proxy must edit back into the anthropic
-    // preset or the save would silently reset its wire mode.
+  it("does not infer, probe or silently reactivate a disabled transport", async () => {
+    const { connectionModal, providerForm, saveProvider, saveConnection } = await import("./providers.js");
+    const row = { id: "old", agent_id: "old", base_url: "https://api.openai.com/v1", api_mode: "disabled", model: "custom" };
+    state.providerConfig = { providers: [row], connections: [row] };
+    const form = parse(providerForm(row, true)).querySelector("form");
+    expect(form.querySelector('[name="preset"]').value).toBe("disabled");
+    await saveProvider(form, { ...row, preset: "disabled" });
+    connectionModal("old");
+    const connection = document.querySelector('[data-form="connection"]');
+    expect(connection.querySelector('[name="preset"]').value).toBe("disabled");
+    await saveConnection(connection, { ...row, connection_id: "old", preset: "disabled" });
+    expect(invokeMock.mock.calls.some(([, options]) => options?.path?.includes("provider-config"))).toBe(false);
+  });
+
+  it("blocks saving a disabled transport and shows the blocking message as a toast", async () => {
+    const { providerForm, saveProvider } = await import("./providers.js");
+    const row = { id: "old", agent_id: "old", base_url: "https://api.openai.com/v1", api_mode: "disabled", model: "custom" };
+    state.providerConfig = { providers: [row], connections: [] };
+    state.toasts = [];
+    const form = parse(providerForm(row, true)).querySelector("form");
+    await saveProvider(form, { ...row, preset: "disabled" });
+    expect(state.toasts.some((t) => t.message === "Select a supported provider before using this endpoint.")).toBe(true);
+    expect(state.toasts.some((t) => t.type === "bad")).toBe(true);
+    expect(invokeMock.mock.calls.some(([, options]) => options?.path?.includes("provider-config"))).toBe(false);
+  });
+
+  it("saves a valid payload when a supported transport is selected on a disabled connection", async () => {
+    const { providerForm, saveProvider } = await import("./providers.js");
+    const row = { id: "old", agent_id: "old", base_url: "https://api.openai.com/v1", api_mode: "disabled", model: "custom" };
+    state.providerConfig = { providers: [row], connections: [row] };
+    state.toasts = [];
+    const form = parse(providerForm(row, true)).querySelector("form");
+    await saveProvider(form, { ...row, agent_id: "old", base_url: "https://api.openai.com/v1", model: "custom", preset: "openai_responses", api_key: "", temperature: "0", timeout_seconds: "60", max_retries: "3", max_iterations: "15", max_history_window: "20", max_tool_output_chars: "2000", system_prompt_ids: [] });
+    const call = invokeMock.mock.calls.find(([, options]) => options?.path?.includes("/provider-config/providers/old"));
+    expect(call).toBeDefined();
+    const body = JSON.parse(call[1].body);
+    expect(body.api_mode).toBe("responses");
+  });
+
+  it("keeps custom compatible endpoints on the generic preset", async () => {
     const { providerPreset } = await import("./providers.js");
-    expect(providerPreset({ base_url: "https://proxy.example.net/anthropic", api_mode: "messages" })).toBe("anthropic");
+    expect(providerPreset({ base_url: "https://proxy.example.net/v1", api_mode: "chat_completions" })).toBe("openai_compatible");
   });
 
   it("writes api_mode from the preset on an inline provider save", async () => {
     const { saveProvider } = await import("./providers.js");
     const base = {
-      agent_id: "claude", display_name: "Claude", api_key: "", model: "claude-sonnet-4-5",
+      agent_id: "resp", display_name: "Responses", api_key: "", model: "gpt-6.1-sol",
       role: "big", temperature: "0", timeout_seconds: "60", max_retries: "3",
       max_iterations: "15", max_history_window: "20", max_tool_output_chars: "2000",
       system_prompt_ids: [],
     };
     const form = parse((await import("./providers.js")).providerForm()).querySelector("form");
-    await saveProvider(form, { ...base, base_url: "https://api.anthropic.com/v1", preset: "anthropic" });
-    const anthropic = invokeMock.mock.calls.find(([, options]) => options?.path?.includes("/provider-config/providers/claude"));
-    expect(JSON.parse(anthropic[1].body).api_mode).toBe("messages");
+    await saveProvider(form, { ...base, base_url: "https://api.openai.com/v1", preset: "openai_responses" });
+    const responses = invokeMock.mock.calls.find(([, options]) => options?.path?.includes("/provider-config/providers/resp"));
+    expect(JSON.parse(responses[1].body).api_mode).toBe("responses");
 
     invokeMock.mockClear();
     invokeMock.mockResolvedValue("{}");
@@ -491,17 +594,17 @@ describe("provider presets", () => {
     const { providerForm, saveProvider } = await import("./providers.js");
     state.providerConfig = {
       providers: [],
-      connections: [{ id: "anthropic", display_name: "Anthropic", base_url: "https://api.anthropic.com/v1" }],
+      connections: [{ id: "openrouter", display_name: "OpenRouter", base_url: "https://openrouter.ai/api/v1" }],
     };
-    const form = parse(providerForm({ connection: "anthropic", model: "claude-sonnet-4-5" })).querySelector("form");
+    const form = parse(providerForm({ connection: "openrouter", model: "glm-5.3" })).querySelector("form");
     await saveProvider(form, {
-      agent_id: "sonnet", display_name: "Sonnet", base_url: "https://api.anthropic.com/v1",
-      api_key: "", model: "claude-sonnet-4-5", connection: "anthropic", role: "big",
-      preset: "anthropic", temperature: "0", timeout_seconds: "60", max_retries: "3",
+      agent_id: "routed", display_name: "Routed", base_url: "https://openrouter.ai/api/v1",
+      api_key: "", model: "glm-5.3", connection: "openrouter", role: "big",
+      preset: "openrouter", temperature: "0", timeout_seconds: "60", max_retries: "3",
       max_iterations: "15", max_history_window: "20", max_tool_output_chars: "2000",
       system_prompt_ids: [],
     });
-    const request = invokeMock.mock.calls.find(([, options]) => options?.path?.includes("/provider-config/providers/sonnet"));
+    const request = invokeMock.mock.calls.find(([, options]) => options?.path?.includes("/provider-config/providers/routed"));
     expect("api_mode" in JSON.parse(request[1].body)).toBe(false);
   });
 
@@ -578,7 +681,7 @@ describe("provider presets", () => {
 
     const base = (agent_id, max_iterations) => ({
       agent_id, display_name: agent_id, base_url: "https://api.example.com/v1",
-      api_key: "", model: "m", role: "big", preset: "anthropic",
+      api_key: "", model: "m", role: "big", preset: "deepseek",
       temperature: "0", timeout_seconds: "60", max_retries: "3",
       max_iterations, max_history_window: "20", max_tool_output_chars: "2000",
       system_prompt_ids: [],
@@ -624,7 +727,7 @@ describe("provider presets", () => {
 
     const base = (agent_id, temperature) => ({
       agent_id, display_name: agent_id, base_url: "https://api.example.com/v1",
-      api_key: "", model: "m", role: "big", preset: "anthropic",
+      api_key: "", model: "m", role: "big", preset: "deepseek",
       temperature, timeout_seconds: "60", max_retries: "3",
       max_iterations: "1234", max_history_window: "20", max_tool_output_chars: "2000",
       system_prompt_ids: [],
@@ -652,7 +755,7 @@ describe("provider presets", () => {
     const attached = parse(providerForm()).querySelector("form");
     document.body.appendChild(attached);
     try {
-      applyProviderPreset("anthropic");
+      applyProviderPreset("deepseek");
       expect(attached.querySelector('[name="temperature"]').value).toBe("1");
     } finally {
       attached.remove();
@@ -665,23 +768,23 @@ describe("provider presets", () => {
     invokeMock.mockClear();
     invokeMock.mockResolvedValue("{}");
     const form = document.createElement("form");
-    form.innerHTML = `<input name="connection_id" value=""><input name="display_name" value="Anthropic"><input name="base_url" value="https://api.anthropic.com/v1"><input name="preset" value="anthropic"><input name="timeout_seconds" value="60"><button type="submit">Create</button>`;
+    form.innerHTML = `<input name="connection_id" value=""><input name="display_name" value="OpenRouter"><input name="base_url" value="https://openrouter.ai/api/v1"><input name="preset" value="openrouter"><input name="timeout_seconds" value="60"><button type="submit">Create</button>`;
     await saveConnection(form, {
-      connection_id: "", display_name: "Anthropic", base_url: "https://api.anthropic.com/v1",
-      preset: "anthropic", timeout_seconds: "60",
+      connection_id: "", display_name: "OpenRouter", base_url: "https://openrouter.ai/api/v1",
+      preset: "openrouter", timeout_seconds: "60",
     });
-    const call = invokeMock.mock.calls.find(([, options]) => (options?.path || "").includes("/provider-config/connections/anthropic"));
+    const call = invokeMock.mock.calls.find(([, options]) => (options?.path || "").includes("/provider-config/connections/openrouter"));
     expect(call).toBeDefined();
     const body = JSON.parse(call[1].body);
     expect(body.provider_type).toBe("cloud");
-    expect(body.api_mode).toBe("messages");
+    expect(body.api_mode).toBe("chat_completions");
   });
 
   it("renders the full preset list in both forms with the generic option last", async () => {
     const { providerForm, connectionModal } = await import("./providers.js");
     const options = [...parse(providerForm()).querySelectorAll('[name="preset"] option')].map((option) => option.value);
     expect(options).toEqual([
-      "lm_studio", "ollama", "llama_cpp", "openai", "openai_responses", "anthropic",
+      "lm_studio", "ollama", "llama_cpp", "openai", "openai_responses",
       "deepseek", "openrouter", "glm", "glm_coding_plan", "opencode_zen", "chatgpt_plan", "openai_compatible",
     ]);
     connectionModal();
@@ -1832,10 +1935,7 @@ describe("sign in with ChatGPT (auth follows the provider type — no picker)", 
     expect(signOut.hidden).toBe(true);
   });
 
-  it("sign out drops the credential so the next Connect registers again", async () => {
-    // Connect re-authorizes the registration the gateway already holds; only
-    // removing the credential makes the next Connect a first registration,
-    // which is what gives the operator a fresh share of their plan.
+  it("sign out clears tokens but preserves verified registration", async () => {
     const { providerForm, signOutChatGpt } = await import("./providers.js");
     const node = parse(providerForm({ agent_id: "w", model: "m", auth_mode: "chatgpt_subscription" }));
     const form = node.querySelector("form");
@@ -1846,6 +1946,7 @@ describe("sign in with ChatGPT (auth follows the provider type — no picker)", 
 
     invokeMock.mockReset();
     invokeMock.mockResolvedValue({ status: 200, body: JSON.stringify({ removed: true }) });
+    expect(form.textContent).toContain("keeps the verified registration");
     await signOutChatGpt(form);
 
     const call = invokeMock.mock.calls.find(([, options]) => options?.path?.includes("/provider-config/chatgpt/auth/logout"));

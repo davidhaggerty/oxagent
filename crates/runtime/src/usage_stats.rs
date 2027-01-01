@@ -298,7 +298,6 @@ pub(crate) fn endpoint_provider(base_url: Option<&str>) -> (String, Option<Strin
         "api.deepseek.com" => "DeepSeek",
         "opencode.ai" => "OpenCode",
         "api.openai.com" => "ChatGPT",
-        "api.anthropic.com" => "Anthropic",
         "api.moonshot.cn" | "api.moonshot.ai" => "Moonshot",
         "api.minimax.io" | "api.minimaxi.com" => "MiniMax",
         "api.stepfun.com" => "StepFun",
@@ -1122,15 +1121,7 @@ mod tests {
         // its rows unpriced and its tokens counted as unpriced remainder —
         // the surface sum is a floor with the unknown quantified beside it.
         let interactive = vec![
-            interactive_row(
-                "claude-sonnet-4-5",
-                "2026-08-01",
-                1,
-                1_000_000,
-                100_000,
-                0,
-                1,
-            ),
+            interactive_row("gpt-5", "2026-08-01", 1, 1_000_000, 100_000, 0, 1),
             interactive_row("mystery-model", "2026-08-01", 1, 500, 100, 0, 0),
         ];
         let pricing = config::CostConfig::default();
@@ -1139,11 +1130,11 @@ mod tests {
             .interactive
             .models
             .iter()
-            .find(|m| m.model == "claude-sonnet-4-5")
+            .find(|m| m.model == "gpt-5")
             .unwrap();
-        // 1M miss at $3 + 100k completion at $15 = $3.00 + $1.50.
+        // 1M miss at $1.25 + 100k completion at $10 = $1.25 + $1.00.
         let cost = priced.estimated_cost_usd.expect("catalog price");
-        assert!((cost - 4.5).abs() < 1e-9, "cost was {cost}");
+        assert!((cost - 2.25).abs() < 1e-9, "cost was {cost}");
         let mystery = stats
             .interactive
             .models
@@ -1152,7 +1143,7 @@ mod tests {
             .unwrap();
         assert!(mystery.estimated_cost_usd.is_none());
         // Floor + remainder: priced sum stands alone, unpriced tokens disclosed.
-        assert!((stats.interactive.estimated_cost_usd - 4.5).abs() < 1e-9);
+        assert!((stats.interactive.estimated_cost_usd - 2.25).abs() < 1e-9);
         assert_eq!(stats.interactive.unpriced_tokens, 600);
     }
 

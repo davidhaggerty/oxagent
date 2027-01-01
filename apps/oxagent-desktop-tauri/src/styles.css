@@ -24,6 +24,8 @@
  *          fixed bottom sheet over a scrim — one rung above the floater so
  *          the sheet and its backdrop sit above every window, below modals.
  *   9999 Modals, toasts, the drag-over veil, the skip link.
+ *   2147483000 Full-screen compare stage: covers the entire app, including
+ *          modal overlays, while the live artifact panels are open.
  *
  * Pins: menu-consistency.test.js asserts .overflow-menu > 90 and both
  * approval-floater rules > 120, all < 9999.
@@ -279,6 +281,16 @@
   --space-8: 16px;
   --space-10: 20px;
   --space-12: 24px;
+
+  /* INSET LADDER (3/5/7/9px). Sub-token insets 3/5/7/9px are deliberate
+     hairlines inside small controls; the --space-* ladder above owns outer
+     rhythm (gaps, margins, region padding). The inset ladder is a closed set:
+     .swarm-pill (3px 9px), .swarm-board-composer input (5px 9px),
+     .composer-highlight (7px 9px), .composer-menu-group-label (5px 8px 3px),
+     .composer-mode-option (3px 8px), .cc-label (0 5px) and
+     .cc-approval-badge (1px 7px) are its current sites, and 1px stays the
+     border hairline weight. src/test/ux-inset-ladder.test.js pins the set and
+     fails on a new off-ladder px in those families. */
 
   /* Control heights — the one ladder a clickable row's height answers to.
      sm is the compact chip scale, md the default floor, lg the roomier list
@@ -889,11 +901,12 @@ html[data-blur-heavy="1"] {
   }
 
   /* Accent swatches and code-theme chips are round chip controls whose
-     pressed cue is a border-color step — and the forced palette flattens
-     every author border color to CanvasText, so pressed and rest paint
-     identically. They carry no text, so weight and underline can't hold
-     them; forced-colors preserves outline geometry, so the pressed chip
-     wears a system-color ring: presence, not color. */
+     pressed cue is a ring (the swatch's border-color, the chip's outline
+     color) — and the forced palette flattens every author color to
+     CanvasText, so pressed and rest paint identically. They carry no text,
+     so weight and underline can't hold them; forced-colors preserves outline
+     geometry, so the pressed chip wears a system-color ring: presence, not
+     color. */
   .accent-swatch[aria-pressed="true"],
   .code-theme-chip[aria-pressed="true"] {
     outline: 2px solid CanvasText;
@@ -1104,9 +1117,10 @@ h1, h2, h3, p { margin: 0; }
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   border: none;
   background: transparent;
+  box-shadow: none;
   color: var(--muted);
   font-size: 18px;
   cursor: pointer;
@@ -1381,16 +1395,20 @@ h1, h2, h3, p { margin: 0; }
 /* Segmented control (On/Off toggles in the settings modals). Combines the flex
    layout with its visual treatment in one place — previously these were split
    across two rules (the shared flex group above and a standalone block ~1000
-   lines down) that only composed correctly by accident. */
+   lines down) that only composed correctly by accident.
+   Shares its On/Off geometry with the always-visible `.composer-mode` switch,
+   which is the reference surface: --space-1 gap and inset, 8px/6px radii,
+   --control-sm height tier. Keep both families in step; pinned by
+   src/test/ux-segment-coherence.test.js. */
 .segment-control {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-1);
   padding: var(--space-1);
   border-radius: 8px; /* macOS segmented-control geometry */
   background: var(--tab-track);
 }
-.segment-control button { flex: 1; min-height: var(--control-sm); padding: 2px 7px; border: 0; border-radius: 6px; background: transparent; box-shadow: none; font-size: 11px; white-space: nowrap; }
+.segment-control button { flex: 1; min-height: var(--control-sm); padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; box-shadow: none; font-size: 11px; white-space: nowrap; }
 .segment-control button.active { background: var(--tab-active); box-shadow: var(--shadow-soft), var(--highlight-top); }
 .segment-control button:not(.active):active { background: var(--overlay-soft-2); }
 
@@ -1609,14 +1627,23 @@ button.icon:hover { background: var(--surface-hover); }
 /* Link-styled button: borderless, backgroundless, underlined, small. Used for
    secondary inline actions ("Add model", "Reset selection", "Reset"). The base
    rule covers all three call sites so they render identically; the old scoped
-   .session-setting .link-btn and .prompt-editor-actions .link rules are gone. */
+   .session-setting .link-btn and .prompt-editor-actions .link rules are gone.
+   The global `button` chrome is a capsule with a soft shadow and a 28px floor;
+   reset all of it (shadow, radius, floor height) or the transparent button
+   still reads as an empty pill behind the label. The label keeps its natural
+   width so a squeezed flex row never spills text past a pill edge. */
 button.link {
+  flex: none;
+  min-height: 0;
   padding: 0;
   border: none;
+  border-radius: 0;
   background: none;
+  box-shadow: none;
   color: var(--accent-ink);
   font-size: 11px;
   text-decoration: underline;
+  white-space: nowrap;
   cursor: pointer;
 }
 /* The 11px underline needs AA on whatever surface it lands on, and --accent is
@@ -1983,11 +2010,13 @@ textarea { resize: vertical; }
 .provider-group-action {
   width: 18px;
   height: var(--control-sm);
+  min-height: var(--control-sm);
   padding: 0;
   font-size: 13px;
   color: var(--faint);
   border: 0;
   background: transparent;
+  box-shadow: none;
   border-radius: 6px;
   cursor: pointer;
 }
@@ -2029,7 +2058,7 @@ textarea { resize: vertical; }
    wraps to its own full-width line below the parent row (a raw grid item
    inside the flex row once blew the 300px sidebar out horizontally — the
    clipped badges + stray horizontal scrollbar). */
-.swarm-children { display: grid; gap: 2px; padding-left: 10px; margin-top: 4px; flex: 1 1 100%; min-width: 0; }
+.swarm-children { display: grid; gap: var(--space-1); padding-left: var(--space-5); margin-top: var(--space-2); flex: 1 1 100%; min-width: 0; }
 .thread-card--child {
   border-color: transparent;
 }
@@ -2626,7 +2655,7 @@ textarea { resize: vertical; }
   gap: var(--space-2) var(--space-6);
   padding: var(--space-3);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--card);
 }
 .prompt-draft-row-title {
@@ -2683,7 +2712,7 @@ textarea { resize: vertical; }
   gap: var(--space-1) var(--space-6);
   padding: var(--space-3);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--card);
 }
 .checkpoint-row.is-current { border-color: var(--accent-bright); box-shadow: inset 2px 0 0 var(--accent-bright); }
@@ -2784,7 +2813,7 @@ textarea { resize: vertical; }
   gap: var(--space-3);
   padding: var(--space-3);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--card);
 }
 .schedule-row-head { display: flex; align-items: center; gap: var(--space-4); min-width: 0; flex-wrap: wrap; }
@@ -2822,7 +2851,7 @@ textarea { resize: vertical; }
   gap: 4px;
   padding: var(--space-3);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--card);
 }
 .inbox-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
@@ -2843,7 +2872,7 @@ textarea { resize: vertical; }
   gap: var(--space-2);
   padding: var(--space-3);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--card);
 }
 .consult-row-head { display: flex; align-items: center; gap: var(--space-4); min-width: 0; flex-wrap: wrap; }
@@ -2892,7 +2921,7 @@ textarea { resize: vertical; }
   line-height: 1.5;
   padding: var(--space-3);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--card);
   color: var(--text);
 }
@@ -3038,6 +3067,7 @@ textarea { resize: vertical; }
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
+  box-shadow: none;
   color: var(--faint);
   cursor: pointer;
   transition: color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std), background var(--dur-fast) var(--ease-std);
@@ -3759,7 +3789,7 @@ textarea { resize: vertical; }
 }
 .message-content--failed .failed-glyph { display: inline-flex; align-items: center; margin-right: 4px; }
 .message-actions { margin-top: 8px; display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
-.message-edit-btn { padding: 3px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--faint); font-size: 10px; cursor: pointer; opacity: 0; transition: opacity var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std); }
+.message-edit-btn { min-height: 0; padding: 3px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--faint); font-size: 10px; cursor: pointer; opacity: 0; transition: opacity var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std); }
 .message:hover .message-edit-btn, .message-edit-btn:focus-visible { opacity: 1; }
 .message-edit-btn:hover { color: var(--accent-bright); border-color: var(--border-glow); }
 .message p { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -4182,12 +4212,12 @@ textarea { resize: vertical; }
    word (hover = the reason) plus an inline copy button. The row stays collapsed instead of force-opening;
    the AA-tuned --bad-ink keeps the word readable on the card. */
 .tc-fail-word { color: var(--bad-ink); font-size: 11px; line-height: 1; white-space: nowrap; text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; flex: 0 0 auto; }
-.tc-fail-copy { background: none; border: none; padding: 0 2px; color: var(--faint); cursor: pointer; display: inline-flex; align-items: center; flex: 0 0 auto; }
+.tc-fail-copy { min-height: 0; background: none; border: none; border-radius: 0; box-shadow: none; padding: 0 2px; color: var(--faint); cursor: pointer; display: inline-flex; align-items: center; flex: 0 0 auto; }
 .tc-fail-copy:hover { color: var(--bad-ink); }
 .tc-fail-copy svg { width: 11px; height: 11px; }
 /* Chat→lab bridge: the quiet "View in Benchmarks →" link on benchmark_control
    tool cells. Link-styled so it reads as navigation, not a form control. */
-.tc-bench-link { margin-left: 21px; background: none; border: none; padding: 0; color: var(--accent-bright); font-size: 12px; cursor: pointer; text-decoration: none; }
+.tc-bench-link { margin-left: 21px; min-height: 0; background: none; border: none; border-radius: 0; box-shadow: none; padding: 0; color: var(--accent-bright); font-size: 12px; cursor: pointer; text-decoration: none; }
 .tc-bench-link:hover { text-decoration: underline; }
 .tc-output { margin: 4px 0 6px 21px; padding: 8px 10px; background: var(--tool-cell-bg); border-left: 2px solid var(--border); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; max-height: 40vh; overflow-y: auto; }
 /* Truncation notice: a server-truncated result's counts bar with
@@ -4357,7 +4387,7 @@ textarea { resize: vertical; }
 /* A workspace path in prose is clickable (`lib/markdown.js` tags the span,
    `actions/links.js` reveals it). It inherits the code chip's ink and metrics so
    the affordance adds a hint of underline, never a second kind of chip. */
-.markdown-body code .path-link { display: inline; font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+.markdown-body code .path-link { display: inline; min-height: 0; font: inherit; color: inherit; background: none; border: 0; border-radius: 0; box-shadow: none; padding: 0; margin: 0; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
 .markdown-body code .path-link:hover { color: var(--accent-bright); text-decoration: underline; }
 .markdown-body code .path-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .markdown-body blockquote { margin: 8px 0; padding: 6px 14px; border-left: 3px solid var(--border-glow); color: var(--muted); }
@@ -4465,7 +4495,7 @@ textarea { resize: vertical; }
 .code-block { margin: 12px 0; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--code-bg); box-shadow: none; }
 .code-block-header { display: flex; align-items: center; justify-content: space-between; padding: 5px 12px; background: var(--overlay-soft-2); border-bottom: 1px solid var(--border); }
 .code-lang { font-size: 10px; font-weight: 600; color: var(--muted); text-transform: lowercase; font-family: var(--mono-stack); }
-.code-copy-btn { padding: 3px 10px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; transition: background 0.15s, color 0.15s; }
+.code-copy-btn { min-height: 0; padding: 3px 10px; border: none; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--muted); font-size: 11px; cursor: pointer; transition: background 0.15s, color 0.15s; }
 .code-copy-btn:hover { background: var(--surface-hover); color: var(--text); }
 .code-copy-btn.copied { color: var(--good-ink); }
 .code-block pre { margin: 0; padding: 12px 14px; overflow-x: auto; }
@@ -4805,9 +4835,10 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   display: flex; align-items: center; justify-content: center; gap: var(--space-2);
   width: 100%; padding: var(--space-2) var(--space-3);
   border: 0; border-radius: var(--radius-md); background: transparent;
+  box-shadow: none;
   color: var(--faint); font: inherit; font-size: var(--fs-footnote);
   line-height: var(--lh-footnote); cursor: pointer;
-  transition: color 120ms ease, background 120ms ease;
+  transition: color var(--dur-fast) var(--ease-std), background var(--dur-fast) var(--ease-std);
 }
 .transcript-history-gap:hover, .transcript-history-gap:focus-visible {
   color: var(--accent-ink);
@@ -4849,7 +4880,7 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   border: 1px solid color-mix(in srgb, var(--accent-ink) 55%, transparent);
   background: transparent; color: var(--text);
   opacity: 0.55; cursor: pointer;
-  transition: opacity 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: opacity var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
 }
 .jump-latest:hover, .jump-latest:focus-visible { opacity: 1; border-color: var(--accent-ink); color: var(--accent-ink); }
 .jump-latest .icon { width: 14px; height: 14px; font-size: 14px; }
@@ -4888,6 +4919,22 @@ details.arg-dump .code-block { margin: 6px 0 0; }
 [data-density="classic"] .composer:focus-within { border-color: var(--border-glow); box-shadow: var(--shadow-soft), var(--highlight-top), 0 0 0 3px var(--gold-soft); }
 [data-density="classic"] .composer textarea { min-height: 56px; border-color: var(--border-soft); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; }
 [data-density="classic"] .composer-prompt { display: none; }
+
+/* Click acknowledgment on the already-focused draft: while the field holds
+   focus its ring is steady, so clicking it again moved nothing on screen and
+   read as an ignored click. The pulse re-lights the ring for a beat (actions.js
+   adds and removes the class on a timer, so under reduced motion or the
+   animations-off stamp the ring still flashes as a static state change). It
+   sits here, after the density blocks, so its ring wins at equal specificity. */
+.composer-field.is-click-pulse > textarea {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent);
+  animation: composer-click-pulse 180ms var(--ease-std);
+}
+@keyframes composer-click-pulse {
+  0% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 42%, transparent); }
+  100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent); }
+}
 .attachment-list { display: flex; gap: 8px; overflow-x: auto; }
 .attachment-tile {
   display: flex;
@@ -4897,7 +4944,7 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   gap: var(--space-4);
   padding: 9px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--overlay-soft-2);
 }
 .attachment-tile span { min-width: 0; }
@@ -4957,7 +5004,7 @@ details.arg-dump .code-block { margin: 6px 0 0; }
 /* The review band: a verdict is owed, not failed — the operator-attention
    accent, distinct from warn (timeout) and bad (real failure). */
 .pill.review { color: var(--accent); background: var(--accent-soft); }
-.benchmark-page-header { display: flex; align-items: end; justify-content: space-between; gap: 20px; padding: 8px 2px 4px; }
+.benchmark-page-header { display: flex; align-items: end; justify-content: space-between; gap: var(--space-10); padding: var(--space-4) var(--space-1) var(--space-2); }
 /* Jump chips: one per rendered Lab section, in panel
    order — results reachable in one click instead of a scroll hunt. Control
    ladder: --control-sm height, token padding, hairline border, shared pill
@@ -4975,7 +5022,7 @@ details.arg-dump .code-block { margin: 6px 0 0; }
 }
 .lab-jump button:hover { color: var(--text); border-color: var(--border-glow); }
 .lab-jump button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.benchmark-page-header h2 { margin-top: 4px; font-size: var(--fs-largetitle); line-height: var(--lh-largetitle); font-weight: 600; letter-spacing: -0.02em; }
+.benchmark-page-header h2 { margin-top: var(--space-2); font-size: var(--fs-largetitle); line-height: var(--lh-largetitle); font-weight: 600; letter-spacing: -0.02em; }
 .benchmark-page-header p { margin-top: 5px; color: var(--muted); }
 .eyebrow, .section-heading span { color: var(--accent-bright); font: 600 10px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; text-transform: uppercase; }
 .benchmark-welcome { display: grid; gap: 20px; padding: 28px; border: 1px solid var(--border); border-radius: 18px; background: linear-gradient(145deg, var(--overlay-soft-2), var(--card) 75%); box-shadow: var(--shadow-soft), var(--highlight-top); }
@@ -5123,7 +5170,7 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   overflow: auto;
   padding: var(--space-6);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -5144,8 +5191,11 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-height: 0;
   background: none;
   border: none;
+  border-radius: 0;
+  box-shadow: none;
   padding: 2px 0;
   cursor: pointer;
   font: inherit;
@@ -5411,6 +5461,7 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   border: 0;
   border-radius: var(--radius-sm);
   background: none;
+  box-shadow: none;
   color: var(--text);
   font-size: 12px;
   text-align: left;
@@ -5653,7 +5704,7 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   gap: var(--space-5);
   padding: var(--space-6);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   /* Use the theme overlay variable (not a hardcoded dark rgba) so the card
      reads correctly in light mode. */
   background: var(--overlay-soft);
@@ -5818,9 +5869,9 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   color: var(--faint);
   font-weight: 400;
 }
-/* The mini composer: a prose-in draft panel above the task rows. The draft
-   lands in the form for review; nothing here submits anything. */
-.benchmark-draft .draft-composer {
+/* The editor's chat handoff: a prose-in panel above the task rows that opens
+   a benchmark-mode chat with the description; nothing here submits the form. */
+.benchmark-chat-handoff .draft-composer {
   display: grid;
   gap: var(--space-3);
   padding: var(--space-4) var(--space-5);
@@ -5828,21 +5879,21 @@ details.arg-dump .code-block { margin: 6px 0 0; }
   border-radius: var(--radius-md);
   background: var(--overlay-soft-2);
 }
-.benchmark-draft .draft-composer-head {
+.benchmark-chat-handoff .draft-composer-head {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-3);
 }
-.benchmark-draft .draft-composer-head h3 {
+.benchmark-chat-handoff .draft-composer-head h3 {
   margin: 0;
 }
-.benchmark-draft .draft-composer-row {
+.benchmark-chat-handoff .draft-composer-row {
   display: flex;
   align-items: center;
   gap: var(--space-3);
 }
-.benchmark-draft .draft-composer-row .hint {
+.benchmark-chat-handoff .draft-composer-row .hint {
   margin: 0;
 }
 /* Advanced preserved-fields block (description context, extra scoring rules,
@@ -6071,12 +6122,12 @@ details.arg-dump .code-block { margin: 6px 0 0; }
 .task-result p.task-why { margin: 0; color: var(--text); font-size: 12px; line-height: 1.45; }
 /* The run story's buckets: the summary IS the task list's navigation, so a
    bucket reads as a control, not as prose. */
-.story-bucket { padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--border); cursor: pointer; }
+.story-bucket { min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--text); font: inherit; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--border); cursor: pointer; }
 .story-bucket:hover { text-decoration-color: var(--accent); }
 .story-bucket.is-active { color: var(--accent); text-decoration-color: var(--accent); font-weight: 600; }
 /* The filtered list's note: what is being shown, and the way back. */
 .task-filter-note { margin: 0 0 var(--space-3); color: var(--muted); font-size: 12px; }
-.task-filter-note .ghost { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: inherit; text-decoration: underline; cursor: pointer; }
+.task-filter-note .ghost { min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--accent); font: inherit; font-size: inherit; text-decoration: underline; cursor: pointer; }
 /* The expanded panel's raw reason: what the harness actually saw, kept
    lossless beside the row's prose (for an execution-graded task that is the
    verification command's own stderr). */
@@ -6178,7 +6229,7 @@ td.review { color: var(--accent); }
 /* The preview is the way into the Canvas panel: a plain button so it is
    keyboard-reachable (the delegated -action handler fires on Enter/Space) and
    the image keeps its own box. */
-.artifact-open { display: block; padding: 0; border: none; background: none; cursor: pointer; text-align: left; }
+.artifact-open { display: block; min-height: 0; padding: 0; border: none; border-radius: 0; background: none; box-shadow: none; cursor: pointer; text-align: left; }
 .artifact-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .artifact-open:hover .artifact-preview { border-color: var(--accent); }
 .task-output-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
@@ -6320,7 +6371,8 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
    same close path as ×, Esc, and the backdrop. */
 .modal-back {
   display: inline-flex; align-items: center; gap: 4px; margin-bottom: 6px;
-  padding: 0; border: 0; background: none; cursor: pointer;
+  min-height: 0; padding: 0; border: 0; border-radius: 0; background: none;
+  box-shadow: none; cursor: pointer;
   color: var(--accent); font-size: 12px; font-weight: 600;
 }
 .modal-back:hover { text-decoration: underline; }
@@ -6359,14 +6411,14 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   font-size: 13px;
   line-height: 1.5;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--card);
 }
 .provider-list { display: grid; align-content: start; gap: var(--space-3); }
 .provider-list-heading { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); padding: 2px 2px 0; }
 .provider-connection-group { display: grid; gap: var(--space-3); padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
 .provider-connection-heading { display: flex; align-items: center; gap: var(--space-3); }
-.provider-connection-name { display: grid; min-width: 0; flex: 1; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; cursor: pointer; font-weight: 600; }
+.provider-connection-name { display: grid; min-width: 0; flex: 1; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--text); text-align: left; cursor: pointer; font-weight: 600; }
 .provider-connection-name small { overflow: hidden; color: var(--faint); font-size: 10px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .provider-connection-profiles { display: grid; gap: var(--space-3); padding-left: 8px; }
 /* A model-profile row reads as a list row, not a capsule button: the model
@@ -6380,7 +6432,7 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   gap: 4px;
   min-height: var(--control-md);
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-5);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
 }
 /* The row's pick target fills it; the role mark rides at the right end. The
    inner button drops the global capsule chrome (border, fill, shadow, floor
@@ -7384,7 +7436,7 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   outline-offset: 1px;
 }
 .comparison-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.comparison-table th, .comparison-table td { padding: 6px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+.comparison-table th, .comparison-table td { padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--border); text-align: left; }
 .comparison-table th { font-weight: 600; white-space: nowrap; }
 @media (max-width: 720px) { .comparison-table th { white-space: normal; word-break: break-word; } }
 /* Pin the task-name column so it stays visible while scrolling across runs.
@@ -7400,7 +7452,7 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
    evidence behind it. The button wears the cell's own look — no chrome, no
    border — so the matrix still reads as a table of facts until the operator
    reaches for one. */
-.comparison-table .comparison-cell { display: inline-block; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.comparison-table .comparison-cell { display: inline-block; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .comparison-table .comparison-cell:hover small { color: var(--text); }
 .comparison-table .comparison-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 .comparison-table .warn { color: var(--warn-ink); }
@@ -7417,21 +7469,23 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .benchmark-copy .bm-lane-count > span { display: inline; }
 
 /* ─── Comparison bar (selection trigger) ─── */
-.comparison-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin-bottom: 8px; border: 1px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.comparison-bar { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-6); margin-bottom: var(--space-4); border: 1px solid var(--accent); border-radius: var(--radius-md); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .comparison-bar span { flex: 1; font-size: 12px; color: var(--muted); }
 
 /* ─── Analytics dashboard (Analytics tab) ─── */
 /* align-items:start — a short card (the score sparkline) must not stretch to
    its row-mate's height and die in dead space below its content. */
-.analytics-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; align-items: start; }
+.analytics-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-6); margin-bottom: var(--space-8); align-items: start; }
 /* A card too wide for a half column (the 9-column run telemetry tables)
    claims the whole row instead of forcing a permanent horizontal auto-scroll. */
 .analytics-grid .span-full { grid-column: 1 / -1; }
-/* Footnote line directly under a card head — the per-status run composition.
-   Inline in the head's <small> it wrapped the card title onto two lines. */
-.analytics-card .card-note { margin: -6px 0 12px; font-size: 11px; color: var(--muted); }
+/* Footnote line under a card head — the per-status run composition. Inline in
+   the head's <small> it wrapped the card title onto two lines. It sits in normal
+   flow below the head, so a head that wraps lowers the footnote with it instead
+   of pulling the footnote up into the head. */
+.analytics-card .card-note { margin: var(--space-1) 0 var(--space-6); font-size: 11px; color: var(--muted); }
 @media (max-width: 960px) { .analytics-grid { grid-template-columns: 1fr; } }
-.analytics-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px; background: var(--bg-elevated); min-width: 0; }
+.analytics-card { border: 1px solid var(--border); border-radius: 12px; padding: var(--space-7); background: var(--bg-elevated); min-width: 0; }
 .analytics-card .card-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px; }
 .analytics-card .card-head span { font-weight: 600; font-size: var(--fs-headline); line-height: var(--lh-headline); }
 .analytics-card .card-head small { font-size: 11px; color: var(--muted); }
@@ -7440,8 +7494,8 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .analytics-section-heading { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
 .analytics-section-heading span { font-weight: 600; font-size: 13px; }
 .analytics-section-heading small { color: var(--muted); font-size: 11px; }
-.analytics-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.analytics-kpis > div { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--bg-elevated); }
+.analytics-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); }
+.analytics-kpis > div { border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-5) var(--space-6); background: var(--bg-elevated); }
 .analytics-kpis b { display: block; font-size: 17px; font-variant-numeric: tabular-nums; }
 .analytics-kpis span { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
 .analytics-kpis small { display: block; color: var(--muted); font-size: 10px; }
@@ -7449,7 +7503,7 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .analytics-table-scroll { overflow-x: auto; }
 .analytics-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .analytics-lists ul { list-style: none; padding: 0; margin: 0; }
-.analytics-lists li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--border-soft); font-size: 12px; }
+.analytics-lists li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-4); align-items: baseline; padding: var(--space-3) 0; border-bottom: 1px solid var(--border-soft); font-size: 12px; }
 .analytics-lists li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .analytics-lists li b { font-variant-numeric: tabular-nums; }
 .analytics-lists li small { grid-column: 1 / -1; color: var(--muted); font-size: 10px; }
@@ -7512,7 +7566,8 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
    a button so it is focusable and keyboard-reachable, styled as inline text so
    twelve rows never read as twelve chrome controls. */
 .analytics-run-link {
-  min-height: 0;
+  min-height: var(--space-12);
+  padding: var(--space-2) 0;
   padding: 0;
   border: 0;
   background: none;
@@ -7579,7 +7634,8 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .load-more:hover:not(:disabled) { border-color: var(--accent); }
 .load-more:disabled { opacity: 0.6; cursor: default; }
 /* The Analytics hero row: title block left, freshness + Refresh right. */
-.benchmark-hero-main { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.benchmark-hero-main { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-8); }
+.benchmark-hero-main > :first-child { min-width: 0; }
 .analytics-freshness { display: flex; align-items: center; gap: 8px; flex: none; }
 .analytics-freshness span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Daily-tokens trend: window toggle, summary strip, line chart. */
@@ -7587,7 +7643,7 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .usage-trend-toggle { display: inline-flex; gap: 2px; }
 .usage-trend-toggle .seg { padding: 2px 10px; font-size: 11px; }
 .usage-trend-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
-.usage-trend-summary > div { border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; background: var(--bg-elevated); }
+.usage-trend-summary > div { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 10px; background: var(--bg-elevated); }
 .usage-trend-summary b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
 .usage-trend-summary span { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
 @media (max-width: 960px) { .usage-trend-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -7600,19 +7656,48 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .usage-trend-dot-now { stroke: var(--bg); stroke-width: 2; }
 .usage-trend-hit { fill: transparent; }
 .usage-trend-hit:hover { fill: var(--accent-soft); }
-/* Analytics' two-tab switch (Individual usage / Benchmarks). Same family as
-   the Overview/Explore control inside the Benchmarks tab, one step larger: that
-   one picks a view WITHIN the benchmark data, this one picks which data. */
-.analytics-tabs { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 11px; background: rgba(255, 255, 255, 0.025); margin-bottom: 16px; }
-.analytics-tabs .seg { padding: 6px 16px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; transition: color var(--dur-fast) var(--ease-std), background var(--dur-fast) var(--ease-std); }
-.analytics-tabs .seg:hover { color: var(--accent); }
-.analytics-tabs .seg.seg-active { color: var(--accent-ink); background: var(--accent-soft); }
-/* Analytics Overview/Explore segmented control. Mirrors the composer-mode
-   aesthetic (the chat/swarm toggle) so the two segmented controls in the app
-   read as one family. */
-.analytics-segments { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 10px; background: rgba(255, 255, 255, 0.025); margin-bottom: 16px; }
-.analytics-segments .seg { padding: 4px 12px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 11px; font-weight: 500; cursor: pointer; transition: color var(--dur-fast) var(--ease-std), background var(--dur-fast) var(--ease-std); }
+/* Analytics' two-tab switch (Individual usage / Benchmarks) and the
+   Overview/Explore control inside the Benchmarks tab are ONE family on a
+   two-step scale: this switch picks which data, so it takes the step up; the
+   segmented control below picks a view WITHIN that data, so it is the base.
+   The two rules had drifted half a step apart — 3px vs 2px container padding,
+   11px vs 10px container corner, 8px vs 6px segment corner — so the scale is
+   stated here once and every value is a ladder token (or, where no token
+   equals it, the named ladder rung the sheet already writes):
+
+     property          | .analytics-segments (base) | .analytics-tabs (step up)
+     container padding | var(--space-1) 2px         | var(--space-2) 4px
+     container radius  | var(--radius-md) 10px       | 12px — the 4/6/10/12
+                                                     ladder's top, one 2px
+                                                     step over --radius-md
+     gap               | var(--space-1) 2px         | var(--space-1) 2px
+     segment padding   | var(--space-2) var(--space-6) 4px 12px
+                       | var(--space-3) var(--space-8) 6px 16px
+     segment radius    | var(--radius-sm) 6px       | 8px — concentric with
+                                                     the 12px shell minus
+                                                     its 4px padding
+     segment type      | var(--fs-subhead) 11px/500 | var(--fs-callout) 12px/600
+     active ink        | var(--accent-ink) on var(--accent-soft) — shared
+     hover ink         | var(--accent) — shared
+
+   Neither segment declares a height, so both stay inside the three
+   --control-* steps the padding and type put them in. The declarations that
+   are the same at either step (shell, hover, active) are written ONCE, below
+   the two scale rules. */
+.analytics-tabs { display: inline-flex; gap: var(--space-1); padding: var(--space-2); border: 1px solid var(--border); border-radius: 12px; background: rgba(255, 255, 255, 0.025); margin-bottom: var(--space-8); }
+.analytics-tabs .seg { padding: var(--space-3) var(--space-8); border-radius: 8px; font-size: var(--fs-callout); font-weight: 600; }
+/* Analytics Overview/Explore segmented control — the base step of the same
+   family (scale table above). Mirrors the composer-mode aesthetic (the
+   chat/swarm toggle). */
+.analytics-segments { display: inline-flex; gap: var(--space-1); padding: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-md); background: rgba(255, 255, 255, 0.025); margin-bottom: var(--space-8); }
+.analytics-segments .seg { padding: var(--space-2) var(--space-6); border-radius: var(--radius-sm); font-size: var(--fs-subhead); font-weight: 500; }
+/* The step-independent half of both controls — one rule, because they are
+   one family and their hover/active declarations are identical. */
+.analytics-tabs .seg,
+.analytics-segments .seg { border: 0; background: transparent; color: var(--muted); cursor: pointer; transition: color var(--dur-fast) var(--ease-std), background var(--dur-fast) var(--ease-std); }
+.analytics-tabs .seg:hover,
 .analytics-segments .seg:hover { color: var(--accent); }
+.analytics-tabs .seg.seg-active,
 .analytics-segments .seg.seg-active { color: var(--accent-ink); background: var(--accent-soft); }
 /* Pivot explorer panel + controls. Scoped under .benchmark-panel: the
    side-panel Explorer tab carries the same .explorer-panel class with its own
@@ -7637,7 +7722,7 @@ pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Filter chips: removable, with a clear-all affordance. */
 .filter-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
 .filter-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-bright); font-size: 11px; border: 1px solid transparent; }
-.filter-chip-x { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 0 0 2px; opacity: 0.7; }
+.filter-chip-x { min-height: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; color: inherit; cursor: pointer; font-size: 13px; line-height: 1; padding: 0 0 0 2px; opacity: 0.7; }
 .filter-chip-x:hover { opacity: 1; }
 .filter-chip-clear { background: transparent; color: var(--muted); border-color: var(--border); cursor: pointer; }
 .filter-chip-clear:hover { color: var(--accent); border-color: var(--accent); }
@@ -8105,6 +8190,7 @@ html[data-window-inactive] .app-footer {
   border: 0;
   border-radius: 6px;
   background: transparent;
+  box-shadow: none;
   color: var(--muted);
   font-size: 11px;
   font-weight: 500;
@@ -8149,7 +8235,7 @@ html[data-window-inactive] .app-footer {
   min-width: 230px;
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--card);
   box-shadow: var(--shadow-lift);
 }
@@ -8165,7 +8251,7 @@ html[data-window-inactive] .app-footer {
    Autonomous is a one-glyph toggle. Power (drafts, voice polish, temperature,
    posture) tucks into the "⋯" overflow popover. */
 .composer { gap: var(--space-2); padding: 0 2px; }
-.composer-footer { align-items: center; gap: 10px; }
+.composer-footer { align-items: center; gap: var(--space-5); }
 .composer-footer-spacer { flex: 1; }
 /* The action pill pins right even when the wrap firebreak (the narrow-pane
    rule above) pushes it onto its own row — a lone left-aligned primary reads
@@ -8217,7 +8303,8 @@ html[data-window-inactive] .app-footer {
   .composer-send .composer-send-advice { transition: none; }
 }
 .composer-ghost-btn {
-  border: 0; background: transparent; color: var(--muted);
+  border: 0; background: transparent;
+  box-shadow: none; color: var(--muted);
   font-size: 11px; font-weight: 500; cursor: pointer;
   padding: 3px 8px; border-radius: var(--radius-sm); white-space: nowrap;
   line-height: 1.3; min-height: var(--control-sm); box-sizing: border-box;
@@ -8228,6 +8315,7 @@ html[data-window-inactive] .app-footer {
   display: inline-flex; align-items: center; justify-content: center;
   width: 22px; height: var(--control-sm); min-height: var(--control-sm); padding: 0;
   border: 0; border-radius: var(--radius-sm); background: transparent;
+  box-shadow: none;
   color: var(--muted); cursor: pointer;
   transition: color var(--dur-fast) var(--ease-std), background var(--dur-fast) var(--ease-std);
 }
@@ -8242,6 +8330,7 @@ html[data-window-inactive] .app-footer {
   display: inline-flex; align-items: center; justify-content: center;
   width: 22px; height: var(--control-sm); min-height: var(--control-sm); padding: 0;
   border: 0; border-radius: var(--radius-sm); background: transparent;
+  box-shadow: none;
   color: var(--muted); cursor: pointer;
   transition: color var(--dur-fast) var(--ease-std), background var(--dur-fast) var(--ease-std);
 }
@@ -8314,7 +8403,7 @@ html[data-window-inactive] .app-footer {
   overflow: auto;
   padding: 8px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--card);
   box-shadow: var(--shadow-lift);
 }
@@ -8382,11 +8471,13 @@ details.composer-menu-group:not([open]) > summary .composer-menu-group-chevron {
    rows still read as rows; a pinned row's pin stays inked. Height is the
    control ladder's compact step — the same chip scale as the footer. */
 .composer-menu-fav {
+  min-height: 0;
   display: inline-flex; align-items: center; justify-content: center;
   flex: 0 0 auto; padding: 0;
   width: var(--control-sm); height: var(--control-sm);
   border: 0; border-radius: var(--radius-sm);
-  background: transparent; color: var(--faint); cursor: pointer;
+  background: transparent;
+  box-shadow: none; color: var(--faint); cursor: pointer;
   opacity: 0;
   transition: color var(--dur-fast) var(--ease-std), opacity var(--dur-fast) var(--ease-std),
     background var(--dur-fast) var(--ease-std);
@@ -8403,6 +8494,7 @@ details.composer-menu-group:not([open]) > summary .composer-menu-group-chevron {
   padding: 6px 8px;
   border: 0; border-radius: var(--radius-sm);
   background: transparent;
+  box-shadow: none;
   color: var(--text);
   font-size: 12px; text-align: left;
   cursor: pointer;
@@ -8454,9 +8546,11 @@ details.composer-menu-group:not([open]) > summary .composer-menu-group-chevron {
    touch-action keeps a pointer drag from scrolling the popover underneath it,
    and its height matches a row so the hit target isn't a 12px speck. */
 .subagent-grip {
+  min-height: 0;
   display: inline-flex; align-items: center; justify-content: center;
   width: var(--space-7); height: var(--control-sm); padding: 0;
   border: 0; border-radius: var(--radius-sm); background: transparent;
+  box-shadow: none;
   color: var(--faint); font-size: 12px; cursor: grab;
   touch-action: none;
 }
@@ -8600,8 +8694,10 @@ summary[data-press-hold] { user-select: none; -webkit-touch-callout: none; }
 }
 .composer-overflow-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-overflow-chip-remove {
+  min-height: 0;
   display: inline-flex; align-items: center; justify-content: center;
-  border: none; padding: 0; background: transparent; color: var(--muted);
+  border: none; padding: 0; background: transparent;
+  box-shadow: none; color: var(--muted);
   font-size: 13px; line-height: 1; cursor: pointer;
 }
 .composer-overflow-chip-remove:hover { color: var(--accent); }
@@ -8745,7 +8841,7 @@ summary[data-press-hold] { user-select: none; -webkit-touch-callout: none; }
 .auto-roster-exec-label input { width: auto; }
 .auto-roster-exec-label span { color: var(--muted); font-size: 10px; }
 .auto-roster-empty td { padding: 16px; text-align: center; color: var(--muted); }
-.auto-roster-link { background: none; border: none; color: var(--accent-bright); cursor: pointer; text-decoration: underline; font: inherit; }
+.auto-roster-link { min-height: 0; padding: 0; border: none; border-radius: 0; background: none; box-shadow: none; color: var(--accent-bright); cursor: pointer; text-decoration: underline; font: inherit; }
 
 /* Workers panel: readiness strip + chips. Colors reuse the existing mixes —
    no new palette entries (dark mode is free via the CSS vars). */
@@ -8833,6 +8929,7 @@ label.swarm-worker-row input { width: auto; flex: none; }
   border-left: 1px solid var(--border-soft);
   border-radius: 0;
   background: none;
+  box-shadow: none;
   color: var(--muted);
   cursor: pointer;
 }
@@ -8847,25 +8944,28 @@ label.swarm-worker-row input { width: auto; flex: none; }
 /* Auto-mode composer hint bar (analog of swarm-hint--ready) */
 .auto-hint button { padding: 4px 8px; color: var(--accent-bright); }
 .swarm-hint { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.4; }
-.swarm-hint--ready { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
-.swarm-hint--ready > span:not(.swarm-hint-next)::after { content: " ·"; color: var(--faint); }
+.swarm-hint--ready { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-6); }
+/* Items separate by gap alone: a generated dot on a wrapped flex item dangles at
+   the end of one line and leaves the next line unmarked. */
 .swarm-hint--ready .swarm-hint-next { color: var(--accent-bright); }
-.swarm-hint--warning { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--warn-ink); }
-.swarm-hint--warning button { padding: 4px 8px; color: var(--accent-bright); }
+.swarm-hint--warning { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); color: var(--warn-ink); }
+.swarm-hint--warning button { padding: var(--space-2) var(--space-4); color: var(--accent-bright); }
 /* Armed full-access children line in the swarm launch bar — an armed state,
    so it renders at both UI levels (calm-UI rule). Red accent, like the chat
    Full Access pill. */
 .swarm-hint--danger { display: block; color: var(--bad-ink); font-weight: 600; }
-.swarm-hint--danger button { padding: 2px 6px; color: var(--bad-ink); font-weight: 400; }
+.swarm-hint--danger button { padding: var(--space-1) var(--space-3); color: var(--bad-ink); font-weight: 400; }
 
 /* ─── Swarm Launch Bar (P5.6) ─── */
 
-.swarm-launch-bar { flex-direction: column; align-items: stretch !important; gap: 6px !important; }
-.swarm-launch-bar-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.swarm-launch-bar-brains { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+/* The bar shares .swarm-hint--ready (a row layout); it follows that rule in
+   source order at equal specificity, so neither override needs !important. */
+.swarm-launch-bar { flex-direction: column; align-items: stretch; gap: var(--space-3); }
+.swarm-launch-bar-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4); }
+.swarm-launch-bar-brains { display: flex; flex-direction: column; gap: var(--space-1); font-size: 11px; }
 .swarm-launch-bar-brains strong { color: var(--text-strong); }
-.swarm-launch-bar-controls { display: flex; align-items: center; gap: 12px; }
-.swarm-summary-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.swarm-launch-bar-controls { display: flex; align-items: center; gap: var(--space-6); }
+.swarm-summary-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); }
 .swarm-summary-actions button { padding: 5px 10px; }
 
 /* Live progress banner + post-completion summary card. Sits in the same
@@ -8886,23 +8986,23 @@ label.swarm-worker-row input { width: auto; flex: none; }
   animation: toast-in var(--dur-std) ease-out;
 }
 .swarm-banner--compact { gap: var(--space-3); padding-block: 9px; }
-.swarm-banner-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.swarm-banner-goal { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.swarm-banner-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-5); flex-wrap: wrap; }
+.swarm-banner-goal { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .swarm-banner-label { font-size: 10px; font-weight: 600; color: var(--accent-bright); text-transform: uppercase; letter-spacing: 0.04em; }
 .swarm-banner-goal-text { font-size: 13px; color: var(--text-strong); overflow-wrap: anywhere; }
-.swarm-banner-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.swarm-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 500; }
+.swarm-banner-meta { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; }
+.swarm-pill { display: inline-flex; align-items: center; gap: var(--space-3); padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 500; }
 .swarm-pill--live { color: var(--accent-bright); background: color-mix(in srgb, var(--accent) 14%, transparent); border: 1px solid var(--border-glow); }
 .swarm-totals { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.swarm-approval-wait { display: inline-flex; align-items: center; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 500; color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); }
-.swarm-child-nochanges { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; font-size: 10px; color: var(--muted); background: var(--overlay-soft-2, rgba(127, 127, 127, 0.12)); }
+.swarm-approval-wait { display: inline-flex; align-items: center; margin-left: var(--space-4); padding: var(--space-1) var(--space-4); border-radius: 999px; font-size: 10px; font-weight: 500; color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); }
+.swarm-child-nochanges { display: inline-block; margin-left: var(--space-3); padding: var(--space-1) var(--space-4); border-radius: 999px; font-size: 10px; color: var(--muted); background: var(--overlay-soft-2, rgba(127, 127, 127, 0.12)); }
 
 /* Launching shimmer row — before the first wave event lands. */
-.swarm-planning { display: flex; align-items: center; gap: 10px; padding: 4px 2px; }
+.swarm-planning { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-2) var(--space-1); }
 .swarm-planning strong { display: block; font-size: 13px; color: var(--text-strong); }
 .swarm-planning small { display: block; color: var(--muted); font-size: 11px; }
-.swarm-subscribe-error { margin: 6px 0 0; padding: 6px 9px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 10%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); color: var(--warn-ink); font-size: 11px; }
-.swarm-activity-toggle { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; padding-top: 2px; border-top: 1px solid var(--border-soft); color: var(--muted); font-size: 11px; }
+.swarm-subscribe-error { margin: var(--space-3) 0 0; padding: 6px 9px; border-radius: 8px; background: color-mix(in srgb, var(--warn) 10%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent); color: var(--warn-ink); font-size: 11px; }
+.swarm-activity-toggle { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); min-width: 0; padding-top: var(--space-1); border-top: 1px solid var(--border-soft); color: var(--muted); font-size: 11px; }
 .swarm-activity-toggle > span { display: flex; flex-direction: column; min-width: 0; }
 .swarm-activity-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .swarm-activity-toggle button { flex: none; padding: 3px 8px; font-size: 10px; }
@@ -8913,12 +9013,12 @@ label.swarm-worker-row input { width: auto; flex: none; }
    no longer rendering it.) */
 
 /* Wave grid: one labeled row per wave, each with a responsive child-card grid. */
-.swarm-waves { display: grid; gap: 12px; }
-.swarm-wave { display: grid; gap: 6px; }
-.swarm-wave-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.swarm-waves { display: grid; gap: var(--space-6); }
+.swarm-wave { display: grid; gap: var(--space-3); }
+.swarm-wave-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); }
 .swarm-wave-label { font-size: 11px; font-weight: 600; color: var(--text); letter-spacing: 0.02em; }
 .swarm-wave-progress { font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.swarm-wave-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px; }
+.swarm-wave-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-4); }
 
 /* Wave channel — the operator's read side of the sibling board: a compact
    feed of notes (author, message, time). Steer notes (the operator's own
@@ -8926,22 +9026,22 @@ label.swarm-worker-row input { width: auto; flex: none; }
    sibling coordination notes. */
 .swarm-board {
   display: grid;
-  gap: 6px;
-  margin-top: 4px;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
   /* §6 UI-2: the feed never depends on the viewport height — bounded + its
      own scroll, wherever it renders (inline summary or the float window). */
   max-height: 300px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.swarm-board-head { display: flex; align-items: baseline; gap: 8px; color: var(--muted); font-size: 10px; }
+.swarm-board-head { display: flex; align-items: baseline; gap: var(--space-4); color: var(--muted); font-size: 10px; }
 .swarm-board-head strong { color: var(--text-strong); font-size: 12px; }
-.swarm-board-wave-label { font-size: 10px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; margin-top: 2px; }
+.swarm-board-wave-label { font-size: 10px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; margin-top: var(--space-1); }
 .swarm-board-empty { color: var(--faint); font-size: 11px; margin: 0; }
 .swarm-board-note {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: var(--space-4);
   min-width: 0;
   padding: 3px 8px;
   border-radius: 6px;
@@ -8979,7 +9079,7 @@ label.swarm-worker-row input { width: auto; flex: none; }
 /* The operator's mid-wave note composer — one input + Post, rendered in the
    board block only while the run is live. Posts go straight to the gateway's
    POST /swarm/board; the landing echoes back as a swarm.wave_note frame. */
-.swarm-board-composer { display: flex; gap: 6px; margin-top: 2px; }
+.swarm-board-composer { display: flex; gap: var(--space-3); margin-top: var(--space-1); }
 .swarm-board-composer input {
   flex: 1;
   min-width: 0;
@@ -9041,14 +9141,14 @@ label.swarm-worker-row input { width: auto; flex: none; }
 .swarm-child-head[role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 .swarm-child-extra { grid-column: 1 / -1; }
 .swarm-child-body { min-width: 0; }
-.swarm-child-specialist { font-family: ui-monospace, "SF Mono", monospace; font-size: 12px; color: var(--accent-bright); }
+.swarm-child-specialist { overflow-wrap: anywhere; font-family: ui-monospace, "SF Mono", monospace; font-size: 12px; color: var(--accent-bright); }
 /* Wave-channel engagement chip on a child card — notes posted to the board
    (matched by the child's worker-label author). Inline after the specialist
    name; absent when the child posted nothing (calm default). */
 .swarm-child-notes {
   display: inline-block;
-  margin-left: 6px;
-  padding: 0 6px;
+  margin-left: var(--space-3);
+  padding: 0 var(--space-3);
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent-ink, var(--accent));
@@ -9056,13 +9156,13 @@ label.swarm-worker-row input { width: auto; flex: none; }
   font-weight: 600;
   vertical-align: 1px;
 }
-.swarm-child-task { margin: 2px 0 0; font-size: 13px; line-height: 1.4; color: var(--text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.swarm-child-task { margin: var(--space-1) 0 0; font-size: 13px; line-height: 1.4; color: var(--text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 /* Live "now" line on a running child card — the tail of what it is
    thinking/writing (or the newest status note), one muted line so a child
    reasoning between tool calls reads as alive. Full text stays in the
    child's transcript. */
 .swarm-child-now {
-  margin: 2px 0 0;
+  margin: var(--space-1) 0 0;
   font-size: 12px;
   line-height: 1.4;
   color: var(--muted);
@@ -9078,13 +9178,13 @@ label.swarm-worker-row input { width: auto; flex: none; }
    child's flight-receipt output once the state layer has loaded it. */
 .swarm-child--expandable:hover { border-color: var(--border-glow); }
 .swarm-child[open] { border-color: var(--border-glow); }
-.swarm-child-expand { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+.swarm-child-expand { display: flex; align-items: center; gap: var(--space-4); margin-top: var(--space-4); padding-top: var(--space-4); border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
 /* Loaded case stacks the meta row ABOVE the output instead of to its left;
    align-items: stretch so the output gets the card's full width. */
-.swarm-child-expand--loaded { flex-direction: column; align-items: stretch; gap: 2px; }
+.swarm-child-expand--loaded { flex-direction: column; align-items: stretch; gap: var(--space-1); }
 .swarm-child-expand--error { color: var(--bad-ink); }
-.swarm-child-meta { margin: 4px 0 6px; font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums; }
-.swarm-child-output { margin-top: 4px; padding: 8px 10px; border-radius: 6px; background: var(--overlay-soft-2); font-size: 12px; line-height: 1.45; color: var(--text); max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.swarm-child-meta { margin: var(--space-2) 0 var(--space-3); font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.swarm-child-output { margin-top: var(--space-2); padding: var(--space-4) var(--space-5); border-radius: 6px; background: var(--overlay-soft-2); font-size: 12px; line-height: 1.45; color: var(--text); max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .swarm-child-output--empty { color: var(--faint); font-style: italic; }
 .swarm-elapsed { font-variant-numeric: tabular-nums; color: var(--text); }
 
@@ -9092,30 +9192,32 @@ label.swarm-worker-row input { width: auto; flex: none; }
    status dot, static totals, and an expandable child-session list. */
 .swarm-summary { border-color: var(--border); background: var(--card); }
 .swarm-summary[data-swarm-status="failed"] { border-color: color-mix(in srgb, var(--bad) 40%, transparent); background: color-mix(in srgb, var(--bad) 5%, transparent); }
-.swarm-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.swarm-summary-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.swarm-summary-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
+.swarm-summary-title { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; }
 .swarm-summary-title strong { font-size: 13px; color: var(--text-strong); }
 .swarm-summary-meta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 /* The goal the swarm was asked to do: the banner showed it live,
    the summary must keep stating it after dismissal — it is unreachable
    anywhere else (never a transcript message). Mirrors the banner's goal
    text; the title carries the full text past the 120-char truncation. */
-.swarm-summary-goal { margin: 6px 0 0; font-size: 13px; color: var(--text-strong); overflow-wrap: anywhere; }
+.swarm-summary-goal { margin: var(--space-3) 0 0; font-size: 13px; color: var(--text-strong); overflow-wrap: anywhere; }
 .swarm-summary-error { margin: 0; color: var(--bad-ink); font-size: 12px; }
 .swarm-status-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
 .swarm-status-dot--completed { background: var(--good); }
 .swarm-status-dot--failed { background: var(--bad); }
 .swarm-status-dot--cancelled { background: var(--warn); }
+.swarm-status-dot--interrupted { background: var(--warn); }
+.swarm-status-dot--timed_out { background: var(--warn); }
 .swarm-status-dot--warn { background: var(--warn); }
 
 /* Child card live activity (P5.12): compact timeline + approval card. (The
    original .swarm-child-activity / .swarm-child-tool rows pruned in —
    liveToolRow's .tc-* rows superseded them.) */
-.swarm-child-timeline { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
-.swarm-child-approval { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--border-glow); border-radius: 6px; background: color-mix(in srgb, var(--panel) 80%, var(--warn) 20%); font-size: 11px; }
-.swarm-child-approval-head { color: var(--text-strong); margin-bottom: 2px; }
-.swarm-child-approval-preview { display: block; font-family: ui-monospace, "SF Mono", monospace; font-size: 10px; color: var(--muted); margin: 2px 0 6px; white-space: pre-wrap; word-break: break-all; }
-.swarm-child-approval .approval-actions { display: flex; gap: 6px; }
+.swarm-child-timeline { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-2); }
+.swarm-child-approval { margin-top: var(--space-3); padding: var(--space-4) var(--space-5); border: 1px solid var(--border-glow); border-radius: 6px; background: color-mix(in srgb, var(--panel) 80%, var(--warn) 20%); font-size: 11px; }
+.swarm-child-approval-head { color: var(--text-strong); margin-bottom: var(--space-1); }
+.swarm-child-approval-preview { display: block; font-family: ui-monospace, "SF Mono", monospace; font-size: 10px; color: var(--muted); margin: var(--space-1) 0 var(--space-3); white-space: pre-wrap; word-break: break-all; }
+.swarm-child-approval .approval-actions { display: flex; gap: var(--space-3); }
 
 /* Empty-state swarm nudge in the chat transcript. Calls out swarm as an option
    for big tasks so the feature is discoverable before the user toggles it. */
@@ -9126,7 +9228,7 @@ label.swarm-worker-row input { width: auto; flex: none; }
   gap: var(--space-5);
   margin-top: var(--space-7);
   padding: var(--space-4) var(--space-7);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   border: 1px dashed var(--border-glow);
   background: var(--accent-soft);
   color: var(--muted);
@@ -9191,6 +9293,7 @@ label.swarm-worker-row input { width: auto; flex: none; }
   border: none;
   border-radius: 8px;
   background: transparent;
+  box-shadow: none;
   color: var(--text);
   font-size: 13px;
   text-align: left;
@@ -9273,10 +9376,12 @@ label.swarm-worker-row input { width: auto; flex: none; }
 .panel-tabrow { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .panel-tab-add-wrap { position: static; flex: none; }
 .panel-tab-add {
+  min-height: var(--control-sm);
   display: inline-flex; align-items: center; justify-content: center;
   width: var(--control-sm); height: var(--control-sm); padding: 0;
   border: 1px solid transparent; border-radius: 6px;
-  background: none; color: var(--muted); cursor: pointer;
+  background: none;
+  box-shadow: none; color: var(--muted); cursor: pointer;
 }
 .panel-tab-add:hover { color: var(--text); background: var(--surface-hover); }
 .panel-tab-add[aria-expanded="true"] { color: var(--text-strong); background: var(--overlay-soft); border-color: var(--border); }
@@ -9290,7 +9395,8 @@ label.swarm-worker-row input { width: auto; flex: none; }
 .panel-tab-btn {
   display: inline-flex; align-items: center; gap: var(--space-3);
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
-  border: none; background: none; cursor: pointer;
+  border: none; background: none;
+  box-shadow: none; cursor: pointer;
   color: var(--muted); font-size: 11px;
   min-width: 0;
 }
@@ -9299,8 +9405,13 @@ label.swarm-worker-row input { width: auto; flex: none; }
 .panel-tab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 6px; }
 .panel-tab-icon { display: inline-flex; flex: none; }
 .panel-tab-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.panel-tab-close { flex: none; width: 18px; height: 18px; padding: 0; border: none; background: none; color: var(--faint); font-size: 12px; line-height: 1; cursor: pointer; }
+/* The × stays an 18px glyph; 6px of padding (--space-3) with a content-box
+   grows the pointer/touch target to 30px, and the matching negative margin
+   keeps the tab strip's 18px footprint (and height) exactly where it was.
+   Tokens only: the panel family allows one bare literal (.panel-launch-icon). */
+.panel-tab-close { flex: none; width: 18px; height: 18px; box-sizing: content-box; padding: var(--space-3); margin: calc(var(--space-3) * -1); border: none; background: none; box-shadow: none; color: var(--faint); font-size: 12px; line-height: 1; cursor: pointer; }
 .panel-tab-close:hover { color: var(--text); }
+.panel-tab-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .panel-header-actions { display: flex; align-items: center; gap: var(--space-1); flex: none; }
 /* The panel's two whole-panel verbs are words, not glyphs: an icon row of
    similar rectangles read as three copies of one control, and the tab strip
@@ -9309,7 +9420,8 @@ label.swarm-worker-row input { width: auto; flex: none; }
 .panel-action {
   padding: var(--space-1) var(--space-3);
   border: 1px solid transparent; border-radius: 6px;
-  background: none; color: var(--muted);
+  background: none;
+  box-shadow: none; color: var(--muted);
   font-size: 11px; line-height: 1.55; cursor: pointer;
 }
 .panel-action:hover { color: var(--text); background: var(--surface-hover); }
@@ -9444,7 +9556,7 @@ label.swarm-worker-row input { width: auto; flex: none; }
 .recent-files-head { display: flex; align-items: center; gap: var(--space-3); color: var(--muted); font-size: 10px; text-transform: uppercase; }
 .recent-files-count { font-variant-numeric: tabular-nums; }
 .recent-files-list { display: flex; flex-direction: column; }
-.recent-file { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-1) var(--space-2); border: none; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 11px; text-align: left; cursor: pointer; }
+.recent-file { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-1) var(--space-2); border: none; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--muted); font-size: 11px; text-align: left; cursor: pointer; }
 .recent-file:hover { background: var(--overlay-soft); color: var(--text-strong); }
 .recent-file--active { background: var(--tab-active); color: var(--text-strong); }
 .recent-file-kind { flex: 0 0 auto; width: 12px; font-weight: 600; text-align: center; }
@@ -9549,9 +9661,9 @@ label.swarm-worker-row input { width: auto; flex: none; }
 
 /* ─── Swarm Child Review Button ─── */
 
-.swarm-child-review { margin-top: 6px; padding: 3px 10px; border: 1px solid var(--border-glow); border-radius: var(--radius-sm); background: transparent; color: var(--accent-bright); font-size: 10px; font-weight: 600; cursor: pointer; transition: background var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std); }
+.swarm-child-review { margin-top: var(--space-3); padding: 3px 10px; border: 1px solid var(--border-glow); border-radius: var(--radius-sm); background: transparent; color: var(--accent-bright); font-size: 10px; font-weight: 600; cursor: pointer; transition: background var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std); }
 .swarm-child-review:hover { background: var(--accent-soft); color: var(--accent-bright); }
-.swarm-child-open { margin-top: 6px; padding: 3px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 10px; font-weight: 600; cursor: pointer; transition: background var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std); }
+.swarm-child-open { margin-top: var(--space-3); padding: 3px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 10px; font-weight: 600; cursor: pointer; transition: background var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std); }
 .swarm-child-open:hover { border-color: var(--border-glow); color: var(--text); }
 
 /* ─── App Shell Layout with Inspector ─── */
@@ -9755,8 +9867,14 @@ label.swarm-worker-row input { width: auto; flex: none; }
    ink it carries. Widening the window spends WIDTH; it must never cost
    height, which is why every row below is nowrap and ellipsizes. */
 .cc-hero { display: flex; flex-direction: column; gap: var(--space-2); }
-.cc-foot-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; }
-.cc-hero-refresh { padding: 2px 8px; font-size: 11px; flex: none; }
+.cc-foot-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 18px; }
+.cc-hero-refresh { padding: var(--space-1) var(--space-4); font-size: 11px; flex: none; }
+/* Zero-runs empty (render/command-center.js): share the analytics empty card's
+   spacing contract — zero margin on the message instead of the UA paragraph
+   margin, and its 14px surface inset spelled on the spacing ladder as
+   --space-7. Vertical-only padding keeps the line flush with the hero's
+   numbers; the float body already owns the horizontal gutter. */
+.cc-empty { margin: 0; padding: var(--space-7) 0; }
 /* Summary tiles: equal thirds so the numbers line up as a row whether or not
    one of them is non-zero. A zero tile dims rather than disappearing — the
    shape of the board should not change as runs come and go. The numeral is
@@ -9806,7 +9924,7 @@ label.swarm-worker-row input { width: auto; flex: none; }
   transition: background var(--dur-fast) ease;
 }
 .cc-section-head:hover { background: var(--overlay-soft); }
-.cc-section-head .icon { width: 12px; height: 12px; flex: none; color: var(--faint); }
+.cc-section-head .icon { width: var(--space-6); height: var(--space-6); flex: none; color: var(--faint); }
 .cc-section-head:hover .icon { color: var(--muted); }
 .cc-section-head:hover .cc-section-title { color: var(--text); }
 .cc-section-title {
@@ -9818,7 +9936,7 @@ label.swarm-worker-row input { width: auto; flex: none; }
   font-size: 10px; font-weight: 600; letter-spacing: 0;
   font-variant-numeric: tabular-nums;
   color: var(--faint); background: var(--overlay-soft);
-  border-radius: 999px; padding: 0 6px; line-height: 15px;
+  border-radius: 999px; padding: 0 var(--space-3); line-height: 15px;
   flex: none;
 }
 .cc-list { display: flex; flex-direction: column; gap: var(--space-2); }
@@ -9833,11 +9951,11 @@ label.swarm-worker-row input { width: auto; flex: none; }
   display: flex; flex-direction: column; gap: var(--space-1);
   padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
   border: 1px solid var(--border);
-  border-radius: 10px; background: var(--card);
+  border-radius: var(--radius-md); background: var(--card);
   transition: border-color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 .cc-card::before {
-  content: ""; position: absolute; left: 0; top: 6px; bottom: 6px;
+  content: ""; position: absolute; left: 0; top: var(--space-3); bottom: var(--space-3);
   width: 3px; border-radius: 0 3px 3px 0;
   background: var(--cc-rail);
 }
@@ -9849,12 +9967,12 @@ label.swarm-worker-row input { width: auto; flex: none; }
   background: color-mix(in srgb, var(--accent) 4%, var(--card));
 }
 .cc-card--child {
-  margin-left: 20px; border-style: dashed; background: var(--overlay-soft-2);
+  margin-left: var(--space-10); border-style: dashed; background: var(--overlay-soft-2);
 }
 .cc-card--paused { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
 .cc-card-head { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .cc-agent {
-  display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1;
+  display: flex; align-items: baseline; gap: var(--space-3); min-width: 0; flex: 1;
   font-size: 11px; color: var(--text-strong);
 }
 .cc-agent strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -9864,7 +9982,7 @@ label.swarm-worker-row input { width: auto; flex: none; }
 }
 .cc-role {
   flex: none; font-size: var(--fs-footnote); font-weight: 700; letter-spacing: 0.05em;
-  padding: 2px 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-bright);
+  padding: var(--space-1) var(--space-3); border-radius: 4px; background: var(--accent-soft); color: var(--accent-bright);
 }
 .cc-role--small { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn-ink); }
 .cc-agent--unknown .cc-role { background: var(--overlay-soft-2); color: var(--faint); }
@@ -9951,7 +10069,7 @@ button.cc-approval-badge { border: none; cursor: pointer; }
   display: inline-flex; align-items: center; gap: var(--space-2);
   vertical-align: -2px; color: var(--faint); font-variant-numeric: tabular-nums;
 }
-.cc-ctx .context-ring--sm { width: 12px; height: 12px; }
+.cc-ctx .context-ring--sm { width: var(--space-6); height: var(--space-6); }
 .cc-ctx-left { font-size: 10px; white-space: nowrap; }
 .cc-ctx.is-high .cc-ctx-left { color: var(--warn-ink); }
 .cc-ctx.is-over .cc-ctx-left { color: var(--bad-ink); }
@@ -10055,7 +10173,7 @@ button.cc-approval-badge { border: none; cursor: pointer; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .cc-error {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: var(--space-5); flex-wrap: wrap;
   padding: 11px 13px; border: 1px solid color-mix(in srgb, var(--bad) 40%, var(--border));
   border-radius: 12px; background: color-mix(in srgb, var(--bad) 8%, transparent);
   font-size: 12px; color: var(--text);
@@ -10078,6 +10196,10 @@ button.cc-approval-badge { border: none; cursor: pointer; }
   .cc-ended-main { flex: 1 1 100%; }
   .cc-ended-side {
     flex: 1 1 100%; flex-wrap: wrap; gap: var(--space-3);
+    /* The wrapped side needs its own row rhythm: pills and re-run verbs land
+       on a second line here, while the column gap stays tight for the rows
+       that still fit on one. Both steps come from the space ladder. */
+    row-gap: var(--space-4);
     font-size: var(--fs-footnote);
   }
   /* The recency stamp and a blocked loop's reason wrap instead of forcing the
@@ -10143,8 +10265,10 @@ button.cc-approval-badge { border: none; cursor: pointer; }
  * Buttons are native <button>s (keyboard-reachable) with aria-pressed. */
 .message-feedback { margin-top: 6px; display: flex; align-items: center; gap: 4px; }
 .message-feedback .feedback-thumb {
+  min-height: 0;
   padding: 1px 7px; border: 1px solid transparent; border-radius: var(--radius-sm);
-  background: transparent; font-size: 12px; line-height: 1.4; cursor: pointer;
+  background: transparent;
+  box-shadow: none; font-size: 12px; line-height: 1.4; cursor: pointer;
   display: inline-flex; align-items: center;
   opacity: 0; transition: opacity var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std);
 }
@@ -10169,7 +10293,8 @@ button.cc-approval-badge { border: none; cursor: pointer; }
  * the feedback row right after the thumbs. The button carries .feedback-thumb,
  * so its sizing, hover-reveal, and focus-visible ring come from the thumb rules
  * above and the row's controls share one alignment; only the ink differs here.
- * Same retry-stream action as the failed-run banner's Retry. */
+ * In-place regeneration: same `retry-stream` action, carrying the answer's
+ * message index so the click re-runs that turn's prompt as an edit. */
 .message-feedback .message-regenerate-btn { color: var(--faint); }
 .message-feedback .message-regenerate-btn:hover { color: var(--accent-bright); }
 
@@ -10181,8 +10306,10 @@ button.cc-approval-badge { border: none; cursor: pointer; }
  * the copy action sets (check in the ok ink for ~1.2s) without touching
  * content, and the check stays visible for its window. */
 .message-copy-btn {
+  min-height: 0;
   padding: 1px 6px; border: 1px solid transparent; border-radius: var(--radius-sm);
-  background: transparent; color: var(--faint); font-size: 12px; line-height: 1.4;
+  background: transparent;
+  box-shadow: none; color: var(--faint); font-size: 12px; line-height: 1.4;
   cursor: pointer; display: inline-flex; align-items: center;
   opacity: 0; transition: opacity var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
 }
@@ -10558,6 +10685,7 @@ body.drag-over::after {
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
+  box-shadow: none;
   color: var(--muted);
   font-size: 12px;
   cursor: pointer;
@@ -10644,25 +10772,28 @@ body.drag-over::after {
    the theme's keyword/string/comment inks, fed by the registry's swatch
    triple (the OxAgent chip's keyword dot is var(--accent-bright), so its
    preview tracks the accent picker). Heights and spacing ride the control
-   ladder / spacing tokens. */
+   ladder / spacing tokens. The pressed ring is an outline offset off the
+   capsule so it reads as a ring around the bubble, not a border pinching it;
+   the inner padding keeps the dots clear of the capsule edge. */
 .code-theme-picker { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .code-theme-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   min-height: var(--control-md);
-  padding: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-4);
   border: 2px solid transparent;
   border-radius: 999px;
   background: transparent;
+  box-shadow: none;
   color: var(--text);
   font-size: 11px;
   cursor: pointer;
 }
 .code-theme-chip:active { background: var(--overlay-soft-2); }
-.code-theme-chip[aria-pressed="true"] { border-color: var(--accent-bright); }
-[data-theme="light"] .code-theme-chip[aria-pressed="true"] { border-color: var(--accent); }
-.code-theme-dots { display: inline-flex; gap: var(--space-1); }
+.code-theme-chip[aria-pressed="true"] { outline: 2px solid var(--accent-bright); outline-offset: 2px; }
+[data-theme="light"] .code-theme-chip[aria-pressed="true"] { outline-color: var(--accent); }
+.code-theme-dots { display: inline-flex; gap: var(--space-2); }
 .code-theme-dot { width: var(--space-4); height: var(--space-4); border-radius: 50%; box-shadow: inset 0 0 0 1px var(--border); }
 .code-theme-label { white-space: nowrap; }
 /* The More-tools drill-down + the Settings Advanced power links: a stacked
@@ -10683,6 +10814,7 @@ body.drag-over::after {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: transparent;
+  box-shadow: none;
   color: var(--text);
   cursor: pointer;
 }
@@ -10785,11 +10917,11 @@ body.drag-over::after {
 .canvas-tabstrip::-webkit-scrollbar { display: none; }
 .canvas-tab { display: inline-flex; align-items: center; border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; flex-shrink: 0; max-width: 220px; }
 .canvas-tab.active { background: var(--tab-active); border-color: var(--border-glow); }
-.canvas-tab-btn { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; padding: 5px 6px 5px 8px; border: none; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
+.canvas-tab-btn { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; padding: 5px 6px 5px 8px; border: none; background: transparent; box-shadow: none; color: var(--muted); font-size: 11px; cursor: pointer; }
 .canvas-tab.active .canvas-tab-btn { color: var(--text-strong); }
 .canvas-tab-icon { display: inline-flex; flex-shrink: 0; }
 .canvas-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.canvas-tab-close { width: 22px; height: var(--control-sm); padding: 0; line-height: 1; border: none; background: transparent; color: var(--faint); font-size: 12px; cursor: pointer; flex-shrink: 0; border-radius: 4px; }
+.canvas-tab-close { min-height: var(--control-sm); width: 22px; height: var(--control-sm); padding: 0; line-height: 1; border: none; background: transparent; box-shadow: none; color: var(--faint); font-size: 12px; cursor: pointer; flex-shrink: 0; border-radius: 4px; }
 .canvas-tab-close:hover { color: var(--text-strong); background: var(--overlay-soft); }
 
 .canvas-meta { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--border-soft); flex-shrink: 0; }
@@ -10857,7 +10989,7 @@ body.drag-over::after {
 .roster-chip--write { background: color-mix(in srgb, var(--accent-bright) 15%, transparent); color: var(--accent-bright); }
 .roster-class-head { margin: 6px 0 2px; text-transform: uppercase; letter-spacing: 0.06em; font-size: 10px; }
 .swarm-child-stop {
-  padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border-soft);
+  padding: var(--space-1) var(--space-4); border-radius: 6px; border: 1px solid var(--border-soft);
   background: color-mix(in srgb, var(--bad) 10%, transparent);
   color: var(--bad); font-size: 11px; cursor: pointer;
 }
@@ -10871,7 +11003,7 @@ body.drag-over::after {
   margin: 8px 0 0;
   padding: 8px 12px;
   border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--panel) 70%, transparent);
   display: grid;
   gap: 6px;
@@ -10901,6 +11033,37 @@ body.drag-over::after {
   white-space: nowrap;
 }
 .swarm-child-stop-inline { margin-left: auto; }
+/* Finished children fold into one capsule per (specialist, phase): a 30-worker
+   wave reads as a couple of chips under the header instead of 30 stacked
+   rows. Live children keep their own row above; "Details" opens the window
+   with every card. */
+.chat-subagents-chips { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.chat-subagents-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 22px;
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--space-1) var(--space-4);
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 60%, transparent);
+  font-size: 11px;
+}
+.chat-subagents-chip .chat-subagents-phase { width: auto; color: var(--muted); font-size: 11px; }
+.chat-subagents-chip .swarm-child-specialist {
+  font-size: 11px;
+  color: oklch(0.78 0.12 var(--specialist-hue, 260));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-subagents-chip .chat-subagents-live { font-size: 11px; }
+.chat-subagents-chip-count { color: var(--faint); font-variant-numeric: tabular-nums; }
+.chat-subagents-chip.swarm-child--completed .chat-subagents-phase { color: var(--good-ink); }
+.chat-subagents-chip.swarm-child--failed { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.chat-subagents-chip.swarm-child--failed .chat-subagents-phase { color: var(--bad-ink); }
 
 /* ─── Perf HUD (Alt+Shift+D) ─── */
 /* The diagnostics card over the chat pane: per-pane paint costs, long tasks,
@@ -11119,8 +11282,10 @@ body.drag-over::after {
 }
 .compare-stage-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-8);
+  row-gap: var(--space-5);
   padding: var(--space-8) var(--space-12) var(--space-7);
   border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
 }
@@ -11151,12 +11316,15 @@ body.drag-over::after {
   color: var(--muted);
   font-size: 11px;
   letter-spacing: 0.02em;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 .compare-stage-close {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--text) 5%, transparent);
   color: var(--text);
@@ -11166,14 +11334,20 @@ body.drag-over::after {
   font: inherit;
   font-size: 12px;
   font-weight: 550;
-  transition: background 120ms ease, border-color 120ms ease;
+  /* --ease-std is the standard curve `ease` already resolved to; 120ms was a
+     bare fast-hover literal, so the hover settles on the motion ladder's fast
+     rung instead of its own value. */
+  transition: background var(--dur-fast) var(--ease-std),
+    border-color var(--dur-fast) var(--ease-std);
 }
 .compare-stage-close:hover { background: var(--surface-hover); border-color: var(--accent); }
 .compare-stage-grid {
   flex: 1;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr));
-  align-content: center;
+  /* Keep 16:9 panels in separate rows even when the stage must scroll. */
+  grid-auto-rows: max-content;
+  align-content: safe center;
   gap: var(--space-8);
   padding: var(--space-10) var(--space-12) var(--space-12);
   overflow: auto;
@@ -11193,13 +11367,14 @@ body.drag-over::after {
   box-shadow:
     0 22px 50px -26px rgb(0 0 0 / 58%),
     inset 0 1px 0 rgb(255 255 255 / 5%);
-  transition: transform 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+  transition: transform var(--dur-fast) var(--ease-std), box-shadow var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std);
 }
 .compare-panel:hover {
   transform: translateY(-2px);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
   box-shadow: 0 30px 64px -28px rgb(0 0 0 / 64%);
 }
+[data-animations="off"] .compare-panel:hover { transform: none; }
 @media (prefers-reduced-motion: reduce) {
   .compare-panel, .compare-stage-close, .compare-panel-btn { transition: none; }
   .compare-panel:hover { transform: none; }
@@ -11252,6 +11427,20 @@ body.drag-over::after {
   white-space: nowrap;
 }
 .compare-panel-actions { margin-left: auto; display: flex; gap: var(--space-3); }
+/* Narrow plates cannot fit name + score + clock + pill row on one line: the
+   row wraps below the phone-sheet threshold so the name keeps a readable
+   share and the pills stay reachable. At plate widths (e.g. 1120px) the head
+   and the 16:9 panel geometry keep their original one-row shape. */
+@media (max-width: 720px) {
+  .compare-panel-head {
+    flex-wrap: wrap;
+    row-gap: var(--space-3);
+  }
+  .compare-panel-name {
+    flex: 1 1 auto;
+    min-width: 30%;
+  }
+}
 .compare-panel-btn {
   border: 1px solid var(--border);
   background: transparent;
@@ -11262,7 +11451,7 @@ body.drag-over::after {
   font: inherit;
   font-size: 11px;
   white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std);
 }
 .compare-panel-btn:hover { background: var(--surface-hover); border-color: var(--accent); }
 .compare-panel-body { position: relative; flex: 1; min-height: 0; background: #fff; }

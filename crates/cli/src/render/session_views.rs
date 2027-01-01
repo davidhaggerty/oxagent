@@ -921,7 +921,7 @@ pub(crate) fn print_session_domain_tools(session: &str, value: &serde_json::Valu
 }
 
 /// Render the `GET/PATCH /api/v1/sessions/:id/grug-roster` payload — the
-/// session's Grug Agents roster (eligible Small Brains, thinking levels,
+/// session's Grug Agents roster (eligible profiles, thinking levels,
 /// Subagents surface).
 pub(crate) fn print_session_grug_roster(session: &str, value: &serde_json::Value) {
     let roster = value.get("roster").filter(|roster| roster.is_object());
@@ -977,10 +977,10 @@ pub(crate) fn print_session_grug_roster(session: &str, value: &serde_json::Value
         }
         (Some(workers), None) => println!("Workers: {workers} (profile-default thinking)."),
         (None, Some(thinking)) => println!("Thinking overrides: {thinking}."),
-        (None, None) => println!("Workers: all configured Small Brains (no override)."),
+        (None, None) => println!("Workers: all configured profiles (Small-marked default)."),
     }
     if !availability.is_empty() {
-        println!("Available Small Brains: {availability}.");
+        println!("Available profiles: {availability}.");
     }
 }
 

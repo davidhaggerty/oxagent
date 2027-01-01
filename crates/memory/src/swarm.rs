@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// A child row whose run has ended: `swarm_children.status` carries no live
+/// value left to wait for. `started` (and anything unrecognized) means the
+/// child is still working, so its wave row must stay open.
+fn child_status_is_terminal(status: &str) -> bool {
+    matches!(
+        status,
+        "completed" | "failed" | "cancelled" | "canceled" | "max_iterations"
+    )
+}
+
 impl Memory {
     /// Persist or update a swarm run row.
     #[allow(clippy::too_many_arguments)]
@@ -116,6 +126,29 @@ impl Memory {
         })
         .await
         .map_err(|e| Error::Memory(format!("Task join error: {}", e)))?
+    }
+
+    /// Settle a `delegated` wave row once every child of the run is terminal —
+    /// the gate both settle sites share: the delegating run's own finalize, and
+    /// the last child finishing after that turn already ended (a child's
+    /// lifetime belongs to the wave, so the turn can be gone first). Returns
+    /// rows updated (`0` = a child is still working, not ours, or already
+    /// terminal).
+    pub async fn settle_delegated_wave_if_finished(
+        &self,
+        run_id: &str,
+        status: &str,
+        error: Option<&str>,
+    ) -> Result<usize> {
+        let children = self.list_swarm_children(run_id).await?;
+        if children
+            .iter()
+            .any(|child| !child_status_is_terminal(&child.status))
+        {
+            return Ok(0);
+        }
+        self.settle_delegated_swarm_run(run_id, status, &chrono::Utc::now(), error)
+            .await
     }
 
     /// Read a single swarm run.

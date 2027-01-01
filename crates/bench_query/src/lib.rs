@@ -24,9 +24,11 @@
 //!
 //! `runtime` depends on this crate (it constructs the broker in
 //! `build_generation`), so this crate cannot depend back on `runtime`. The
-//! recover→list→pivot preamble that `runtime::analytics::compute_pivot`
-//! centralizes is therefore inlined in [`Broker::pivot`] (two lines). The
-//! pure `benchmarks::pivot` itself is shared — that is the load-bearing seam.
+//! list→pivot preamble that `runtime::analytics::compute_pivot` centralizes is
+//! therefore inlined in [`Broker::pivot`]. The pure `benchmarks::pivot` itself
+//! is shared — that is the load-bearing seam. Unlike the gateway analytics
+//! handlers, the chat-side broker never triggers abandoned-run recovery: it is
+//! declared read-only, so reads stay observational.
 
 pub use broker::Broker;
 pub use tool::{benchmark_tools, BenchmarkQueryTool};

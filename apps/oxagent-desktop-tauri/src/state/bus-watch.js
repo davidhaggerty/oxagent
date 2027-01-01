@@ -56,9 +56,8 @@ function applyApprovalResolved(state, data) {
   // Swarm child cards hydrated from a snapshot: the card mirrors the
   // authoritative broker row under the CHILD session id, so the mirror
   // matches on the approval id plus the child session the event names.
-  const swarm = state.swarm;
-  if (swarm?.waves) {
-    for (const wave of Object.values(swarm.waves)) {
+  for (const swarm of state.swarms.values()) {
+    for (const wave of Object.values(swarm.waves || {})) {
       for (const child of wave.children || []) {
         const card = child.pendingApproval;
         if (

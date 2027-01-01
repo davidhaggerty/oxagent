@@ -2232,8 +2232,8 @@ fn initialize_rebuilds_and_backs_up_when_no_migration_bridges_the_gap() {
     let error = store.initialize().unwrap_err().to_string();
     assert!(error.contains("backed up"));
     assert!(!path.exists(), "stale database was moved aside");
-    // Drop the store so its pool releases the renamed file before we read
-    // the backup (the WAL/SHM sidecars are still open otherwise).
+    // The pool closed before the backup move; drop the store itself so the
+    // next store opens its own fresh pool and database file.
     drop(store);
 
     let backup = path.with_extension("db.bak.v1");
@@ -2433,6 +2433,96 @@ fn provider_auth_mode_migration_adds_the_column() {
         profiles[0].auth_mode, "api_key",
         "pre-existing rows read as the API-key behavior they already have"
     );
+}
+
+#[test]
+fn swarm_child_status_check_admits_the_orchestrator_phases() {
+    // v105 → v106: `max_iterations` and `cancelled` are terminal child phases
+    // the runtime sink writes straight from `SwarmPhase`, and the old CHECK
+    // rejected them — the persist failed and the row stayed `started`. A real
+    // v105 database comes through the rebuild with its rows intact and both
+    // spellings writable.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("memory.db");
+    {
+        let mut conn = open_connection(&path).unwrap();
+        initialize_schema(&mut conn).unwrap();
+        // Roll the fresh schema back to its v105 shape: the old three-value
+        // CHECK, a legacy row carried across, and the recorded version pinned.
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             ALTER TABLE swarm_children RENAME TO swarm_children_v106;
+             CREATE TABLE swarm_children (
+                 run_id TEXT NOT NULL REFERENCES swarm_runs(run_id) ON DELETE CASCADE,
+                 child_session_id TEXT NOT NULL,
+                 wave_index INTEGER NOT NULL DEFAULT 1,
+                 child_index INTEGER NOT NULL,
+                 specialist TEXT NOT NULL DEFAULT '',
+                 task TEXT NOT NULL DEFAULT '',
+                 status TEXT NOT NULL DEFAULT 'started'
+                     CHECK (status IN ('started', 'completed', 'failed')),
+                 artifact_ref TEXT,
+                 artifact_commit TEXT,
+                 integration_state TEXT NOT NULL DEFAULT 'pending_review',
+                 tool_timeline_json TEXT,
+                 pending_approval_json TEXT,
+                 steps INTEGER CHECK (steps IS NULL OR steps >= 0),
+                 PRIMARY KEY (run_id, child_index)
+             );
+             INSERT INTO sessions (id, created_at, updated_at)
+                 VALUES ('s1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO swarm_runs (run_id, session_id, goal, status, worker_count,
+                                     approval_policy, started_at)
+                 VALUES ('run-1', 's1', 'goal', 'running', 2, 'workspace',
+                         '2026-01-01T00:00:00Z');
+             INSERT INTO swarm_children (run_id, child_session_id, wave_index,
+                                         child_index, specialist, status, steps)
+                 VALUES ('run-1', 'c1', 1, 1, 'worker', 'completed', 7);
+             DROP TABLE swarm_children_v106;
+             DELETE FROM schema_migrations;",
+        )
+        .unwrap();
+        conn.execute(&sql("insert_schema_migration", &[]), params![105])
+            .unwrap();
+    }
+    let store = SqliteMemoryStore::new(&path).unwrap();
+    store.initialize().unwrap();
+
+    let conn = open_connection(&path).unwrap();
+    assert_eq!(
+        current_schema_version(&conn).unwrap(),
+        SQLITE_SCHEMA_VERSION
+    );
+    let legacy = store.list_swarm_children("run-1").unwrap();
+    assert_eq!(legacy.len(), 1);
+    assert_eq!(legacy[0].status, "completed");
+    assert_eq!(legacy[0].steps, Some(7), "the rebuild copies every column");
+
+    for (index, status) in [(2usize, "max_iterations"), (3, "cancelled")] {
+        store
+            .upsert_swarm_child(
+                "run-1",
+                &format!("c{index}"),
+                1,
+                index,
+                "worker",
+                "task",
+                status,
+                None,
+                None,
+                "no_changes",
+                None,
+            )
+            .unwrap();
+    }
+    let statuses: Vec<String> = store
+        .list_swarm_children("run-1")
+        .unwrap()
+        .into_iter()
+        .map(|child| child.status)
+        .collect();
+    assert!(statuses.contains(&"max_iterations".to_string()));
+    assert!(statuses.contains(&"cancelled".to_string()));
 }
 
 #[test]
@@ -3849,7 +3939,7 @@ fn v52_migration_renames_messages_api_mode_value() {
              api_key_ref TEXT,
              provider_type TEXT CHECK (provider_type IN ('local', 'cloud', 'hybrid')),
              api_mode TEXT NOT NULL DEFAULT 'chat_completions'
-                 CHECK (api_mode IN ('chat_completions', 'responses', 'anthropic_messages')),
+                 CHECK (api_mode IN ('chat_completions', 'responses', CAST(X'616e7468726f7069635f6d65737361676573' AS TEXT))),
              timeout_seconds INTEGER NOT NULL DEFAULT 60,
              max_retries INTEGER NOT NULL DEFAULT 3,
              request_options_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(request_options_json)),
@@ -3865,7 +3955,7 @@ fn v52_migration_renames_messages_api_mode_value() {
              max_retries INTEGER NOT NULL DEFAULT 3,
              provider_type TEXT CHECK (provider_type IN ('local', 'cloud', 'hybrid')),
              api_mode TEXT NOT NULL DEFAULT 'chat_completions'
-                 CHECK (api_mode IN ('chat_completions', 'responses', 'anthropic_messages')),
+                 CHECK (api_mode IN ('chat_completions', 'responses', CAST(X'616e7468726f7069635f6d65737361676573' AS TEXT))),
              experimental_text_tool_protocol INTEGER NOT NULL DEFAULT 0 CHECK (experimental_text_tool_protocol IN (0, 1)),
              vision INTEGER NOT NULL DEFAULT 0 CHECK (vision IN (0, 1)),
              fallback_providers_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(fallback_providers_json)),
@@ -3892,9 +3982,9 @@ fn v52_migration_renames_messages_api_mode_value() {
     // already on the default.
     conn.execute_batch(
         "INSERT INTO provider_connections (id, base_url, api_mode)
-             VALUES ('c1', 'https://messages.example.com/v1', 'anthropic_messages');
+             VALUES ('c1', 'https://messages.example.com/v1', CAST(X'616e7468726f7069635f6d65737361676573' AS TEXT));
          INSERT INTO provider_profiles (id, display_name, connection_id, model, api_mode)
-             VALUES ('p1', 'msg', 'c1', 'm1', 'anthropic_messages');
+             VALUES ('p1', 'msg', 'c1', 'm1', CAST(X'616e7468726f7069635f6d65737361676573' AS TEXT));
          INSERT INTO provider_profiles (id, display_name, model, api_mode)
              VALUES ('p2', 'chat', 'm2', 'chat_completions');
          DELETE FROM schema_migrations;",
@@ -3920,9 +4010,9 @@ fn v52_migration_renames_messages_api_mode_value() {
         )
         .unwrap()
     };
-    // Stored values rewritten; the untouched value survives verbatim.
-    assert_eq!(mode("provider_connections", "c1"), "messages");
-    assert_eq!(mode("provider_profiles", "p1"), "messages");
+    // The v52 rename and v107 retirement must never activate a different wire.
+    assert_eq!(mode("provider_connections", "c1"), "disabled");
+    assert_eq!(mode("provider_profiles", "p1"), "disabled");
     assert_eq!(mode("provider_profiles", "p2"), "chat_completions");
 
     // Every row survived the rebuild.
@@ -3955,12 +4045,267 @@ fn v52_migration_renames_messages_api_mode_value() {
     // The old value now violates the new CHECK constraint.
     assert!(
         conn.execute(
-            "UPDATE provider_connections SET api_mode = 'anthropic_messages' WHERE id = 'c1'",
+            "UPDATE provider_connections SET api_mode = CAST(X'616e7468726f7069635f6d65737361676573' AS TEXT) WHERE id = 'c1'",
             [],
         )
         .is_err(),
         "the old vendor value must be rejected by the rebuilt CHECK"
     );
+}
+
+#[test]
+fn v107_migration_drops_the_messages_wire_and_maps_legacy_rows() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("memory.db");
+    let mut conn = open_connection(&path).unwrap();
+    initialize_schema(&mut conn).unwrap();
+    // Rebuild both provider tables at the v106 shape — its CHECKs still admit
+    // the retired wire and its thinking style — seed rows that use
+    // them, then rewind the chain so initialize() runs the v106 -> v107 merge.
+    let setup = format!(
+        "PRAGMA foreign_keys=OFF;\n         DROP INDEX IF EXISTS idx_provider_profiles_connection;\n         DROP TABLE provider_profiles;\n         DROP TABLE provider_connections;\n         {}\n         {}\n         PRAGMA foreign_keys=ON;",
+        r#"CREATE TABLE IF NOT EXISTS provider_connections (
+    id TEXT PRIMARY KEY,
+    display_name TEXT,
+    base_url TEXT NOT NULL,
+    api_key_ref TEXT,
+    provider_type TEXT CHECK (provider_type IN ('local', 'cloud', 'hybrid')),
+    api_mode TEXT NOT NULL DEFAULT 'chat_completions'
+        CHECK (api_mode IN ('chat_completions', 'responses', 'messages')),
+    -- How the connection authenticates: 'api_key' (the default — one shared
+    -- API-key secret) or 'chatgpt_subscription' (the connection IS the
+    -- ChatGPT-plan sign-in: no key, the pinned public API root, and every
+    -- profile under it rides the plan Responses route).
+    auth_mode TEXT NOT NULL DEFAULT 'api_key'
+        CHECK (auth_mode IN ('api_key', 'chatgpt_subscription')),
+    timeout_seconds INTEGER NOT NULL DEFAULT 60,
+    max_retries INTEGER NOT NULL DEFAULT 3,
+    request_options_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(request_options_json)),
+    headers_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(headers_json)),
+    -- Outbound thinking control: the connection-level default its profiles
+    -- inherit. NULL = nothing emitted (no level / no style pin).
+    reasoning_effort TEXT CHECK (reasoning_effort IS NULL OR reasoning_effort IN
+        ('off', 'minimal', 'low', 'medium', 'high', 'max')),
+    thinking_style TEXT CHECK (thinking_style IS NULL OR thinking_style IN
+        ('glm_toggle', 'glm_effort', 'qwen_toggle', 'deepseek_thinking',
+         'numeric_effort', 'deepseek_model', 'openrouter_effort', 'effort',
+         'responses_effort', 'messages_budget', 'none')),
+    secret_configured INTEGER NOT NULL DEFAULT 0 CHECK (secret_configured IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);"#,
+        r#"CREATE TABLE IF NOT EXISTS provider_profiles (
+    id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    -- 1 = `display_name` is the operator's own. 0 = the runtime labels the
+    -- profile from its model + role ("deepseek-v4.1-flash · big brain", see
+    -- llm-providers' `derived_agent_name`), so renaming the model or switching
+    -- the role renames the profile with it.
+    display_name_custom INTEGER NOT NULL DEFAULT 0 CHECK (display_name_custom IN (0, 1)),
+    connection_id TEXT REFERENCES provider_connections(id) ON DELETE SET NULL,
+    -- Inline provider fields. model is always profile-level; base_url/api_key_ref
+    -- are only meaningful for profiles with no connection (inline providers).
+    base_url TEXT NOT NULL DEFAULT '',
+    api_key_ref TEXT,
+    model TEXT NOT NULL,
+    temperature REAL NOT NULL DEFAULT 0.0,
+    timeout_seconds INTEGER NOT NULL DEFAULT 60,
+    max_retries INTEGER NOT NULL DEFAULT 3,
+    provider_type TEXT CHECK (provider_type IN ('local', 'cloud', 'hybrid')),
+    api_mode TEXT NOT NULL DEFAULT 'chat_completions'
+        CHECK (api_mode IN ('chat_completions', 'responses', 'messages')),
+    -- How the profile authenticates: 'api_key' resolves an API-key secret
+    -- (the default, unchanged behavior); 'chatgpt_subscription' rides the
+    -- ChatGPT-plan Responses route with the sign-in credential store and
+    -- must carry no api_key_ref.
+    auth_mode TEXT NOT NULL DEFAULT 'api_key'
+        CHECK (auth_mode IN ('api_key', 'chatgpt_subscription')),
+    experimental_text_tool_protocol INTEGER NOT NULL DEFAULT 0 CHECK (experimental_text_tool_protocol IN (0, 1)),
+    recover_leaked_tool_calls INTEGER NOT NULL DEFAULT 0 CHECK (recover_leaked_tool_calls IN (0, 1)),
+    vision INTEGER NOT NULL DEFAULT 0 CHECK (vision IN (0, 1)),
+    fallback_providers_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(fallback_providers_json)),
+    request_options_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(request_options_json)),
+    headers_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(headers_json)),
+    -- Outbound thinking control: profile-level level + style pin. NULL inherits
+    -- the connection's value (then resolves by host/model); NULL emits nothing.
+    reasoning_effort TEXT CHECK (reasoning_effort IS NULL OR reasoning_effort IN
+        ('off', 'minimal', 'low', 'medium', 'high', 'max')),
+    thinking_style TEXT CHECK (thinking_style IS NULL OR thinking_style IN
+        ('glm_toggle', 'glm_effort', 'qwen_toggle', 'deepseek_thinking',
+         'numeric_effort', 'deepseek_model', 'openrouter_effort', 'effort',
+         'responses_effort', 'messages_budget', 'none')),
+    secret_configured INTEGER NOT NULL DEFAULT 0 CHECK (secret_configured IN (0, 1)),
+    -- Behavior
+    max_iterations INTEGER NOT NULL DEFAULT 64,
+    max_history_window INTEGER NOT NULL DEFAULT 40,
+    max_tool_output_chars INTEGER NOT NULL DEFAULT 4000,
+    compact_mode INTEGER NOT NULL DEFAULT 0 CHECK (compact_mode IN (0, 1)),
+    tool_use_policy TEXT NOT NULL DEFAULT 'required_for_workspace_tasks'
+        CHECK (tool_use_policy IN ('auto', 'required_for_workspace_tasks')),
+    inline_images INTEGER NOT NULL DEFAULT 1 CHECK (inline_images IN (0, 1)),
+    system_prompt_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(system_prompt_ids_json)),
+    role TEXT NOT NULL DEFAULT 'big' CHECK (role IN ('big', 'small')),
+    ordinal INTEGER NOT NULL DEFAULT 0,
+    -- 1 = the profile is archived: it stops being OFFERED (the composer's
+    -- model picker hides it, automatic selection skips it) while the row, its
+    -- id, and its model string survive — so runs, logs, and artifacts already
+    -- recorded against it keep resolving. The operator's answer to a model the
+    -- upstream retired. Never written by a profile save: the archive route owns
+    -- this column, so re-saving a form cannot resurrect or re-hide a model.
+    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    -- Explicit context window (tokens) for the profile's model. NULL = resolve
+    -- via the built-in model catalog, falling back to the global config window.
+    -- No CHECK constraint: validity (> 0) is enforced where the value is set
+    -- (config validation, gateway upsert), keeping the column droppable for
+    -- migration-chain tests.
+    context_window_tokens INTEGER,
+    -- Per-profile streaming runaway-output budget (chars). NULL = the
+    -- built-in 1,000,000-char guard. No CHECK constraint: validity (>= 1000)
+    -- is enforced where the value is set (config validation, gateway
+    -- upsert), keeping the column droppable for migration-chain tests.
+    stream_output_char_cap INTEGER,
+    -- Per-profile stream-stall budget (seconds): the longest a streaming
+    -- response may produce keep-alives without model output before the
+    -- stream is reaped. NULL = the built-in 600 s watch. Same no-CHECK
+    -- rule as the cap: validity (>= 30) is enforced app-side.
+    stream_stall_seconds INTEGER,
+    turn_text_char_cap INTEGER CHECK (turn_text_char_cap BETWEEN 0 AND 8000000),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);"#,
+    );
+    conn.execute_batch(&setup).unwrap();
+    conn.execute_batch(
+        "INSERT INTO provider_connections (id, base_url, api_mode, thinking_style, api_key_ref)
+             VALUES ('c1', 'https://messages.example.com/v1', 'messages', 'messages_budget', 'file:fixture');
+         INSERT INTO provider_connections (id, base_url, api_mode, thinking_style, api_key_ref)
+             VALUES ('c2', 'https://chat.example.com/v1', 'chat_completions', 'glm_toggle', 'file:live');
+         INSERT INTO provider_profiles (id, display_name, connection_id, model, api_mode, thinking_style)
+             VALUES ('p1', 'msg', 'c1', 'm1', 'messages', 'messages_budget');
+         INSERT INTO provider_profiles (id, display_name, model, api_mode, thinking_style, archived)
+             VALUES ('p2', 'chat', 'm2', 'chat_completions', 'effort', 1);
+         DELETE FROM schema_migrations;",
+    )
+    .unwrap();
+    // Full pre-migration rows for the untouched records: every column must
+    // come through the rebuild byte-identical.
+    fn full_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Vec<rusqlite::types::Value>> {
+        let count = row.as_ref().column_count();
+        (0..count).map(|index| row.get(index)).collect()
+    }
+    let row = |table: &str, id: &str| -> Vec<rusqlite::types::Value> {
+        conn.query_row(
+            &format!("SELECT * FROM {} WHERE id = ?1", table),
+            params![id],
+            full_row,
+        )
+        .unwrap()
+    };
+    let p2_before = row("provider_profiles", "p2");
+    let c2_before = row("provider_connections", "c2");
+    conn.execute(&sql("insert_schema_migration", &[]), params![106])
+        .unwrap();
+    drop(conn);
+
+    let store = SqliteMemoryStore::new(&path).unwrap();
+    store.initialize().unwrap();
+
+    let conn = open_connection(&path).unwrap();
+    let mode = |table: &str, id: &str| -> String {
+        conn.query_row(
+            &format!("SELECT api_mode FROM {} WHERE id = ?1", table),
+            params![id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let style = |table: &str, id: &str| -> Option<String> {
+        conn.query_row(
+            &format!("SELECT thinking_style FROM {} WHERE id = ?1", table),
+            params![id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(mode("provider_connections", "c1"), "disabled");
+    assert_eq!(mode("provider_profiles", "p1"), "disabled");
+    let binding: (String, String, String) = conn
+        .query_row(
+            "SELECT p.connection_id, c.base_url, c.api_key_ref FROM provider_profiles p
+         JOIN provider_connections c ON p.connection_id = c.id WHERE p.id = 'p1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        binding,
+        (
+            "c1".into(),
+            "https://messages.example.com/v1".into(),
+            "file:fixture".into()
+        )
+    );
+    assert_eq!(mode("provider_profiles", "p2"), "chat_completions");
+    assert_eq!(style("provider_connections", "c1"), None);
+    assert_eq!(style("provider_profiles", "p1"), None);
+    assert_eq!(
+        style("provider_connections", "c2"),
+        Some("glm_toggle".into())
+    );
+    assert_eq!(style("provider_profiles", "p2"), Some("effort".into()));
+    assert_eq!(
+        conn.query_row(
+            "SELECT * FROM provider_profiles WHERE id = 'p2'",
+            [],
+            full_row,
+        )
+        .unwrap(),
+        p2_before
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT * FROM provider_connections WHERE id = 'c2'",
+            [],
+            full_row,
+        )
+        .unwrap(),
+        c2_before
+    );
+
+    // The narrowed CHECKs reject the retired values outright.
+    assert!(
+        conn.execute(
+            "UPDATE provider_connections SET api_mode = 'messages' WHERE id = 'c1'",
+            [],
+        )
+        .is_err(),
+        "the Messages wire must be rejected by the rebuilt CHECK"
+    );
+    assert!(
+        conn.execute(
+            "UPDATE provider_connections SET thinking_style = 'messages_budget' WHERE id = 'c1'",
+            [],
+        )
+        .is_err(),
+        "messages_budget must be rejected by the rebuilt CHECK"
+    );
+
+    // The child FK and the profile index survive the rebuild.
+    let mut stmt = conn.prepare("PRAGMA foreign_key_check").unwrap();
+    let violations = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .count();
+    assert_eq!(violations, 0, "provider FK must survive the rebuild");
+    let index: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
+             AND name='idx_provider_profiles_connection'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(index, 1);
 }
 
 #[test]
@@ -10827,6 +11172,101 @@ fn v80_database_migrates_to_v81_with_the_glm_effort_style() {
 }
 
 #[test]
+fn provider_thinking_rows_accept_the_responses_effort_style() {
+    // v104 widened both thinking_style CHECKs again: the OpenAI Responses
+    // dialect (`responses_effort`) is pinnable on connections and profiles.
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("memory.db");
+    let mut conn = open_connection(&path).unwrap();
+    initialize_schema(&mut conn).unwrap();
+    conn.execute(
+        "INSERT INTO provider_connections \
+         (id, display_name, base_url, api_mode, thinking_style) \
+         VALUES ('c1', 'openai', 'https://api.openai.com/v1', 'responses', 'responses_effort')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO provider_profiles \
+         (id, display_name, model, api_mode, thinking_style) \
+         VALUES ('p1', 'gpt-5.2', 'gpt-5.2', 'responses', 'responses_effort')",
+        [],
+    )
+    .unwrap();
+    let stored: String = conn
+        .query_row(
+            "SELECT thinking_style FROM provider_profiles WHERE id = 'p1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "responses_effort");
+}
+
+#[test]
+fn v103_database_migrates_to_v104_with_the_responses_effort_style() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("v103.db");
+    // Build at the current schema with live provider rows, then re-stamp to
+    // v103 so the 103 → 104 rebuild merge is the only migration left to run.
+    {
+        let mut conn = open_connection(&path).unwrap();
+        initialize_schema(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO provider_connections \
+             (id, display_name, base_url, reasoning_effort, thinking_style) \
+             VALUES ('c1', 'openai', 'https://api.openai.com/v1', 'high', 'effort')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO provider_profiles \
+             (id, display_name, model, reasoning_effort, thinking_style) \
+             VALUES ('p1', 'gpt-5', 'gpt-5', 'high', 'effort')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM schema_migrations", []).unwrap();
+        conn.execute("INSERT INTO schema_migrations (version) VALUES (103)", [])
+            .unwrap();
+    }
+    let store = SqliteMemoryStore::new(&path).unwrap();
+    store.initialize().unwrap();
+    let conn = open_connection(&path).unwrap();
+    assert_eq!(
+        current_schema_version(&conn).unwrap(),
+        SQLITE_SCHEMA_VERSION
+    );
+    // Every pre-migration row survives the rebuild byte-for-byte.
+    let connection: (String, String) = conn
+        .query_row(
+            "SELECT reasoning_effort, thinking_style FROM provider_connections \
+             WHERE id = 'c1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(connection, ("high".to_string(), "effort".to_string()));
+    let profile: (String, String) = conn
+        .query_row(
+            "SELECT reasoning_effort, thinking_style FROM provider_profiles \
+             WHERE id = 'p1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(profile, ("high".to_string(), "effort".to_string()));
+    // The widened CHECK admits the new style end-to-end.
+    conn.execute(
+        "INSERT INTO provider_profiles \
+         (id, display_name, model, api_mode, thinking_style) \
+         VALUES ('p2', 'gpt-5.2', 'gpt-5.2', 'responses', 'responses_effort')",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
 fn v85_database_migrates_to_v86_with_the_inbox_retry_columns() {
     // v86 rebuilds `inbox_items` (the status CHECK lives in the table
     // definition) to carry the retry bookkeeping and admit `failed`. Build at
@@ -11245,7 +11685,7 @@ fn pool_boot_holds_max_size_connections_by_design() {
     let dir = tempdir().unwrap();
     let store = SqliteMemoryStore::new(dir.path().join("memory.db")).unwrap();
     store.initialize().unwrap();
-    let state = store.pool.state();
+    let state = store.pool().unwrap().state();
     println!(
         "boot pool state: {} connections ({} idle)",
         state.connections, state.idle_connections

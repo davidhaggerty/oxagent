@@ -155,7 +155,7 @@ pub async fn save_connection(id: &str, conn: &ConnectionConfig, store: &Store) -
             &conn.base_url,
             conn.api_key_ref.as_deref(),
             conn.provider_type.map(provider_type_str),
-            api_mode_str(conn.api_mode),
+            conn.api_mode.as_str(),
             auth_mode_str(conn.auth_mode),
             conn.timeout_seconds as i64,
             conn.max_retries as i64,
@@ -217,7 +217,7 @@ async fn write_profile(
             agent.provider.timeout_seconds as i64,
             agent.provider.max_retries as i64,
             agent.provider.provider_type.map(provider_type_str),
-            api_mode_str(agent.provider.api_mode),
+            agent.provider.api_mode.as_str(),
             auth_mode_str(agent.provider.auth_mode),
             agent.provider.experimental_text_tool_protocol,
             agent.provider.recover_leaked_tool_calls,
@@ -259,7 +259,7 @@ fn row_to_connection(row: &ProviderConnectionRow) -> Result<ConnectionConfig> {
             .as_deref()
             .map(parse_provider_type)
             .transpose()?,
-        api_mode: parse_api_mode(&row.api_mode),
+        api_mode: parse_api_mode(&row.api_mode)?,
         auth_mode: parse_auth_mode(&row.auth_mode),
         timeout_seconds: row.timeout_seconds.max(0) as u64,
         max_retries: row.max_retries.max(0) as u32,
@@ -313,7 +313,7 @@ fn row_to_profile(row: &ProviderProfileRow) -> Result<AgentConfig> {
                 .as_deref()
                 .map(parse_provider_type)
                 .transpose()?,
-            api_mode: parse_api_mode(&row.api_mode),
+            api_mode: parse_api_mode(&row.api_mode)?,
             auth_mode: parse_auth_mode(&row.auth_mode),
             experimental_text_tool_protocol: row.experimental_text_tool_protocol != 0,
             recover_leaked_tool_calls: row.recover_leaked_tool_calls != 0,
@@ -392,14 +392,6 @@ fn provider_type_str(t: ProviderType) -> &'static str {
     }
 }
 
-fn api_mode_str(m: ApiMode) -> &'static str {
-    match m {
-        ApiMode::ChatCompletions => "chat_completions",
-        ApiMode::Responses => "responses",
-        ApiMode::Messages => "messages",
-    }
-}
-
 fn auth_mode_str(m: AuthMode) -> &'static str {
     match m {
         AuthMode::ApiKey => "api_key",
@@ -420,11 +412,8 @@ fn parse_reasoning_effort(s: &str) -> Result<shared::ReasoningEffort> {
 }
 
 fn parse_thinking_style(s: &str) -> Result<ThinkingStyle> {
-    ThinkingStyle::parse(s).ok_or_else(|| {
-        Error::Config(format!(
-            "unknown thinking_style '{s}' in provider tables (expected glm_toggle|qwen_toggle|deepseek_model|openrouter_effort|effort|messages_budget|none)"
-        ))
-    })
+    ThinkingStyle::parse(s)
+        .ok_or_else(|| Error::Config(format!("unknown thinking_style '{s}' in provider tables")))
 }
 
 fn role_str(r: AgentRole) -> &'static str {
@@ -452,11 +441,15 @@ fn parse_provider_type(s: &str) -> Result<ProviderType> {
     }
 }
 
-fn parse_api_mode(s: &str) -> ApiMode {
+/// Parse the stored `api_mode` column. `messages` is the retired transport's
+/// legacy spelling: it resolves to `Disabled`, which refuses use, so no row
+/// left behind by that retirement can act as a supported wire.
+fn parse_api_mode(s: &str) -> Result<ApiMode> {
     match s {
-        "responses" => ApiMode::Responses,
-        "messages" => ApiMode::Messages,
-        _ => ApiMode::ChatCompletions,
+        "chat_completions" => Ok(ApiMode::ChatCompletions),
+        "responses" => Ok(ApiMode::Responses),
+        "disabled" | "messages" => Ok(ApiMode::Disabled),
+        _ => Err(Error::Config("unknown api_mode in provider tables".into())),
     }
 }
 
@@ -1160,5 +1153,44 @@ mod tests {
             Some("local"),
             "no repair target — validate owns the empty-agents error"
         );
+    }
+
+    #[test]
+    fn retired_transport_storage_value_resolves_to_disabled() {
+        // A row written before the transport retired spells its value in the
+        // old vocabulary; it must hydrate as `disabled`, which refuses use,
+        // and never as a wire.
+        assert_eq!(parse_api_mode("messages").unwrap(), ApiMode::Disabled);
+        assert_eq!(parse_api_mode("disabled").unwrap(), ApiMode::Disabled);
+        assert_eq!(ApiMode::Disabled.as_str(), "disabled");
+        assert!(parse_api_mode("unknown-wire").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_disabled_connection_hydrates_disabled_and_keeps_its_profiles_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_sqlite(dir.path().join("memory.db"))
+            .await
+            .unwrap();
+        let mut config = config_with_connection_and_profiles();
+        config
+            .multi_agent
+            .connections
+            .get_mut("deepseek")
+            .unwrap()
+            .api_mode = ApiMode::Disabled;
+
+        hydrate_providers(&mut config, &store).await.unwrap();
+
+        assert_eq!(
+            config.multi_agent.connections["deepseek"].api_mode,
+            ApiMode::Disabled
+        );
+        // Resolution is where a profile inherits the connection's transport:
+        // a disabled connection cannot hand its profiles a live wire.
+        let resolved = config.multi_agent.agents["deepseek_pro"]
+            .resolve_provider(&config.multi_agent.connections)
+            .unwrap();
+        assert_eq!(resolved.api_mode, ApiMode::Disabled);
     }
 }

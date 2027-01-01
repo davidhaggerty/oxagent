@@ -5,9 +5,10 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { state, parse, invokeMock } from "./_harness.js";
-import { dismissStreamError } from "../state/streaming.js";
+import { dismissStreamError, resetStreamRenderForTest } from "../state/streaming.js";
 import { markLiveTraceOpen } from "../state/live-trace-open.js";
 import { resetLiveMarkdownForTest } from "../lib/live-markdown.js";
+import { setRenderCallback } from "../state/render-scheduling.js";
 
 // The Channel captured from the invoke mock, so tests can emit synthetic
 // ActivityStreamEvents into the streaming client via channel.onmessage. A
@@ -17,6 +18,10 @@ let channel = null;
 let resolveInvoke = null;
 
 beforeEach(() => {
+  resetStreamRenderForTest();
+  setRenderCallback(null);
+  state.streams = {};
+  state.sendingSessions = [];
   invokeMock.mockReset();
   invokeMock.mockImplementation((cmd, opts) => {
     if (cmd === "stream_agent_activity") {
@@ -34,6 +39,8 @@ beforeEach(() => {
   state.error = null;
   state.sessions = [{ session_id: "s1", title: "Test", message_count: 0 }];
   state.history = [];
+  state.historyOffset = 0;
+  state.historyTotal = null;
   state.drafts = {};
   state.attachments = [];
   state.messageQueue = {};
@@ -42,6 +49,14 @@ beforeEach(() => {
   channel = null;
   resolveInvoke = null;
   nextSequence = 1;
+});
+
+afterEach(() => {
+  resetStreamRenderForTest();
+  setRenderCallback(null);
+  state.streams = {};
+  state.sendingSessions = [];
+  state.streaming = null;
 });
 
 // Emit a synthetic ActivityStreamEvent into the captured Channel's onmessage.
@@ -444,6 +459,98 @@ describe("streaming state machine", () => {
     emitActivity({ type: "run_completed", status: "completed", content: "ok", reasoning: null, error: null });
     resolveInvoke();
     await sendPromise;
+  });
+
+  it("regenerates the previous prompt in place — same prompt, edit target, one answer", async () => {
+    // The regenerate icon on the newest answer re-runs THAT turn's prompt as
+    // an edit (`edit_message_index` truncates the stale answer), so the
+    // transcript keeps one user bubble and swaps in one fresh answer instead
+    // of appending a duplicate exchange.
+    state.history = [
+      { id: 1, role: "user", content: "first ask", timestamp: "2026-09-20T12:00:00Z" },
+      { id: 2, role: "assistant", content: "first answer", timestamp: "2026-09-20T12:00:01Z" },
+      { id: 3, role: "user", content: "second ask", timestamp: "2026-09-20T12:00:02Z", attachments: [{ path: "/tmp/a.png" }] },
+      { id: 4, role: "assistant", content: "second answer", timestamp: "2026-09-20T12:00:03Z" },
+    ];
+    state.historyTotal = 4;
+    const { regenerateAnswer } = await import("../state/streaming.js");
+    const pending = regenerateAnswer(3);
+    await vi.waitFor(() =>
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "stream_agent_activity")).toBe(true),
+    );
+
+    const body = JSON.parse(invokeMock.mock.calls.find(([cmd]) => cmd === "stream_agent_activity")[1].body);
+    expect(body.message).toBe("second ask");
+    expect(body.edit_message_index).toBe(2);
+    expect(body.attachments).toEqual([{ path: "/tmp/a.png", text_excerpt: null }]);
+    // The live transcript swaps the edited turn in place from the first frame.
+    expect(state.streaming.editMessageIndex).toBe(2);
+    expect(state.streaming.editedMessage.content).toBe("second ask");
+
+    emitActivity({ type: "run_completed", status: "completed", content: "fresh answer", reasoning: null, error: null });
+    resolveInvoke();
+    await pending;
+  });
+
+  it("resolves the regenerate prompt against the window's absolute offset", async () => {
+    state.historyOffset = 20;
+    state.historyTotal = 22;
+    state.history = [
+      { id: 21, role: "user", content: "older prompt", timestamp: "2026-09-20T12:00:00Z" },
+      { id: 22, role: "assistant", content: "older answer", timestamp: "2026-09-20T12:00:01Z" },
+    ];
+    const { regenerateAnswer } = await import("../state/streaming.js");
+    const pending = regenerateAnswer(21);
+    await vi.waitFor(() =>
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "stream_agent_activity")).toBe(true),
+    );
+
+    const body = JSON.parse(invokeMock.mock.calls.find(([cmd]) => cmd === "stream_agent_activity")[1].body);
+    expect(body.message).toBe("older prompt");
+    expect(body.edit_message_index).toBe(20);
+
+    emitActivity({ type: "run_completed", status: "completed", content: "ok", reasoning: null, error: null });
+    resolveInvoke();
+    await pending;
+  });
+
+  it("falls back to the durable scan when the prompt sits above the loaded window", async () => {
+    state.historyOffset = 40;
+    state.historyTotal = 41;
+    state.history = [{ id: 41, role: "assistant", content: "answer", timestamp: "2026-09-20T12:00:03Z" }];
+    invokeMock.mockImplementation((cmd, opts) => {
+      if (cmd === "stream_agent_activity") {
+        channel = opts?.onEvent;
+        return new Promise((r) => { resolveInvoke = r; });
+      }
+      if (cmd === "gateway_request" && String(opts?.path || "").includes("/history")) {
+        return Promise.resolve({
+          status: 200,
+          body: JSON.stringify({
+            history: [
+              { id: 6, role: "user", content: "buried prompt", timestamp: "2026-09-20T12:00:00Z" },
+              { id: 7, role: "assistant", content: "answer", timestamp: "2026-09-20T12:00:01Z" },
+            ],
+            history_total: 41,
+            history_offset: 5,
+          }),
+        });
+      }
+      return Promise.resolve("{}");
+    });
+    const { regenerateAnswer } = await import("../state/streaming.js");
+    const pending = regenerateAnswer(40);
+    await vi.waitFor(() =>
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "stream_agent_activity")).toBe(true),
+    );
+
+    const body = JSON.parse(invokeMock.mock.calls.find(([cmd]) => cmd === "stream_agent_activity")[1].body);
+    expect(body.message).toBe("buried prompt");
+    expect(body.edit_message_index).toBe(5);
+
+    emitActivity({ type: "run_completed", status: "completed", content: "ok", reasoning: null, error: null });
+    resolveInvoke();
+    await pending;
   });
 
   it("queues a message without announcing it, replacing the queued draft", async () => {
@@ -865,7 +972,6 @@ describe("streaming render pacing", () => {
     // renders are spaced ~100ms apart; forced renders (this send's
     // status flip) bypass the cap.
     const { streamSend } = await import("../state/streaming.js");
-    const { setRenderCallback } = await import("../state/render-scheduling.js");
     let renders = 0;
     setRenderCallback(() => { renders += 1; });
     const sendPromise = streamSend("Hi");
@@ -1013,7 +1119,7 @@ describe("chronological fold (Phase 2)", () => {
 });
 
 // ── Rust-shell delta coalescing: merged payloads + the sequence contract ──
-// The desktop shell folds consecutive delta frames into one IPC event (32 ms
+// The desktop shell folds consecutive delta frames into one IPC event (16 ms
 // hold window); each merged payload keeps the LAST frame's sequence plus a
 // `delta_coalesced` count of the frames folded. The reducer must read that
 // count when judging gaps — a gap of exactly that size is the fold, not a

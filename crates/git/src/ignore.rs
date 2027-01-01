@@ -28,9 +28,22 @@ pub async fn ignored_paths(dir: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
     if wanted.is_empty() {
         return HashSet::new();
     }
-    let mut args: Vec<&str> = vec!["check-ignore", "--"];
-    args.extend(wanted.iter().map(|(_, rel)| rel.as_str()));
-    let Ok(output) = run_git_raw(dir, &args).await else {
+    // NUL framing keeps Git from quoting Unicode or special characters and
+    // avoids the Windows command-line limit for a large instruction tree.
+    let mut input = Vec::new();
+    for (_, rel) in &wanted {
+        input.extend_from_slice(rel.as_bytes());
+        input.push(0);
+    }
+    let Ok(output) = crate::tokio_git_with_timeout(
+        dir,
+        &["check-ignore", "--stdin", "-z"],
+        crate::GIT_COMMAND_TIMEOUT,
+        &[],
+        Some(&input),
+    )
+    .await
+    else {
         return HashSet::new();
     };
     // Exit 1 is "none of these are ignored"; 128 is "not a repository". Both
@@ -38,14 +51,14 @@ pub async fn ignored_paths(dir: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
     if !output.status.success() {
         return HashSet::new();
     }
-    let reported: HashSet<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(|line| line.trim().to_string())
+    let reported: HashSet<_> = output
+        .stdout
+        .split(|byte| *byte == 0)
         .filter(|line| !line.is_empty())
         .collect();
     wanted
         .into_iter()
-        .filter(|(_, rel)| reported.contains(rel))
+        .filter(|(_, rel)| reported.contains(rel.as_bytes()))
         .map(|(path, _)| path)
         .collect()
 }
@@ -101,7 +114,10 @@ pub async fn repo_identity(dir: &Path) -> Option<PathBuf> {
 /// `None` when the path sits outside the probed directory.
 fn repo_relative(dir: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(dir).ok()?;
-    Some(rel.to_string_lossy().into_owned())
+    Some(
+        rel.to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+    )
 }
 
 #[cfg(test)]
@@ -137,6 +153,19 @@ mod tests {
             git(&["commit", "--quiet", "-m", "seed"]);
         }
         (dir, tracked, ignored, untracked)
+    }
+
+    #[tokio::test]
+    async fn ignored_paths_preserve_nested_native_components_and_unicode() {
+        let (dir, _, _, _) = fixture(false);
+        let nested = dir.path().join("scratch").join("café").join("AGENTS.md");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, "local rules").unwrap();
+        assert_eq!(
+            repo_relative(dir.path(), &nested).unwrap(),
+            "scratch/café/AGENTS.md"
+        );
+        assert!(is_ignored(dir.path(), &nested).await);
     }
 
     #[tokio::test]

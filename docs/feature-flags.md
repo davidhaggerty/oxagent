@@ -30,7 +30,7 @@ auto_lint = false       # the single auto-lint off-switch
 
 | Key | Default | Surface | Gate points |
 |---|---|---|---|
-| `slash_commands` | true | Whole slash surface (`/help /goal /plan /status /compact /clear /undo /diff /init /model /skill /stats /consult /feedback /benchmark-mode /auto-pick-model-for-turn`) | `runtime::slash::dispatch_slash_command` — early "disabled" reply |
+| `slash_commands` | true | Whole slash surface (`/help /goal /plan /status /compact /clear /undo /diff /init /model /skill /create-skill /stats /consult /feedback /benchmark-mode /auto-pick-model-for-turn`) | `runtime::slash::dispatch_slash_command` — early "disabled" reply |
 | `session_stats` | true | `/stats`, `GET /sessions/:id/stats`, `sessions stats` | `runtime::slash` `/stats` arm; `gateway::http::session_api` stats endpoint → 404 |
 | `skills` | true | Agent Skills — bundled + user + workspace discovery, `skill_load`, `/skill` | `runtime::facade::resolve_skill_roots` (disables `skill_load`, skips root resolution); `runtime::slash` `/skill` arm (keyword injection additionally honors `[agent.loop] trigger_skills`) |
 | `question` | true | `question` tool (clarifying ask routed through the approval broker) | `runtime::facade::build_generation` — `question_tools()` registration |
@@ -42,7 +42,7 @@ auto_lint = false       # the single auto-lint off-switch
 | Grug Swarm | `[swarm] enabled` (default true) | `runtime::facade::build_generation` — `swarm_tools()` registration + `SwarmFactory` binding; `SwarmFactory::for_run` returns `None`; `gateway::http::swarm_routes` settings GET/PATCH → 404 |
 | Swarm sibling communication (wave channel) | `[swarm] child_channel` (default true) | `runtime::facade::build_generation` — the `swarm_channel` registration arm of `swarm_tools(child_channel)`; orchestrator creates the wave board only when the launch context carries it; children's scoped allowlists append it conditionally |
 | MCP (Model Context Protocol) | `[mcp] enabled` (default **false**) | `runtime::facade::build_generation` — `spawn_best_effort` + `mcp__*` registration; catalog read still serves disarmed; scored runs force the section off |
-| Consult | `[consult] enabled` | `runtime::facade::build_generation` — `consult_tools()` registration + `Broker` construction (also requires a Big+Small pair) |
+| Consult | `[consult] enabled` (default **false** — opt-in) | `runtime::facade::build_generation` — `consult_tools()` registration + `Broker` construction (also requires a Big+Small pair); `GET/PATCH /api/v1/consult-settings` stays answerable while off so the Settings → Advanced switch can turn it back on |
 | Brain Router (Auto) | `[brain_router] enabled` | `runtime::facade::build_generation` — engine construction; `gateway::http::router_api` settings GET/PATCH → 404; the default-chat `auto` heuristic folds into the same key |
 | Benchmark Query | `[benchmark_query] enabled` | `runtime::facade::build_generation` — registration + broker |
 | Benchmark Control | `[benchmark_control] enabled` | `runtime::facade::build_generation` — registration + broker |
@@ -51,7 +51,7 @@ auto_lint = false       # the single auto-lint off-switch
 | Project memory | `[agent.loop] project_memory` | tool registration; `agent::runner::build_context` injection; `gateway::http::session_api` memory GET/PUT/DELETE → 404 |
 | Repository map | `[agent.loop] repo_map` | `agent::runner::build_context` |
 | Auto-lint | `[agent.loop] auto_lint` | `tools::builtin::lint::lint_changed_files` |
-| Post-run hook | `[agent.loop] post_run_hook` (unset = off) | `tools::builtin::post_run` |
+| Post-run hook | `[agent.loop] post_run_hook` (an operator-authored shell command string; unset = off) | `tools::builtin::post_run` |
 | `recall_sessions` | `[agent.loop] recall_tool` | `runtime::facade::build_generation` |
 | `summarize_paths` | `[agent.loop] summarize_tool` | `runtime::facade::build_generation` |
 | Canvas panel + tool | `[canvas] enabled` AND `[agent.loop] canvas_tool` | `runtime::facade::build_generation` — `canvas_tools()` registration; `gateway::http::canvas` routes (snapshot/push/clear keep serving reads of existing rows, push → 4xx via config) |
@@ -113,7 +113,7 @@ Retired `[features]` keys and their single remaining knobs:
 | `features.project_memory` | `[agent.loop] project_memory` |
 | `features.repo_map` | `[agent.loop] repo_map` |
 | `features.auto_lint` | `[agent.loop] auto_lint` |
-| `features.post_run_hook` | `[agent.loop] post_run_hook` |
+| `features.post_run_hook` | `[agent.loop] post_run_hook` (set a shell command string, not a boolean) |
 | `features.recall` | `[agent.loop] recall_tool` |
 | `features.summarize` | `[agent.loop] summarize_tool` |
 

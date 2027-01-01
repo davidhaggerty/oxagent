@@ -461,6 +461,11 @@ pub fn build_rest_router(state: TransportState) -> Router {
                 .patch(security_routes::update_security_settings),
         )
         .route(
+            "/api/v1/consult-settings",
+            get(consult_routes::get_consult_settings)
+                .patch(consult_routes::update_consult_settings),
+        )
+        .route(
             "/api/v1/config-file",
             get(config_file::get_config_file).put(config_file::update_config_file),
         )
@@ -551,10 +556,6 @@ pub fn build_rest_router(state: TransportState) -> Router {
         .route(
             "/api/v1/benchmark-authoring",
             get(benchmarks::get_benchmark_authoring),
-        )
-        .route(
-            "/api/v1/benchmark-authoring/draft",
-            post(benchmark_draft::draft_benchmark),
         )
         .route(
             "/api/v1/benchmark-authoring/fixture",

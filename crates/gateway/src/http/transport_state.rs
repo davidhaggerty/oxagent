@@ -629,9 +629,10 @@ impl TransportState {
         requested_agent: Option<&str>,
         activity_sink: runtime::agent::ActivitySink,
         bindings: runtime::agent::RunBindings,
+        seat: runtime::agent::AgentSeat,
     ) -> Result<(Option<String>, shared::types::AgentResponse)> {
         let result = pool
-            .process_message_streaming_with_bindings(
+            .process_message_streaming_with_bindings_in_seat(
                 session_id.clone(),
                 user_message,
                 &[],
@@ -641,6 +642,7 @@ impl TransportState {
                 activity_sink,
                 bindings,
                 None,
+                seat,
             )
             .await;
         if let Ok((ref agent_name, _)) = result {

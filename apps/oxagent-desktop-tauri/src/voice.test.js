@@ -73,9 +73,19 @@ function eventHandlers() {
   return handlers;
 }
 
+/// The download-progress listeners, pre-wrapped so a test hands over the
+/// payload and the helper supplies the Event envelope `listen` delivers.
 function downloadHandlers() {
   return listenMock.mock.calls
     .filter(([event]) => event === "stt://download-progress")
+    .map(([, handler]) => (payload) => handler({ event: "stt://download-progress", id: 1, payload }));
+}
+
+/// The Tauri bus handlers (`listen`) for one event name. `listen` callbacks
+/// take an Event envelope — these tests fire the real envelope shape.
+function busHandlers(eventName) {
+  return listenMock.mock.calls
+    .filter(([event]) => event === eventName)
     .map(([, handler]) => handler);
 }
 
@@ -277,7 +287,7 @@ describe("the first-use model install", () => {
 
     // The download completion event activates the model and starts listening.
     for (const handler of downloadHandlers()) {
-      handler({ payload: { status: "complete", modelId: "base.en" } });
+      handler({ status: "complete", modelId: "base.en" });
     }
     await flush();
     expect(invokeMock).toHaveBeenCalledWith("plugin:stt|set_active_model", { id: "base.en" });
@@ -297,12 +307,12 @@ describe("the first-use model install", () => {
     });
     await toggleDictation();
     for (const handler of downloadHandlers()) {
-      handler({ payload: { status: "complete", modelId: "someone-else" } });
+      handler({ status: "complete", modelId: "someone-else" });
     }
     await flush();
     expect(invokeMock).not.toHaveBeenCalledWith("plugin:stt|set_active_model", expect.anything());
     for (const handler of downloadHandlers()) {
-      handler({ payload: { status: "error", modelId: "base.en", message: "network gone" } });
+      handler({ status: "error", modelId: "base.en", message: "network gone" });
     }
     await flush();
     expect(voicePhase()).toBe("idle");
@@ -337,6 +347,27 @@ describe("plugin events", () => {
     handler({ transcript: "once only" });
     handler({ transcript: "once only" });
     expect(ta.value).toBe("Once only");
+  });
+
+  it("a result on the Tauri bus envelope lands in the draft", async () => {
+    await initVoice();
+    const ta = draftTextarea("", 0);
+    const handlers = busHandlers("plugin:stt:result");
+    expect(handlers.length).toBeGreaterThan(0);
+    for (const handler of handlers) {
+      handler({ event: "plugin:stt:result", id: 1, payload: { transcript: "from the bus" } });
+    }
+    expect(ta.value).toBe("From the bus");
+    expect(voicePhase()).toBe("idle");
+  });
+
+  it("a state change on the Tauri bus envelope reaches the phase machine", async () => {
+    await initVoice();
+    __forcePhaseForTests("transcribing");
+    for (const handler of busHandlers("plugin:stt:stateChange")) {
+      handler({ event: "plugin:stt:stateChange", id: 2, payload: { state: "idle" } });
+    }
+    expect(voicePhase()).toBe("idle");
   });
 
   it("NO_SPEECH says so quietly; other errors state the failure", async () => {
@@ -456,7 +487,7 @@ describe("the lost-event escape", () => {
     await initVoice();
     __forcePhaseForTests("installing", 80_000);
     for (const handler of downloadHandlers()) {
-      handler({ payload: { status: "downloading", progress: 40 } });
+      handler({ status: "downloading", progress: 40 });
     }
     await toggleDictation();
     expect(invokeMock).not.toHaveBeenCalled();

@@ -18,8 +18,9 @@
 //      untouched by the click;
 //   4. a second relative link with a `#fragment` opens the file the fragment
 //      belongs to (the fragment is not part of the path);
-//   5. a click on the web link opens the link menu (Open in Browser / Copy
-//      Link) instead of dying on a `_blank` navigation.
+//   5. right-clicking the web link opens the link menu (Open in Browser /
+//      Copy Link) instead of dying on a `_blank` navigation (a plain click
+//      goes straight to the browser).
 //
 // Usage:
 //   npm run drill:transcript-links
@@ -139,9 +140,13 @@ async function main() {
         [...document.querySelectorAll("#inspectorPane .inspector-meta-item")]
           .some((n) => n.textContent.includes("docs/release.md") && !n.textContent.includes("#"))));
 
-    // ── 5. The web link opens the link menu, not a dead `_blank` click.
+    // ── 5. Right-clicking the web link opens the link menu, not a dead
+    // `_blank` click; the plain click goes straight to the browser.
     await page.evaluate(() => {
-      document.querySelector('#transcript a[href="https://example.com/guide"]')?.click();
+      const anchor = document.querySelector('#transcript a[href="https://example.com/guide"]');
+      anchor?.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 80 }),
+      );
     });
     await page.waitForSelector("#threadContextMenu", { timeout: 10000 });
     const menu = await page.evaluate(() =>

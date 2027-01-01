@@ -56,6 +56,26 @@ async fn test_runtime() -> (OxAgentRuntime, Arc<memory::Store>) {
     (runtime, store)
 }
 
+/// A runtime with `[consult] enabled` — the `/consult` slash is gated on the
+/// opt-in switch (off by default), so these tests arm it explicitly.
+async fn test_runtime_with_consult_enabled() -> (OxAgentRuntime, Arc<memory::Store>) {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut config = config::Config::default();
+    config.agent.workspace = workspace.path().to_path_buf();
+    config.agent.memory_path = std::path::PathBuf::from("memory.db");
+    config.consult.enabled = true;
+    let store = Arc::new(memory::Store::from(
+        memory::Memory::load_persistent(workspace.path().join("memory.db"))
+            .await
+            .unwrap(),
+    ));
+    let runtime = RuntimeBuilder::from_config_and_store(config, store.clone())
+        .build()
+        .await
+        .unwrap();
+    (runtime, store)
+}
+
 #[tokio::test]
 async fn non_command_falls_through_unchanged() {
     let (runtime, _) = test_runtime().await;
@@ -1907,8 +1927,18 @@ async fn skills_flag_off_disables_skill_command() {
 }
 
 #[tokio::test]
-async fn consult_read_reports_empty_when_no_consults() {
+async fn consult_read_reports_disabled_by_default() {
     let (runtime, _) = test_runtime().await;
+    let response = dispatch_handled(&runtime, "s1", "/consult").await;
+    assert!(
+        response.contains("Consult is disabled"),
+        "consult is opt-in and the slash must say so: {response}"
+    );
+}
+
+#[tokio::test]
+async fn consult_read_reports_empty_when_no_consults() {
+    let (runtime, _) = test_runtime_with_consult_enabled().await;
     let response = dispatch_handled(&runtime, "s1", "/consult").await;
     assert!(
         response.contains("No consults in this session yet."),
@@ -1918,7 +1948,7 @@ async fn consult_read_reports_empty_when_no_consults() {
 
 #[tokio::test]
 async fn consult_read_lists_persisted_consults_with_answer() {
-    let (runtime, store) = test_runtime().await;
+    let (runtime, store) = test_runtime_with_consult_enabled().await;
     let parent = "parent-session".to_string();
     let child = "consult-child".to_string();
     store

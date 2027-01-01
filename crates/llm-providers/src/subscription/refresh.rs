@@ -169,7 +169,7 @@ pub fn merge_token(existing: &CredentialRecord, token: TokenResponse) -> Credent
 /// instead answer with the Responses error object, `{"error": {"code": …}}`.
 /// Both are accepted so the classification does not depend on which layer
 /// answered.
-fn extract_error_code(body: &[u8]) -> Option<String> {
+pub(super) fn extract_error_code(body: &[u8]) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let error = value.get("error")?;
     if let Some(code) = error.as_str() {

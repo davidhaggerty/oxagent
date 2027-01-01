@@ -752,7 +752,7 @@ impl Agent {
             // never writes `result_json`, so a launched swarm (whose
             // `finalize_swarm_run` owns the rollup) cannot be disturbed.
             let wave_run_id = run.run_id.clone();
-            let wave_status = wave_status_for_run(&run.status);
+            let wave_status = shared::swarm::wave_status_for_run(&run.status);
             let wave_error = run.error.clone();
             if let Err(err) = memory.record_agent_run(run).await {
                 warn!(error = %err, "Failed to persist agent run audit record");
@@ -779,6 +779,25 @@ impl Agent {
         {
             warn!(error = %err, "Failed to prune flight receipts");
         }
+    }
+}
+
+/// Settle the `delegated` `swarm_runs` row that shares this run's id — once
+/// every child of the wave is terminal. The statement is gated on
+/// `origin = 'delegated'` (so a launch row, whose `finalize_swarm_run` owns the
+/// rollup, is never touched) and never writes `result_json`. The child gate
+/// keeps a background wave's row `running` while its children still work.
+async fn settle_wave_row_if_finished(
+    memory: &memory::Store,
+    run_id: &str,
+    status: &str,
+    error: Option<&str>,
+) {
+    if let Err(err) = memory
+        .settle_delegated_wave_if_finished(run_id, status, error)
+        .await
+    {
+        warn!(error = %err, run_id = %run_id, "Failed to settle the delegated wave row");
     }
 }
 
@@ -844,68 +863,5 @@ mod tests {
             .await
             .expect("an unbound tool call always returns");
         assert_eq!(unbound.unwrap().output, "cli");
-    }
-}
-
-/// Settle the `delegated` `swarm_runs` row that shares this run's id — once
-/// every child of the wave is terminal. The statement is gated on
-/// `origin = 'delegated'` (so a launch row, whose `finalize_swarm_run` owns the
-/// rollup, is never touched) and never writes `result_json`. The child gate
-/// keeps a background wave's row `running` while its children still work.
-async fn settle_wave_row_if_finished(
-    memory: &memory::Store,
-    run_id: &str,
-    status: &str,
-    error: Option<&str>,
-) {
-    let Ok(children) = memory.list_swarm_children(run_id).await else {
-        return;
-    };
-    if children.iter().any(|child| {
-        !matches!(
-            child.status.as_str(),
-            "completed" | "failed" | "cancelled" | "canceled" | "max_iterations"
-        )
-    }) {
-        return;
-    }
-    let finished_at = chrono::Utc::now();
-    if let Err(err) = memory
-        .settle_delegated_swarm_run(run_id, status, &finished_at, error)
-        .await
-    {
-        warn!(error = %err, run_id = %run_id, "Failed to settle the delegated wave row");
-    }
-}
-
-/// Map a terminal agent-run status onto `swarm_runs.status`'s CHECK vocabulary
-/// (`queued | running | completed | failed | cancelled | interrupted`), or
-/// `None` for a status the wave table cannot express. The run row keeps its
-/// richer status; the wave row only has to stop reading RUNNING.
-fn wave_status_for_run(status: &str) -> Option<&'static str> {
-    match status {
-        "completed" | "succeeded" => Some("completed"),
-        "canceled" | "cancelled" => Some("cancelled"),
-        "interrupted" => Some("interrupted"),
-        "failed" | "llm_error" | "tool_error" | "max_iterations" | "blocked" => Some("failed"),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod wave_status_tests {
-    use super::wave_status_for_run;
-
-    #[test]
-    fn terminal_run_statuses_map_into_the_wave_vocabulary() {
-        assert_eq!(wave_status_for_run("completed"), Some("completed"));
-        assert_eq!(wave_status_for_run("succeeded"), Some("completed"));
-        assert_eq!(wave_status_for_run("max_iterations"), Some("failed"));
-        assert_eq!(wave_status_for_run("llm_error"), Some("failed"));
-        assert_eq!(wave_status_for_run("cancelled"), Some("cancelled"));
-        assert_eq!(wave_status_for_run("interrupted"), Some("interrupted"));
-        // A non-terminal status never settles the wave row.
-        assert_eq!(wave_status_for_run("running"), None);
-        assert_eq!(wave_status_for_run("queued"), None);
     }
 }

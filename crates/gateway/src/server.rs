@@ -339,6 +339,21 @@ async fn serve_inner(
     // name deterministic rather than contingent on which event happened to
     // arrive. See session_title::spawn_title_sweep.
     crate::http::session_title::spawn_title_sweep(&runtime);
+    // A template is code, not a row: without this pass a profile that already
+    // has any definition never learns about suites shipped by a later binary.
+    // Existing rows and deleted templates are left alone (see the installer).
+    match runtime::install_shipped_benchmarks(runtime.store()).await {
+        Ok(report) if !report.installed.is_empty() => {
+            info!(
+                templates = ?report.installed,
+                "Installed shipped benchmark templates"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(%error, "Could not install shipped benchmark templates");
+        }
+    }
     match runtime.recover_startup().await {
         Ok(report) => {
             if report.benchmark_runs > 0 {
@@ -782,6 +797,21 @@ async fn bind_listener(addr: SocketAddr) -> std::io::Result<TcpListener> {
 /// the real bind takes the port with `SO_REUSEADDR`.
 fn strict_bind_probe(addr: SocketAddr) -> std::io::Result<()> {
     match reuse_disabled_bind(addr) {
+        // Winsock can allow an exclusive specific bind beside an existing
+        // nonexclusive wildcard listener. Check the wildcard separately,
+        // then confirm it actually answers on this IP. A listener confined
+        // to another interface must not block this one.
+        #[cfg(windows)]
+        Ok(()) if !addr.ip().is_unspecified() && addr.port() != 0 => {
+            let wildcard = match addr {
+                SocketAddr::V4(_) => SocketAddr::from(([0; 4], addr.port())),
+                SocketAddr::V6(_) => SocketAddr::from(([0; 8], addr.port())),
+            };
+            if reuse_disabled_bind(wildcard).is_err() && dial(addr) == Dial::Answered {
+                return Err(std::io::ErrorKind::AddrInUse.into());
+            }
+            Ok(())
+        }
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
             if listener_answers(addr) {
@@ -798,6 +828,41 @@ fn strict_bind_probe(addr: SocketAddr) -> std::io::Result<()> {
 /// immediately. `AddrInUse` means some socket holds the port — a listener on
 /// an overlapping address, or the kernel's TIME_WAIT bookkeeping for the
 /// port's own closed connections.
+/// `SO_EXCLUSIVEADDRUSE` (Winsock2.h `-5` on `SOL_SOCKET` `0xffff`): Windows
+/// requests exclusive access, which also catches wildcard binds over
+/// existing specific listeners.
+#[cfg(windows)]
+fn set_exclusive_address_use(socket: &socket2::Socket) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        fn WSAGetLastError() -> i32;
+    }
+
+    let exclusive: i32 = 1;
+    // SAFETY: `socket` owns a valid live Winsock SOCKET; `exclusive` is a
+    // 4-byte i32 valid for the duration of the call; ws2_32 is already linked.
+    let rc = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as usize,
+            0xffff,
+            -5,
+            &exclusive as *const i32 as *const u8,
+            std::mem::size_of::<i32>() as i32,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        // SAFETY: called immediately after failed setsockopt on same thread.
+        Err(std::io::Error::from_raw_os_error(unsafe {
+            WSAGetLastError()
+        }))
+    }
+}
+
 fn reuse_disabled_bind(addr: SocketAddr) -> std::io::Result<()> {
     let domain = match addr {
         SocketAddr::V4(_) => socket2::Domain::IPV4,
@@ -805,18 +870,27 @@ fn reuse_disabled_bind(addr: SocketAddr) -> std::io::Result<()> {
     };
     let socket = socket2::Socket::new(domain, socket2::Type::STREAM, None)?;
     socket.set_reuse_address(false)?;
+    #[cfg(windows)]
+    set_exclusive_address_use(&socket)?;
     socket.bind(&addr.into())?;
     Ok(())
 }
 
 /// Whether anything *accepts* on an address overlapping `addr` — the fact the
-/// probe refuses on. Every dial coming back refused (nothing accepts there)
-/// means the port is held only by closed sockets; a dial that connects or
-/// fails for any other reason keeps the refusal.
+/// probe refuses on. Every occupied address whose dial comes back refused
+/// (nothing accepts there) means the port is held only by closed sockets; a
+/// dial that connects or fails for any other reason keeps the refusal.
+///
+/// A concrete interface address that takes a reuse-disabled bind cannot host a
+/// listener overlapping `addr`, so skip its dial: interfaces that black-hole
+/// traffic (tunnels, for example) would otherwise time out and look occupied.
 fn listener_answers(addr: SocketAddr) -> bool {
-    dial_targets(addr)
-        .into_iter()
-        .any(|target| dial(target) != Dial::Silent)
+    dial_targets(addr).into_iter().any(|target| {
+        if reuse_disabled_bind(target).is_ok() {
+            return false;
+        }
+        dial(target) != Dial::Silent
+    })
 }
 
 /// What a connection probe learned about one dial target.
@@ -968,6 +1042,17 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
     }
 
+    #[test]
+    fn strict_probe_allows_a_listener_on_a_disjoint_loopback_address() {
+        let holder = std::net::TcpListener::bind("127.0.0.1:0").expect("holder");
+        let port = holder.local_addr().unwrap().port();
+        let other = SocketAddr::from(([127, 0, 0, 2], port));
+        // Some platforms require an explicit alias for a second loopback IP.
+        if std::net::TcpListener::bind(("127.0.0.2", 0)).is_ok() {
+            strict_bind_probe(other).expect("disjoint addresses may share a port");
+        }
+    }
+
     /// A genuinely free port probes clean — the guard refuses overlaps, not
     /// every bind.
     #[test]
@@ -992,14 +1077,23 @@ mod tests {
         drop(accepted);
         drop(listener);
         drop(client);
-        for _ in 0..40 {
-            if let Err(error) = reuse_disabled_bind(SocketAddr::from(([127, 0, 0, 1], port))) {
-                assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse, "{error}");
-                return port;
+        #[cfg(windows)]
+        // Windows binds do not block on TIME_WAIT sockets, so nothing refuses
+        // the port once the connection is closed server-side.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        #[cfg(unix)]
+        {
+            for _ in 0..40 {
+                if let Err(error) = reuse_disabled_bind(SocketAddr::from(([127, 0, 0, 1], port))) {
+                    assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse, "{error}");
+                    return port;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            panic!("the closed connection never held the port — nothing to probe past");
         }
-        panic!("the closed connection never held the port — nothing to probe past");
+        #[cfg(windows)]
+        port
     }
 
     /// A port left in TIME_WAIT holds no listener, so the probe must look

@@ -161,8 +161,13 @@ fn command_resolution_finds_the_cargo_shims_behind_a_restricted_host_path() {
         // No rustup installation on this machine — nothing to resolve.
         return;
     };
+    let shim_name = if cfg!(target_os = "windows") {
+        "cargo.exe"
+    } else {
+        "cargo"
+    };
     assert!(
-        cargo_bin.join("cargo").is_file(),
+        cargo_bin.join(shim_name).is_file(),
         "expected a cargo shim in {}",
         cargo_bin.display()
     );
@@ -247,32 +252,40 @@ fn full_access_child_path_composes_host_plus_toolchain_dirs() {
     // An empty host PATH is the restricted-launcher environment (the seam the
     // gateway's own PATH is read through, so the rule is testable here rather
     // than only on a machine that happens to be restricted).
+    let safe_default: Vec<PathBuf> = std::env::split_paths(SAFE_CHILD_PATH).collect();
+    assert!(!safe_default.is_empty(), "SAFE_CHILD_PATH has entries");
     let from_empty = host_path_with_toolchains(None, &[]);
-    assert!(
-        std::env::split_paths(&from_empty).any(|dir| dir == Path::new("/opt/homebrew/bin")),
-        "the fixed toolchain PATH must survive an empty host PATH: {from_empty:?}"
-    );
+    let from_empty_dirs: Vec<PathBuf> = std::env::split_paths(&from_empty).collect();
+    for expected in &safe_default {
+        assert!(
+            from_empty_dirs.contains(expected),
+            "the fixed toolchain PATH must survive an empty host PATH ({expected:?} missing): {from_empty_dirs:?}"
+        );
+    }
 
     // The host's own entries come first and in order: this rung is the host, so
     // its PATH outranks anything the product appends.
-    let host = std::ffi::OsString::from("/first:/second");
-    let composed = host_path_with_toolchains(Some(host.clone()), &[]);
+    let host_dirs = [
+        PathBuf::from("host-first-dir"),
+        PathBuf::from("host-second-dir"),
+    ];
+    let host = std::env::join_paths(&host_dirs).expect("plain host dir names join");
+    let composed = host_path_with_toolchains(Some(host), &[]);
     let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&composed).collect();
     assert_eq!(
         dirs.iter().take(2).collect::<Vec<_>>(),
-        vec![
-            &Path::new("/first").to_path_buf(),
-            &Path::new("/second").to_path_buf()
-        ],
+        vec![&host_dirs[0], &host_dirs[1]],
         "the host's own PATH entries must lead, in order: {composed:?}"
     );
-    assert!(
-        dirs.iter().any(|dir| dir == Path::new("/opt/homebrew/bin")),
-        "the toolchain dirs must be appended: {composed:?}"
-    );
+    for expected in &safe_default {
+        assert!(
+            dirs.contains(expected),
+            "the toolchain dirs must be appended ({expected:?} missing): {dirs:?}"
+        );
+    }
 
     // No directory is listed twice — the host PATH usually already carries
-    // /usr/bin, and a duplicate entry is noise the model then re-derives from.
+    // a safe-default dir, and a duplicate entry is noise the model re-derives from.
     let mut unique = dirs.clone();
     unique.sort();
     unique.dedup();
@@ -396,7 +409,11 @@ fn full_access_child_path_prepends_declared_extras() {
     let declared = dir.path().join("toolchains");
     std::fs::create_dir_all(&declared).unwrap();
 
-    let host = std::ffi::OsString::from("/first:/second");
+    let host_dirs = [
+        PathBuf::from("host-first-dir"),
+        PathBuf::from("host-second-dir"),
+    ];
+    let host = std::env::join_paths(&host_dirs).unwrap();
     let composed = host_path_with_toolchains(Some(host), std::slice::from_ref(&declared));
     let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&composed).collect();
     assert_eq!(
@@ -406,12 +423,12 @@ fn full_access_child_path_prepends_declared_extras() {
     );
     assert_eq!(
         &dirs[1..3],
-        [Path::new("/first"), Path::new("/second")],
+        &host_dirs[..],
         "the host's own entries keep their order behind the declaration"
     );
 
     // A declaration the host PATH already lists must not land twice.
-    let host = std::ffi::OsString::from(format!("/first:{}", declared.display()));
+    let host = std::env::join_paths([PathBuf::from("host-first-dir"), declared.clone()]).unwrap();
     let composed = host_path_with_toolchains(Some(host), std::slice::from_ref(&declared));
     let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&composed).collect();
     assert_eq!(
@@ -784,14 +801,27 @@ fn mask_paths_skip_missing_non_dir_and_workspace_containing() {
 
 #[test]
 fn bwrap_probe_is_fail_closed_on_this_machine() {
-    // The probe gates the Linux branch: on any machine without bwrap
-    // (including macOS CI), the sandbox must report unavailable rather
-    // than pass a command through unconfined.
-    let available = bwrap_available();
-    let probe = std::process::Command::new("bwrap")
-        .arg("--version")
-        .output();
-    assert_eq!(available, probe.is_ok_and(|out| out.status.success()));
+    // The probe gates the Linux branch: on any machine that cannot start a
+    // minimal bwrap sandbox (including macOS CI and Ubuntu runners where
+    // AppArmor blocks unprivileged user namespaces), the sandbox must report
+    // unavailable rather than select a broken bwrap rung.
+    if bwrap_available() {
+        let probe = std::process::Command::new("bwrap")
+            .args([
+                "--ro-bind",
+                "/",
+                "/",
+                "--unshare-user",
+                "--",
+                "/bin/sh",
+                "-c",
+                "true",
+            ])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        assert!(probe, "bwrap_available() promised a usable sandbox");
+    }
 }
 
 pub(super) fn test_ctx(workspace: std::path::PathBuf) -> ToolContext {
@@ -896,20 +926,22 @@ fn child_path_keeps_toolchain_siblings_available() {
         directories.first().map(PathBuf::as_path),
         executable.parent()
     );
-    assert!(directories
-        .iter()
-        .any(|directory| directory == Path::new("/usr/bin")));
+    for safe_dir in std::env::split_paths(SAFE_CHILD_PATH) {
+        assert!(
+            directories.contains(&safe_dir),
+            "safe default {safe_dir:?} must be on the child PATH: {directories:?}"
+        );
+    }
 }
 
 #[test]
 fn child_path_includes_extra_toolchain_dirs_before_the_safe_default() {
     // F2 (e2e audit): configured per-user toolchain dirs (swiftly, cargo)
-    // must land on the child PATH ahead of the fixed safe default, or the
-    // only resolvable `swift` on a CLT-only Mac stays the broken
-    // /usr/bin/swift Xcode shim. The executable lives outside every safe
-    // default dir on purpose: on merged-usr Linux /bin/ls canonicalizes to
-    // /usr/bin/ls, so the canonical-parent entry would legitimately sit
-    // ahead of the extras and alias this ordering assertion.
+    // must land on the child PATH ahead of the fixed safe default. The
+    // executable lives outside every safe default dir on purpose: on
+    // merged-usr Linux /bin/ls canonicalizes to /usr/bin/ls, so the
+    // canonical-parent entry would legitimately sit ahead of the extras and
+    // alias this ordering assertion.
     let executable = Path::new("/opt/toolchains/current/bin/ls");
     let extra = vec![PathBuf::from("/Users/tester/.swiftly/bin")];
     let path = child_path_for(executable, &extra);
@@ -918,11 +950,13 @@ fn child_path_includes_extra_toolchain_dirs_before_the_safe_default() {
         .iter()
         .position(|directory| directory == Path::new("/Users/tester/.swiftly/bin"))
         .expect("swiftly bin must be on the child PATH");
-    let usr_bin = directories
+    let safe_entries: Vec<PathBuf> = std::env::split_paths(SAFE_CHILD_PATH).collect();
+    assert!(!safe_entries.is_empty(), "SAFE_CHILD_PATH is non-empty");
+    let safe_first = directories
         .iter()
-        .position(|directory| directory == Path::new("/usr/bin"))
+        .position(|directory| directory == &safe_entries[0])
         .expect("safe default must still be present");
-    assert!(swiftly < usr_bin, "extra dirs must win resolution order");
+    assert!(swiftly < safe_first, "extra dirs must win resolution order");
 }
 
 #[test]
@@ -1005,6 +1039,12 @@ fn sandbox_profile_reads_xcode_select_link_and_developer_dirs() {
         profile.contains("(allow file-read* (literal \"/private/var/select/developer_dir\"))"),
         "…under its /private spelling too, the one seatbelt matches"
     );
+    for path in ["/var/select/sh", "/private/var/select/sh"] {
+        assert!(
+            profile.contains(&format!("(allow file-read* (literal \"{path}\"))")),
+            "profile must allow the shell shim path {path}"
+        );
+    }
     // Xcode's licence gate reads its acceptance record from this one plist
     // before it will run a tool out of the full developer dir, and a child
     // that cannot read it answers "You have not agreed to the Xcode license
@@ -6274,6 +6314,7 @@ fn additional_root_paths_follow_workspace_access() {
 }
 
 #[test]
+#[cfg(unix)]
 fn seatbelt_profile_renders_additional_roots_with_both_capabilities() {
     // The roots ride the existing extra-path rendering; pin that a declared
     // root appears as BOTH a read and a write grant in the profile string
@@ -6310,6 +6351,7 @@ fn seatbelt_profile_renders_additional_roots_with_both_capabilities() {
 }
 
 #[test]
+#[cfg(unix)]
 fn seatbelt_profile_grants_the_repository_behind_a_linked_worktree() {
     // A swarm child's workspace is a linked worktree: its admin dir and the
     // shared object store live in the primary checkout, outside the workspace
@@ -6361,6 +6403,7 @@ fn seatbelt_profile_grants_the_repository_behind_a_linked_worktree() {
 }
 
 #[test]
+#[cfg(unix)]
 fn seatbelt_profile_reads_a_linked_worktree_repository_without_writing_it() {
     // A read-only command (`git status`, `git log`, `git show`) must still see
     // the repository, but gets no write reach into the shared object store.
@@ -6896,23 +6939,36 @@ async fn test_process_exec_full_access_git_commit_lands_without_a_host_identity(
         );
     }
 
-    // The `env` trampoline is transparent to the policy (the land gate stands
-    // down via `allow_full_access_land`) and its assignments still reach the
-    // child, so the commit runs with no identity to be found.
-    let result = ProcessExecTool
-        .execute(
-            ctx,
-            serde_json::json!({
-                "command": "env",
-                "args": [
-                    "GIT_CONFIG_GLOBAL=/dev/null",
-                    "GIT_CONFIG_NOSYSTEM=1",
-                    "git", "commit", "-m", "agent commit",
-                ],
-            }),
-        )
-        .await
-        .unwrap();
+    // A host with no `user.name` gets the seeded name fallback, so hiding
+    // global/system config too leaves no config identity anywhere and proves
+    // the fallback lands the commit. A host that *does* declare `user.name`
+    // keeps it by design, so commit against that real host config there.
+    let result = if fallback_git_name(host_git_user_name().as_deref()).is_some() {
+        ProcessExecTool
+            .execute(
+                ctx,
+                serde_json::json!({
+                    "command": "env",
+                    "args": [
+                        "GIT_CONFIG_GLOBAL=/dev/null",
+                        "GIT_CONFIG_NOSYSTEM=1",
+                        "git", "commit", "-m", "agent commit",
+                    ],
+                }),
+            )
+            .await
+            .unwrap()
+    } else {
+        ProcessExecTool
+            .execute(
+                ctx,
+                serde_json::json!({
+                    "command": "git", "args": ["commit", "-m", "agent commit"],
+                }),
+            )
+            .await
+            .unwrap()
+    };
 
     assert!(
         result.error.is_none(),
@@ -7226,13 +7282,21 @@ async fn full_access_runs_a_path_shaped_command() {
     // legitimate call and stopped nothing.
     let dir = tempdir().unwrap();
     let workspace = dir.path().to_path_buf();
-    let script = workspace.join("scripts/probe.sh");
+    // Windows CreateProcess cannot execute `.sh` directly; a `.bat` script is
+    // wrapped by Rust std through `cmd.exe /C` on a non-verbatim path.
+    let (relative_script, script_body): (&str, &str) = if cfg!(target_os = "windows") {
+        ("scripts/probe.bat", "@echo off\r\necho ran-path-shaped\r\n")
+    } else {
+        ("scripts/probe.sh", "#!/bin/sh\nprintf ran-path-shaped\n")
+    };
+    let script = workspace.join(relative_script);
     std::fs::create_dir_all(script.parent().unwrap()).unwrap();
-    std::fs::write(&script, "#!/bin/sh\nprintf ran-path-shaped\n").unwrap();
+    std::fs::write(&script, script_body).unwrap();
     make_executable(&script);
 
     let ctx = full_access_ctx(workspace.clone(), config::Config::default());
-    for spelling in ["scripts/probe.sh", "./scripts/probe.sh"] {
+    let spellings = [relative_script.to_string(), format!("./{relative_script}")];
+    for spelling in &spellings {
         let result = ProcessExecTool
             .execute(
                 ctx.clone(),
@@ -7806,11 +7870,8 @@ async fn f13_git_failure_names_the_effective_working_directory() {
         .await
         .unwrap();
     assert!(result.error.is_some(), "{:?}", result);
-    assert!(
-        result.output.contains(cwd.to_str().unwrap()),
-        "{}",
-        result.output
-    );
+    let expected_cwd = clean_display_path(&cwd);
+    assert!(result.output.contains(&expected_cwd), "{}", result.output);
     assert!(
         result.output.contains("not a git repository"),
         "{}",
@@ -8499,4 +8560,21 @@ fn an_unloadable_config_edit_is_refused_before_it_lands() {
     assert!(
         super::workspace::guard_live_config_against(Some(&live), &other, b"not = toml").is_ok()
     );
+}
+
+#[test]
+fn transient_spawn_resource_errors_are_classified_narrowly() {
+    use super::is_transient_spawn_error;
+    assert!(is_transient_spawn_error(&shared::Error::Tool(
+        "Failed to execute '/bin/sh': Cannot allocate memory (os error 12)".to_string()
+    )));
+    assert!(is_transient_spawn_error(&shared::Error::Tool(
+        "Failed to execute 'bwrap': Resource temporarily unavailable (os error 11)".to_string()
+    )));
+    assert!(!is_transient_spawn_error(&shared::Error::Tool(
+        "Failed to execute '/bin/sh': No such file or directory (os error 2)".to_string()
+    )));
+    assert!(!is_transient_spawn_error(&shared::Error::Tool(
+        "Sandbox execution lock was poisoned".to_string()
+    )));
 }

@@ -126,33 +126,38 @@ done
 
 # Crates we recognize as "local" (path deps). Built from cargo metadata so it
 # tracks reality, not a hand-maintained list.
-LOCAL_CRATES=()
-META_TMP="$(mktemp)"
-trap 'rm -f "$META_TMP"' EXIT
+graph_dir=$(mktemp -d)
+trap 'rm -rf "$graph_dir"' EXIT
+META_TMP="$graph_dir/metadata.json"
 if ! cargo metadata --no-deps --format-version 1 > "$META_TMP" 2>/dev/null; then
   echo "check-architecture: cargo metadata failed — is the workspace buildable?" >&2
   exit 2
 fi
 # Local crates = workspace members with no registry source (.source == null).
-while IFS= read -r c; do LOCAL_CRATES+=("$c"); done < <(
-  jq -r '.packages[] | select(.source == null) | .name' "$META_TMP"
-)
-# De-dup + sort (macOS bash 3.2 has no mapfile).
-LOCAL_CRATES=( $(printf '%s\n' "${LOCAL_CRATES[@]}" | sort -u) )
+# Finish extraction before consuming any rows. Process substitution loses
+# the producer's exit status, even when it failed after emitting a prefix.
+if ! jq -er '.packages[] | select(.source == null) | .name' "$META_TMP" > "$graph_dir/local"; then
+  echo "check-architecture: cannot extract local packages from cargo metadata" >&2
+  exit 2
+fi
 
-# Resolve a single crate's local path-deps from cargo metadata (name -> path),
-# production dependencies only — dev-dependencies are excluded so test-only
-# wiring (e.g. agent/llm-providers with "test-support") isn't flagged.
 dep_targets_for() {
   local crate="$1"
-  jq -r --arg c "$crate" '
+  if ! grep -Fxq -- "$crate" "$graph_dir/local"; then
+    echo "check-architecture: missing local package $crate in cargo metadata" >&2
+    exit 2
+  fi
+  if ! jq -r --arg c "$crate" '
     .packages[]
     | select(.name == $c and .source == null)
     | .dependencies[]
     | select(.path != null)
     | select(.kind == null)            # null kind == normal/prod dep
     | "\(.name)\t\(.path)"
-  ' "$META_TMP"
+  ' "$META_TMP" > "$graph_dir/deps"; then
+    echo "check-architecture: cannot extract dependencies for $crate" >&2
+    exit 2
+  fi
 }
 
 have_crate() { [[ -d "crates/$1" ]]; }
@@ -167,14 +172,15 @@ have_crate() { [[ -d "crates/$1" ]]; }
 rule_dep_gateway() {
   have_crate gateway || return 0
   local allowed="runtime shared config"
+  dep_targets_for gateway
   while IFS=$'\t' read -r dep _path; do
     [[ -z "$dep" ]] && continue
     # Skip non-local (workspace) crates: the allowlist only governs local deps.
-    if ! printf '%s\n' "${LOCAL_CRATES[@]}" | grep -qx "$dep"; then continue; fi
+    if ! grep -Fxq -- "$dep" "$graph_dir/local"; then continue; fi
     if ! printf '%s\n' $allowed | grep -qx "$dep"; then
       violation dep-gateway "gateway depends on '$dep' (allowed: $allowed)"
     fi
-  done < <(dep_targets_for gateway)
+  done < "$graph_dir/deps"
 }
 
 # dep-bench-query: the benchmark query sidecar reads the memory DB and the
@@ -183,28 +189,30 @@ rule_dep_gateway() {
 rule_dep_bench_query() {
   have_crate bench_query || return 0
   local allowed="shared config tools memory benchmarks"
+  dep_targets_for bench_query
   while IFS=$'\t' read -r dep _path; do
     [[ -z "$dep" ]] && continue
-    if ! printf '%s\n' "${LOCAL_CRATES[@]}" | grep -qx "$dep"; then continue; fi
+    if ! grep -Fxq -- "$dep" "$graph_dir/local"; then continue; fi
     if ! printf '%s\n' $allowed | grep -qx "$dep"; then
       violation dep-bench-query "bench_query depends on '$dep' (allowed: $allowed)"
     fi
-  done < <(dep_targets_for bench_query)
+  done < "$graph_dir/deps"
 }
 
 # dep-cli: CLI is a transport/presentation host. Feature crates are reached
 # through runtime; only runtime, gateway, shared, and config are direct local
 # production dependencies.
 rule_dep_cli() {
-  have_crate oxagent || return 0
+  have_crate cli || return 0
   local allowed="runtime gateway shared config"
+  dep_targets_for oxagent
   while IFS=$'\t' read -r dep _path; do
     [[ -z "$dep" ]] && continue
-    if ! printf '%s\n' "${LOCAL_CRATES[@]}" | grep -qx "$dep"; then continue; fi
+    if ! grep -Fxq -- "$dep" "$graph_dir/local"; then continue; fi
     if ! printf '%s\n' $allowed | grep -qx "$dep"; then
       violation dep-cli "cli depends on '$dep' (allowed: $allowed)"
     fi
-  done < <(dep_targets_for oxagent)
+  done < "$graph_dir/deps"
 }
 
 # dep-mcp: the MCP client is a leaf next to swarm/consult — it may depend on
@@ -214,25 +222,27 @@ rule_dep_cli() {
 rule_dep_mcp() {
   have_crate mcp || return 0
   local allowed="shared tools"
+  dep_targets_for mcp
   while IFS=$'\t' read -r dep _path; do
     [[ -z "$dep" ]] && continue
-    if ! printf '%s\n' "${LOCAL_CRATES[@]}" | grep -qx "$dep"; then continue; fi
+    if ! grep -Fxq -- "$dep" "$graph_dir/local"; then continue; fi
     if ! printf '%s\n' $allowed | grep -qx "$dep"; then
       violation dep-mcp "mcp depends on '$dep' (allowed: $allowed)"
     fi
-  done < <(dep_targets_for mcp)
+  done < "$graph_dir/deps"
 }
 
 # dep-swarm-service: swarm must not depend on the (doomed) service crate.
 # Already true as a task in Phase 2; this guards against re-introduction.
 rule_dep_swarm_service() {
   have_crate swarm || return 0
+  dep_targets_for swarm
   while IFS=$'\t' read -r dep _path; do
     [[ -z "$dep" ]] && continue
     if [[ "$dep" == "service" ]]; then
       violation dep-swarm-service "swarm depends on 'service' (should be removed)"
     fi
-  done < <(dep_targets_for swarm)
+  done < "$graph_dir/deps"
 }
 
 # no-service-crate: after the Phase 2 rename, 'service' must not exist.

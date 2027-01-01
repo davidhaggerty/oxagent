@@ -1,6 +1,6 @@
 use super::*;
 
-pub const SQLITE_SCHEMA_VERSION: i64 = 103;
+pub const SQLITE_SCHEMA_VERSION: i64 = 107;
 
 const SCHEMA_SQL: &str = include_str!("../../migrations/schema.sql");
 pub(crate) const PROMPT_ASSETS_CURRENT_SCHEMA: &str =
@@ -323,7 +323,7 @@ pub(crate) const SCHEMA_MERGES: &[(i64, &str)] = &[
     // that the read queries actually order by, replacing the never-paired
     // (session_id, next_run_at) index.
     (50, include_str!("../sql/merges/50_to_51_index_hygiene.sql")),
-    // v51 → v52: the vendor-named 'anthropic_messages' api_mode renames to
+    // v51 → v52: the vendor-prefixed api_mode renames to
     // the vendor-neutral 'messages' (its /v1/messages endpoint, alongside
     // 'chat_completions' and 'responses'). Rebuilds both provider tables with
     // the new CHECK constraint and rewrites stored values in the same pass;
@@ -722,6 +722,35 @@ pub(crate) const SCHEMA_MERGES: &[(i64, &str)] = &[
     (
         102,
         include_str!("../sql/merges/102_to_103_turn_text_caps.sql"),
+    ),
+    // v103 → v104: the OpenAI Responses dialect (`responses_effort`) joins
+    // the pinnable thinking styles. Same shape as v80/v81: SQLite can't ALTER
+    // a CHECK, so both provider tables rebuild in place with the widened
+    // thinking_style CHECK; every row survives.
+    (
+        103,
+        include_str!("../sql/merges/103_to_104_responses_effort_style.sql"),
+    ),
+    // v104 → v105: remember which built-in benchmark templates this profile
+    // has already seen, so updates install new suites without restoring ones
+    // the operator deleted.
+    (
+        104,
+        include_str!("../sql/merges/104_to_105_benchmark_template_installs.sql"),
+    ),
+    // v105 → v106: a child's terminal status is the orchestrator's phase, and
+    // `max_iterations` / `cancelled` were missing from the CHECK — the sink's
+    // terminal persist failed the constraint and the row stayed `started`.
+    // SQLite can't ALTER a CHECK, so the table rebuilds in place with the
+    // widened CHECK; every row survives.
+    (
+        105,
+        include_str!("../sql/merges/105_to_106_swarm_child_status.sql"),
+    ),
+    // v106 → v107: keep retired transports disabled until explicitly replaced.
+    (
+        106,
+        include_str!("../sql/merges/106_to_107_drop_messages_wire.sql"),
     ),
 ];
 

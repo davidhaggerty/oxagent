@@ -53,14 +53,25 @@ pub fn target_files(workspace: &Path, configured: &[String]) -> Vec<String> {
                 }
                 stack.push(path);
             } else if name.ends_with(".html") {
-                if let Ok(relative) = path.strip_prefix(workspace) {
-                    found.push(relative.to_string_lossy().into_owned());
+                if let Some(label) = relative_label(workspace, &path) {
+                    found.push(label);
                 }
             }
         }
     }
     found.sort();
     found
+}
+
+/// A workspace-relative label with forward slashes, so a verdict names
+/// `sub/b.html` on every platform.
+fn relative_label(workspace: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(workspace).ok()?;
+    let parts: Vec<String> = relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// The follow-up message the harness sends when a check fails — names the

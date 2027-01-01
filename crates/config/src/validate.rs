@@ -613,9 +613,9 @@ pub(crate) fn swarm_bounds(swarm: &SwarmConfig) -> Result<()> {
             swarm.default_workers, swarm.max_workers
         )));
     }
-    if swarm.max_workers > 64 {
+    if swarm.max_workers > 2048 {
         return Err(Error::Config(format!(
-            "swarm.max_workers ({}) exceeds the hard cap of 64",
+            "swarm.max_workers ({}) exceeds the hard cap of 2048",
             swarm.max_workers
         )));
     }

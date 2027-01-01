@@ -191,33 +191,69 @@ mod tests {
 
     /// A scripted chrome-headless-shell: writes the fixture PNG wherever
     /// `--screenshot=` points, so the tool's plumbing is testable with no real
-    /// browser on the machine.
+    /// browser on the machine. The body is Node so one body serves every
+    /// platform; Windows cannot start a shell script through `CreateProcess`,
+    /// so `fake_browser` wraps the same body in a `.cmd` there.
+    #[cfg(not(windows))]
     fn fake_browser(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fake-chrome.sh");
+        let body = format!(
+            "#!/usr/bin/env node\n{}",
+            fake_browser_body(&checker_png_path(dir))
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(windows)]
+    fn fake_browser(dir: &Path) -> PathBuf {
+        let body = fake_browser_body(&checker_png_path(dir));
+        std::fs::write(dir.join("fake-chrome.js"), body).unwrap();
+        let wrapper = dir.join("fake-chrome.cmd");
+        std::fs::write(&wrapper, "@echo off\r\nnode \"%~dp0fake-chrome.js\" %*\r\n").unwrap();
+        wrapper
+    }
+
+    /// The fixture PNG the fake browser copies to `--screenshot=`.
+    fn checker_png_path(dir: &Path) -> PathBuf {
         let png = dir.join("scene.png");
         let bytes = base64::prelude::BASE64_STANDARD
             .decode(CHECKER_PNG)
             .expect("fixture decodes");
         std::fs::write(&png, bytes).unwrap();
-        let script = dir.join("fake-chrome.sh");
-        let script_body = format!(
-            r#"#!/bin/sh
-out=""
-for arg in "$@"; do
-  case "$arg" in
-    --screenshot=*) out="${{arg#--screenshot=}}" ;;
-  esac
-done
-cp "{}" "$out"
+        png
+    }
+
+    /// A Node body that copies the fixture PNG to `--screenshot=`.
+    fn fake_browser_body(png: &Path) -> String {
+        format!(
+            r#"const fs = require('fs');
+let out = '';
+for (const arg of process.argv.slice(2)) {{
+  if (arg.startsWith('--screenshot=')) {{
+    out = arg.slice('--screenshot='.length);
+  }}
+}}
+fs.copyFileSync({}, out);
 "#,
-            png.display()
-        );
-        std::fs::write(&script, script_body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            js_string(&png.to_string_lossy())
+        )
+    }
+
+    /// A JS string literal for a path, with Windows backslashes escaped.
+    fn js_string(value: &str) -> String {
+        let mut quoted = String::from("\"");
+        for character in value.chars() {
+            match character {
+                '\\' => quoted.push_str("\\\\"),
+                '"' => quoted.push_str("\\\""),
+                _ => quoted.push(character),
+            }
         }
-        script
+        quoted.push('"');
+        quoted
     }
 
     #[tokio::test]

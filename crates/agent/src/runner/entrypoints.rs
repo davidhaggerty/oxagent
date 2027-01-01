@@ -778,7 +778,10 @@ impl Agent {
         // the same line next to its consult preamble.
         if !overrides.delegation_roster.is_empty() {
             prompt.push_str("\n\n");
-            prompt.push_str(&self.delegation_roster_preamble(&overrides.delegation_roster));
+            prompt.push_str(&self.delegation_roster_preamble(
+                &overrides.delegation_roster,
+                overrides.delegation_worker_slots,
+            ));
         }
         // Plan-mode preamble — prepended when the per-session `oxagent.plan_mode`
         // override is active. Tells the model it is read-only until it presents
@@ -851,7 +854,10 @@ impl Agent {
         // not new contract.
         if !overrides.delegation_roster.is_empty() {
             prompt.push_str("\n\n");
-            prompt.push_str(&self.delegation_roster_preamble(&overrides.delegation_roster));
+            prompt.push_str(&self.delegation_roster_preamble(
+                &overrides.delegation_roster,
+                overrides.delegation_worker_slots,
+            ));
         }
 
         // Tool appendix. Heading matches the base prompt's style for the mode.
@@ -891,11 +897,11 @@ impl Agent {
     }
 
     /// Whether this turn is a pure single-shot vision turn: an image is
-    /// attached AND the run explicitly asked for no tools on image turns
-    /// (`agent.allow_tools_on_image_turns = false`). One helper so the wire
-    /// surface, the system-prompt tool index, and dispatch all resolve the
-    /// same answer — an image is context, not a restriction, so this is off
-    /// unless something asked for it.
+    /// attached AND the cell's benchmark task persisted
+    /// `allow_tools_on_image_turns = 0` (the runtime-scoped copy on
+    /// `config.agent`). One helper so the wire surface, the system-prompt tool
+    /// index, and dispatch all resolve the same answer — an image is context,
+    /// not a restriction, so this is off unless a scored task asked for it.
     pub(crate) fn image_turn_is_vision_only(&self, inline_images_attached: bool) -> bool {
         inline_images_attached && !self.config.agent.allow_tools_on_image_turns
     }

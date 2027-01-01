@@ -26,6 +26,7 @@ const CREDENTIAL_DIR_NAME: &str = "chatgpt";
 const CREDENTIALS_FILE: &str = "credentials.json";
 /// The per-host identifier, persisted once and reused across sign-ins.
 const HOST_ID_FILE: &str = "host_id.txt";
+const REGISTRATION_FILE: &str = "registration.json";
 
 /// Refresh this long before the access token actually expires, so a request
 /// never starts with a token that dies mid-flight.
@@ -101,6 +102,42 @@ impl CredentialRecord {
         self.scopes
             .iter()
             .any(|scope| scope == super::flow::PLAN_SCOPE)
+    }
+}
+
+/// The verified account and client that can sign in again on this host.
+#[derive(Serialize, Deserialize)]
+pub struct SavedRegistration {
+    pub client_id: String,
+    host_id: String,
+    subject: String,
+}
+
+impl SavedRegistration {
+    fn from_record(record: &CredentialRecord) -> Option<Self> {
+        let subject = record.subject.as_ref().filter(|value| !value.is_empty())?;
+        if record.signature_verification != SignatureVerification::Verified
+            || !record.client_id.starts_with("oaiapp_")
+        {
+            return None;
+        }
+        Some(Self {
+            client_id: record.client_id.clone(),
+            host_id: record.ext_agent_host_id.clone(),
+            subject: subject.clone(),
+        })
+    }
+
+    pub fn validate(&self, record: &CredentialRecord) -> Result<()> {
+        if record.client_id != self.client_id
+            || record.ext_agent_host_id != self.host_id
+            || record.subject.as_deref() != Some(self.subject.as_str())
+        {
+            return Err(Error::Config(
+                "ChatGPT returned a different account or registration for this sign-in".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -221,8 +258,44 @@ impl CredentialStore {
         Ok(())
     }
 
-    /// Remove the stored credential. Returns whether a file was removed.
+    /// Use the active account or, after sign-out, its saved registration.
+    pub fn registration(
+        &self,
+        host_id: &str,
+        active: Option<&CredentialRecord>,
+    ) -> Result<Option<SavedRegistration>> {
+        let saved = match active {
+            Some(record) => SavedRegistration::from_record(record),
+            None => match std::fs::read(self.dir.join(REGISTRATION_FILE)) {
+                Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(|error| {
+                    Error::Config(format!(
+                        "ChatGPT registration is not readable as JSON: {error}"
+                    ))
+                })?),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            },
+        };
+        Ok(saved.filter(|registration| registration.host_id == host_id))
+    }
+
+    /// Save the verified registration before removing all locally stored tokens.
     pub fn delete(&self) -> Result<bool> {
+        if let Ok(Some(record)) = self.load() {
+            if let Some(registration) = SavedRegistration::from_record(&record) {
+                let bytes = serde_json::to_vec(&registration)?;
+                let temp = self
+                    .dir
+                    .join(format!("registration-{}.tmp", uuid::Uuid::new_v4()));
+                let result = write_owner_only(&temp, &bytes).and_then(|()| {
+                    std::fs::rename(&temp, self.dir.join(REGISTRATION_FILE)).map_err(Error::from)
+                });
+                if result.is_err() {
+                    let _ = std::fs::remove_file(&temp);
+                }
+                result?;
+            }
+        }
         match std::fs::remove_file(self.credentials_path()) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -317,6 +390,34 @@ mod tests {
         assert!(loaded.has_plan_scope());
         // RFC3339 survives the round trip at second resolution.
         assert_eq!(loaded.saved_at.timestamp(), original.saved_at.timestamp());
+    }
+
+    #[test]
+    fn sign_out_preserves_registration_without_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CredentialStore::at(dir.path());
+        let mut original = record(Utc::now(), Some(3600));
+        original.ext_agent_host_id = store.load_or_create_host_id().unwrap();
+        original.signature_verification = SignatureVerification::Verified;
+        store.save(&original).unwrap();
+
+        assert!(store.delete().unwrap());
+        assert!(store.load().unwrap().is_none());
+        let registration = std::fs::read_to_string(dir.path().join("registration.json")).unwrap();
+        assert!(registration.contains(&original.client_id));
+        assert!(!registration.contains(&original.access_token));
+        assert!(!registration.contains(original.refresh_token.as_deref().unwrap()));
+        assert!(!registration.contains(original.id_token.as_deref().unwrap()));
+        let remembered = store
+            .registration(&original.ext_agent_host_id, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(remembered.client_id, original.client_id);
+        remembered.validate(&original).unwrap();
+        let mut different = original;
+        different.subject = Some("another-account".into());
+        assert!(remembered.validate(&different).is_err());
+        assert!(store.registration("another-host", None).unwrap().is_none());
     }
 
     #[test]

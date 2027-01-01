@@ -27,10 +27,13 @@ fn tls_section_parses_and_needs_its_own_port() {
     assert_eq!(tls.port, None, "an absent port means gateway port + 1");
     assert!(GatewayConfig::default().tls.is_none());
 
+    let tls_dir = std::env::temp_dir();
+    let cert = tls_dir.join("cert.pem");
+    let key = tls_dir.join("key.pem");
     let mut config = crate::Config::default();
     config.gateway.tls = Some(crate::schema::TlsConfig {
-        cert: std::path::PathBuf::from("/tmp/cert.pem"),
-        key: std::path::PathBuf::from("/tmp/key.pem"),
+        cert: cert.clone(),
+        key: key.clone(),
         port: None,
     });
     assert!(config.validate().is_ok(), "a default TLS port is valid");
@@ -44,7 +47,7 @@ fn tls_section_parses_and_needs_its_own_port() {
     // A relative path would resolve against whatever directory launched us.
     config.gateway.tls = Some(crate::schema::TlsConfig {
         cert: std::path::PathBuf::from("cert.pem"),
-        key: std::path::PathBuf::from("/tmp/key.pem"),
+        key,
         port: None,
     });
     assert!(config.validate().is_err(), "tls paths must be absolute");

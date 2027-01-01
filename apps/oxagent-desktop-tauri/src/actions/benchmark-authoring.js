@@ -14,7 +14,7 @@
 import {
   state,
   agents,
-  providers,
+  offeredProviders,
   providerHealthy,
   selectedBenchmarkDefinition,
   definitionHasRuns,
@@ -34,9 +34,9 @@ import {
   defaultWizardTemperature,
   defaultWizardSamples,
   createBenchmark,
-  applyDraftToForm,
 } from "../render.js";
-import { resetBenchmarkEditorDirty, markBenchmarkEditorDirty } from "./_internal.js";
+import { resetBenchmarkEditorDirty, markBenchmarkEditorDirty, closeModalGuarded, benchmarkEditorOpen } from "./_internal.js";
+import { createThread } from "./sessions.js";
 
 function render() {
   requestRender();
@@ -47,6 +47,12 @@ function render() {
 // would otherwise fire two POSTs (two runs). The button is disabled + labeled
 // for the duration; on failure it reverts so the user can retry.
 let wizardLaunching = false;
+
+// The chat-first authoring prefill: stops at the colon so the operator types
+// the suite's subject (and can erase it for a blank conversation). The thread
+// opens already in benchmark-engineer mode, so the agent starts from the
+// authoring docs with no slash command typed.
+const BENCHMARK_CREATE_PREFILL = "Create a benchmark suite: ";
 
 export const clicks = {
   "create-example"() {
@@ -155,7 +161,10 @@ export const clicks = {
     if (state.runWizardBenchmarkId) runWizardModal(state.runWizardBenchmarkId);
   },
   "wizard-select-all"() {
-    const allProviders = providers();
+    // The grid's own roster: an archived profile is not offered, so the bulk
+    // pick must not sweep one in either — it would launch a retired slug into
+    // every task of the run.
+    const allProviders = offeredProviders();
     const allAgents = agents();
     state.runWizardAgents = allProviders
       .filter((p) => {
@@ -204,62 +213,52 @@ export const clicks = {
       if (target.isConnected && idleLabel?.trim()) target.textContent = idleLabel;
     });
   },
+  // Chat-first authoring: New Benchmark opens a fresh thread already in
+  // benchmark-engineer mode (system-prompt preset + domain tools armed) with
+  // the composer focused on the creation prefill. The editor modal is the
+  // fields surface — reached from here (Build by hand) or a definition's
+  // Edit fields.
   "new-benchmark"() {
+    void createThread({ armBenchmark: true, draft: BENCHMARK_CREATE_PREFILL });
+  },
+  "new-benchmark-form"() {
     benchmarkModal();
     resetBenchmarkEditorDirty();
   },
-  "draft-benchmark"({ target }) {
-    // The mini composer: one prose description becomes a full draft in the
-    // form below (tasks, verifier config, fixtures) via the authoring-draft
-    // route. The draft replaces the task rows for review — it persists only
-    // through the normal save path, and typed identity fields survive it.
+  // Refine a stored suite in chat: a benchmark-mode thread whose prefill names
+  // the suite by id so the agent reads the stored definition
+  // (benchmark_inspect get_definition) instead of guessing it. A locked suite
+  // (it has runs) saves its revision under a new id, matching the editor's
+  // edit-as-copy path.
+  "refine-benchmark-in-chat"({ target }) {
+    const benchmarkId = target.dataset.benchmark;
+    const definition = selectedBenchmarkDefinition(benchmarkId);
+    if (!definition) {
+      showToast("That benchmark is no longer available.", "info");
+      return;
+    }
+    const name = definition.name || definition.benchmark_id;
+    const draft = definitionHasRuns(benchmarkId)
+      ? `Edit the benchmark suite “${name}” (\`${benchmarkId}\`). It has runs, so save the revised suite under a new id: `
+      : `Edit the benchmark suite “${name}” (\`${benchmarkId}\`): `;
+    void createThread({ armBenchmark: true, draft });
+  },
+  // The editor's chat handoff: the stated description becomes the first
+  // message of a benchmark-mode thread. The form's fields are not carried
+  // over, so the guarded close asks before discarding typed work; a declined
+  // discard leaves the form and never creates a thread.
+  "describe-benchmark-in-chat"({ target }) {
     const form = target.closest("form");
     const textarea = form?.querySelector('[name="draft-description"]');
     const description = textarea?.value.trim() || "";
     if (!description) {
-      showToast("Describe the benchmark to draft first.", "warn");
+      showToast("Describe the benchmark first — the description starts the chat.", "warn");
       textarea?.focus();
       return;
     }
-    const nameHint = form.querySelector('[name="name"]')?.value.trim() || "";
-    const button = form.querySelector('[data-action="draft-benchmark"]');
-    const status = form.querySelector("[data-draft-status]");
-    const run = async () => {
-      const idleLabel = button.textContent;
-      button.disabled = true;
-      button.textContent = "Drafting…";
-      if (status) status.textContent = "";
-      try {
-        const result = await gateway("/api/v1/benchmark-authoring/draft", {
-          method: "POST",
-          body: nameHint ? { description, name: nameHint } : { description },
-        });
-        applyDraftToForm(form, result.benchmark);
-        markBenchmarkEditorDirty();
-        showToast("Draft applied — review the tasks before saving.", "info");
-        if (status) status.textContent = "Draft applied — review before saving.";
-      } catch (error) {
-        const reason = error?.message || "Draft generation failed.";
-        showToast(reason, "bad");
-        if (status) status.textContent = "Draft failed — you can retry.";
-      } finally {
-        button.disabled = false;
-        if (button.isConnected) button.textContent = idleLabel;
-      }
-    };
-    // A draft replaces the task rows; when the form already holds typed work,
-    // that is a destructive replace and needs an explicit confirm.
-    const hasWork = [...form.querySelectorAll('[name="task-prompt"]')].some((el) => el.value.trim());
-    if (hasWork) {
-      confirmModal({
-        title: "Replace the tasks with a draft?",
-        message: "The AI draft replaces the task rows below. Your name and description stay as you typed them.",
-        confirmLabel: "Replace with draft",
-        onConfirm: run,
-      });
-    } else {
-      run();
-    }
+    closeModalGuarded();
+    if (benchmarkEditorOpen()) return;
+    void createThread({ armBenchmark: true, draft: description });
   },
   "add-benchmark-task"() {
     const tasks = document.querySelector(".benchmark-tasks");

@@ -6,38 +6,47 @@ README describes source builds until a public binary release is available.
 Before changing repository visibility, review every remote branch, tag, and
 retained pull-request revision for secrets and private material, including
 historical screenshots. Review third-party source and contribution rights.
-The project license is OxPL-1.0 (source-available, not open source); a
+Keep the same OxPL version across private drafts. Advance it only when the
+terms change from the last publicly released license, not for each PR or app release.
+
+The project license is OxPL-1.1 (source-available, not open source); a
 license scanner is supporting evidence, not a substitute for resolving an
 actual provenance concern.
 
 ## Version and release cadence
 
-The published version is a compatibility signal, not a count of merges. Merged
-pull requests never change it: the commit that cuts a release runs
-`scripts/bump-version.sh <x.y.z>` once, `--check` confirms the eight tracked
-locations agree, and the release tag carries that number. A build names its
-commit beside the version (`oxagent --version`), so the numbering never has to
-carry that job. The archive numbers its own private builds separately and may
-count work there; see [the two lines](#the-archive-and-the-public-mirror).
-Registry versions are immutable, so a number spent on a build is spent for
-good. The 0.4.x line predates the mirror split, so its archive count was also
-its public number and ran to 0.4.1114; 0.5.0 is the first version published on
-the dense line.
+The version bumps on every pull request: each PR runs
+`scripts/bump-version.sh <x.y.z>` to advance the patch component (e.g. `0.5.2`
+→ `0.5.3`), and `--check` confirms the eight tracked locations agree. On a PR branch, pass the base version
+as a second argument (`--check 0.5.2`, for example) to reject a stale or
+regressed version. The manually dispatched full CI checks branch versions
+against main on ordinary branches, while release branches check that their
+eight version locations agree without being required to outrun main's private
+per-PR counter. A release publishes the
+version in the selected archive branch, and the release tag carries that
+number; the public line may therefore skip unpublished numbers. A build
+names its commit beside the version (`oxagent --version`). Registry versions
+are immutable, so only a published number is spent; skipped archive numbers
+never reach the mirror. The 0.4.x line predates the mirror split, so its archive
+count was also its public number and ran to 0.4.1114; 0.5.0 is the first
+version published on the mirror's three-part line.
 
 A number is spent only once a tag and a published artifact exist beside it. An
 unreleased version costs nothing and can be renamed until then; after
 publication it is immutable.
 
-Choose the number at release time from the delta since the last published
-version; never accumulate it merge by merge. Twelve unrelated fixes shipped
-together are one patch bump (`0.5.1`), because the digits describe compatibility
-deltas, not quantity. Continuous and preview builds spend no published digits —
-they carry the next release's version plus their commit, and a preview numbered
-above the next real release blocks it, since the desktop updater compares
-versions and treats the lower one as a downgrade. An archive build is never the
-one handed to the updater, so its own number may sit above the public line.
+The patch component is the archive's per-PR counter: every merged pull request
+bumps it once, so a thousand archive builds can sit between releases (a hundred
+PRs take `0.5.2` to `0.5.102`). Minor and major still describe compatibility
+deltas rather than quantity. Continuous and preview builds spend no published
+digits — they carry the next release's version plus their commit, and a preview
+numbered above the next real release blocks it, since the desktop updater
+compares versions and treats the lower one as a downgrade. An archive build is
+never the one handed to the updater, so its own number may sit above the public
+line.
 
-- **Patch** (`0.5.1`): fixes, internal refactors, dependency updates, docs.
+- **Patch** (`0.5.1`): the per-PR bump — fixes, internal refactors,
+  dependencies, docs.
 - **Minor** (`0.6.0`): new features, and before 1.0 also retired or renamed
   `config.toml` keys, changed defaults, and any break to a documented command.
 - **Major**: a break after 1.0. Pre-1.0 has no major to spend, so an
@@ -46,28 +55,63 @@ one handed to the updater, so its own number may sit above the public line.
 ### The archive and the public mirror
 
 Development lives in the archive (`davidhaggerty/oxagent-archive`, private):
-pull requests land there, and it numbers its own builds for its own convenience.
-An archive version may count work — `0.5.12513` is a legitimate private number —
-because nothing outside the archive ever compares it. The public mirror
-(`davidhaggerty/oxagent`) is a publication target, not a development branch. It
-receives one condensed digest commit per publish, so intermediate work stays
-private and the mirror lags the archive by design. Publishes run through
-`publish-public` (the dotfiles `publish-public-mirrors` skill): it builds the
-digest from the archive tree and pushes it with the tag. The mirror takes no
-direct pushes and no hand-made tags, and a publish that cannot run through that
-tool is a blocker to report, not a reason to push by hand.
+pull requests land there, and each PR bumps the patch so every private build has
+its own number. Unpublished numbers are private to the archive and climb with
+merged work; the public mirror (`davidhaggerty/oxagent`) is a publication
+target, not a development branch. It receives one condensed digest commit per
+publish, so intermediate work stays private and the mirror lags the archive by
+design. Publishes run through `publish-public` (the dotfiles
+`publish-public-mirrors` skill): it builds the digest from the archive tree and
+pushes it to the mirror. The Release workflow creates the tag. The mirror takes
+no direct pushes and no hand-made tags, and a publish that cannot run through
+that tool is a blocker to report, not a reason to push by hand.
 
-The two lines diverge on purpose, and only the published one is a promise. The
-mirror's line is dense and moves one release step per publish: `0.5.0`, `0.5.1`,
-`0.5.2` — one patch for a fix release, one minor for a feature release, never a
-gap and never a skip. A publish is where the lines meet: the release commit
-stamps that next dense number, the eight locations agree, the tag carries it, and
-the digest ships the tree as it stands. The archive may count as high as it likes
-between releases; that count never reaches the mirror, and the mirror's number
-never has to be earned merge by merge. Twelve fixes merged over a month reach the
-mirror as one patch bump, so anyone tracking it sees consecutive numbers. The
-first publish is the initial snapshot of an empty mirror, and it carries the
+The two lines diverge on purpose, and only the published one is a promise. A
+publish is where the lines meet: the version in the archive tree is the one the
+mirror publishes, the eight locations agree, the tag carries it, and the digest
+ships the tree as it stands. Because the archive bumps the patch on every PR,
+the mirror's line may skip unpublished numbers — `0.5.0`, then `0.5.12` after
+twelve archive PRs — and never decreases. Unpublished numbers were never spent.
+The first publish is the initial snapshot of an empty mirror, and it carries the
 first published version.
+
+### Cutting an unpublished minor release
+
+The default source is private `main`. If its per-PR counter has advanced past
+an unpublished minor version, cut a private release-only branch from the
+reviewed archive commit (for example, `release/0.6.0-fresh`). Never rewind `main`
+or merge a lower version back into it. Carry fixes and documentation back
+through normal PRs with advancing versions, excluding the release renumbering.
+
+1. Check public tags, drafts and published artifacts, including the updater
+   channel. Stop if the number is taken or a distributed build would see a
+   downgrade. A tag alone can already point at a different tree.
+2. Set the branch version with `bash scripts/bump-version.sh 0.6.0`. Run
+   `bash scripts/bump-version.sh --check 0.5.2` against the **last public
+   release** in this example, then run the full local checks on the candidate.
+   The ordinary PR check against private main still applies to every main PR.
+3. After review, verify the clean candidate commit equals the private remote
+   branch tip. Check `publish-public status --source-branch release/0.6.0-fresh`.
+   The publisher reads the remote branch, not the working directory. Use the
+   same explicit source branch for the authorized digest publish; omitting it
+   would release the version on main instead.
+4. Verify the mirror tree, tag and draft assets against the candidate. Test
+   the signed upgrade from the last public version before releasing the draft.
+
+### Native CI diagnostics
+
+For a private release branch, use the existing **CI (minimal)** dispatcher to
+isolate Linux and Windows Rust failures without rebuilding the desktop or
+running macOS. After the branch with the workflow change is pushed, for example:
+
+```bash
+gh workflow run ci-min.yml --ref release/0.6.0 -f tests=true -f shell=false -f clippy=false
+```
+
+This uses GitHub-hosted minutes. The optional test step defaults off in minimal
+CI. Both workflows use `--no-fail-fast` to collect failures from later crates in
+the same run; any failure still fails the job. Diagnostics are not a substitute
+for full **CI**, which runs the tests unconditionally on all three platforms.
 
 ### What 1.0 promises
 
@@ -89,7 +133,7 @@ Gate for 1.0, all at once:
 
 ## License and source delivery
 
-Install the workflow's prerequisites (Rust 1.96.0, Node.js 24, and
+Install the workflow's prerequisites (Rust 1.100.1, Node.js 26, and
 `cargo-about` 0.9.2). From the repository root:
 
 ```bash
@@ -104,7 +148,7 @@ node scripts/prepare-release-resources.mjs
 Original license/copyright files supplement harvested license texts.
 `licenses/overrides.json` records checksummed upstream files for dependency
 archives that omitted them; update these records when their versions change.
-The About dialog presents the OxPL-1.0 text, rights, warranty notice, source
+The About dialog presents the OxPL-1.1 text, rights, warranty notice, source
 link, and dependency notices in both desktop and browser builds.
 
 Tag only a reviewed, clean checkout whose eight version locations agree: run
@@ -144,8 +188,9 @@ existed; every build job still checks out the tag.
 What follows from the version line:
 
 - A digest that does not bump the version releases nothing: the tag is already
-  published, so the plan job reports it spent and stops. Twelve merged fixes
-  reach the mirror as one bump, never one release per digest.
+  published, so the plan job reports it spent and stops. Twelve merged PRs
+  advance the patch twelve times in the archive but reach the mirror in one
+  publish, as the tree's current version.
 - Missing signing credentials fail in the plan job, before any platform runner
   is reserved, so a mistyped secret costs seconds rather than two platform
   builds. The macOS and updater credentials below must exist in the mirror's
@@ -159,7 +204,7 @@ What follows from the version line:
 - CI creates the tag from the published commit, so the tag, the archives, and
   the source offer always describe one revision.
 
-The first published release is still a manual gate: notarized bundle,
+Every release has a manual gate: notarized bundle,
 clean-machine install, updater check, and the source archive downloadable
 beside the binaries, all verified on the draft before it is published.
 The source archive must remain downloadable beside the matching binaries.
@@ -223,7 +268,7 @@ download URL. Use its endpoint only in the test configuration overlay.
 Verify signed download, replacement of the isolated app, launch of the
 updated build, and rejection of tampered archive bytes.
 
-Tauri updater 2.10.1 uses filesystem renames between the installation and its
+Tauri updater 2.14.1 uses filesystem renames between the installation and its
 temporary directory on macOS. A different-volume `TMPDIR` produces a
 cross-device error; this was reproduced during the release audit. Test the
 installation volume and temporary directory together. External-volume

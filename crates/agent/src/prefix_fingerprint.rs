@@ -365,9 +365,8 @@ mod tests {
         // The fingerprint hashes the PRE-PROVIDER ChatMessage list: a nudge
         // pushed mid-conversation as a system message after history is a
         // pure append, so `diff` is None — the cache-safe shape at this
-        // layer. On the Anthropic-shaped `messages` wire and the
-        // subscription Responses route the builder lifts every system
-        // message into the top-level system/instructions
+        // layer. On the subscription Responses route the builder lifts every
+        // system message into the top-level system/instructions
         // (`llm-providers::openai`), so the provider DOES see a
         // system-block change and re-bills the prefix — a re-bill this
         // mode-agnostic fingerprint cannot attribute. Pinned as a knowing

@@ -89,6 +89,15 @@ pub trait Tool: Send + Sync + std::fmt::Debug {
         ToolConcurrency::Serial
     }
 
+    /// Whether one *invocation* may join a dispatch wave. Defaults to the
+    /// static class (`Parallel` and non-mutating). Tools whose argument shape
+    /// decides — `process_exec` and its read-only commands — refine here;
+    /// the dispatcher still re-checks `is_mutation()` and the wave broker
+    /// still refuses any approval request.
+    fn dispatch_is_parallel_safe(&self, _params: &serde_json::Value) -> bool {
+        self.concurrency() == ToolConcurrency::Parallel && !self.is_mutation()
+    }
+
     /// Cooperative per-dispatch time limit in milliseconds. The runner cuts
     /// a dispatch off at its declared limit and hands the model
     /// `Error: tool call timed out after <ms>ms` (dsh

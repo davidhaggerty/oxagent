@@ -70,7 +70,7 @@ describe("import hygiene census (cycles 58/59)", () => {
       const locals = collectLocals(src);
       if (locals.length === 0) continue;
       const body = src.replace(IMPORT_RE, "");
-      const rel = path.split("/src/")[1] ?? path;
+      const rel = path.replace(/\\/g, "/").replace(/^.*?\/src\//, "");
       for (const name of locals) {
         // Not preceded by a word char or quote; a preceding dot is a
         // property read unless it is a spread (`...name`).

@@ -792,20 +792,6 @@ pub fn fixture_scaffold_files(id: &str) -> Option<Vec<(&'static str, &'static st
                 include_str!("../../../fixtures/harmonic-wonderland/.gitignore"),
             ),
         ])),
-        "harmonic-wonderland-v2" => Some(showcase_scaffold(vec![
-            (
-                "README.md",
-                include_str!("../../../fixtures/harmonic-wonderland-v2/README.md"),
-            ),
-            (
-                ".gitignore",
-                include_str!("../../../fixtures/harmonic-wonderland-v2/.gitignore"),
-            ),
-            (
-                "figurine.mjs",
-                include_str!("../../../fixtures/harmonic-wonderland-v2/figurine.mjs"),
-            ),
-        ])),
         _ => None,
     }
 }
@@ -1670,16 +1656,26 @@ pub fn validate_definition(benchmark: &BenchmarkDefinition) -> Vec<String> {
                 }
             };
             let path = std::path::Path::new(&attachment.path);
-            if path.is_absolute() {
+            // A rooted path (`/etc/x`, `\x`, `C:\x`) is not absolute on every
+            // platform — on Windows `/etc/x` carries no drive prefix — yet
+            // joining it onto the workspace still discards the root and
+            // escapes, so reject any root or drive prefix.
+            if path.is_absolute()
+                || path.components().any(|component| {
+                    matches!(
+                        component,
+                        std::path::Component::RootDir | std::path::Component::Prefix(_)
+                    )
+                })
+            {
                 errors.push(format!(
                     "task '{}' attachment path '{}' must be relative to the task workspace",
                     task.task_id, attachment.path
                 ));
             }
-            if attachment
-                .path
-                .split('/')
-                .any(|component| component == "..")
+            if path
+                .components()
+                .any(|component| component == std::path::Component::ParentDir)
             {
                 errors.push(format!(
                     "task '{}' attachment path '{}' must not escape the task workspace",

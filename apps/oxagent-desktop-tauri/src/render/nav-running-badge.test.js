@@ -50,7 +50,7 @@ beforeEach(() => {
   // Every local liveness signal the resolver reads, cleared per case.
   state.streams = {};
   state.sendingSessions = [];
-  state.swarm = null;
+  state.swarms.clear();
   state.router = null;
 });
 

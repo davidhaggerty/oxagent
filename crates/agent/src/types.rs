@@ -1240,11 +1240,12 @@ pub(crate) struct PreparedPrompt {
     /// exists, so the runner lifts this onto the run record once the run
     /// begins — the live pressure frames read the run record's flag.
     pub(crate) compacted: bool,
-    /// True when this run is a pure-vision turn (`agent.allow_tools_on_image_turns`
-    /// = false with an image attached): the wire carries no tools and the
-    /// prompt's tool index renders the vision-only notice. The runner persists
-    /// `oxloop.tools.vision_only` from it, so a tool-less image turn is one
-    /// event-log query instead of an archaeology dig through the transcript.
+    /// True when this run is a pure-vision turn (the cell's benchmark task
+    /// persisted `allow_tools_on_image_turns = 0` and an image is attached):
+    /// the wire carries no tools and the prompt's tool index renders the
+    /// vision-only notice. The runner persists `oxloop.tools.vision_only` from
+    /// it, so a tool-less image turn is one event-log query instead of an
+    /// archaeology dig through the transcript.
     pub(crate) vision_only: bool,
 }
 
@@ -1366,12 +1367,12 @@ pub(crate) struct SessionOverrides {
     /// `false` at resolution; the run channel flips it before any builder runs.
     pub goal_autonomous: bool,
     /// Run-scoped pure-vision flag (NOT session metadata): true when this turn
-    /// carries an inline image and the run explicitly asked for a pure
-    /// single-shot vision turn (`agent.allow_tools_on_image_turns = false`, the
-    /// default for a benchmark cell carrying images). The wire surface, this
-    /// tool index, and dispatch all read it, so a hidden tool is hidden
-    /// everywhere — an index that advertises a tool the wire dropped is what
-    /// turned a vision-only turn into a run whose every call was rejected.
+    /// carries an inline image and the cell's benchmark task persisted
+    /// `allow_tools_on_image_turns = 0` (SQLite `benchmark_tasks`; chats always
+    /// keep the surface). The wire surface, this tool index, and dispatch all
+    /// read it, so a hidden tool is hidden everywhere — an index that
+    /// advertises a tool the wire dropped is what turned a vision-only turn
+    /// into a run whose every call was rejected.
     pub image_turn_vision_only: bool,
     /// Whether this session's workspace is a git repository — the repo-index
     /// family's conditioning input. Resolved once at run start (one `stat` of
@@ -1384,6 +1385,12 @@ pub(crate) struct SessionOverrides {
     /// every other run: the armed-roster system-prompt line and the
     /// delegation nudge both key off it, so an unarmed session pays nothing.
     pub delegation_roster: Vec<String>,
+    /// The wave's per-wave seat budget (one `swarm_spawn` wave's cap),
+    /// resolved from the session roster's `worker_count` / `[swarm]
+    /// default_workers` and refined from the bound orchestrator. Stated in
+    /// the armed-roster prompt line so the planner sizes its first wave
+    /// against the real cap instead of learning it from a rejected call.
+    pub delegation_worker_slots: usize,
 }
 
 impl SessionOverrides {
@@ -1413,6 +1420,7 @@ impl SessionOverrides {
             // simply stays off its surface.
             git_workspace: false,
             delegation_roster: Vec::new(),
+            delegation_worker_slots: config.swarm.default_workers as usize,
         }
     }
 }

@@ -136,12 +136,18 @@ export function patch(root, html, options = {}) {
   // transcript section inside the chat pane) can have its DOM changed by the
   // PARENT's morph pass without its own bookkeeping hearing about it — here
   // the entry would answer "unchanged" about markup the DOM no longer shows.
-  const last = lastPatchedHtml.get(root);
-  if (!options.force && last === html) return;
-  lastPatchedHtml.set(root, html);
-  if (!html) {
-    root.textContent = "";
-    return;
+  // A suffix is never a template for the entire root. Even an empty one
+  // must go through the diff so the settled children survive.
+  if (options.afterChild) {
+    if (options.afterChild.parentNode !== root) throw new Error("Detached patch boundary");
+    invalidatePatch(root);
+  } else {
+    if (!options.force && lastPatchedHtml.get(root) === html) return;
+    lastPatchedHtml.set(root, html);
+    if (!html) {
+      root.textContent = "";
+      return;
+    }
   }
   const wrapper = document.createElement("div");
   wrapper.innerHTML = html;
@@ -183,6 +189,12 @@ export function patch(root, html, options = {}) {
 }
 
 const lastPatchedHtml = new WeakMap();
+
+// A scoped child paint can diverge from the parent's last HTML. Even a
+// return to that exact template (e.g. a worker retry) must then patch.
+export function invalidatePatch(root) {
+  lastPatchedHtml.delete(root);
+}
 
 /* ─── Operator-owned controls across re-renders ─── */
 
@@ -1271,9 +1283,10 @@ export function benchmarkDefinitionMenuItems(benchmark, locked = null) {
   const isLocked = locked ?? definitionHasRuns(id);
   return [
     { action: "view-benchmark-definition", label: "View Definition", dataset: { benchmark: id } },
+    { action: "refine-benchmark-in-chat", label: "Refine in chat…", dataset: { benchmark: id } },
     isLocked
-      ? { action: "duplicate-benchmark", label: "Edit a copy…", dataset: { benchmark: id } }
-      : { action: "edit-benchmark", label: "Edit…", dataset: { benchmark: id } },
+      ? { action: "duplicate-benchmark", label: "Edit fields as copy…", dataset: { benchmark: id } }
+      : { action: "edit-benchmark", label: "Edit fields…", dataset: { benchmark: id } },
     { action: "duplicate-benchmark", label: "Duplicate", dataset: { benchmark: id } },
     { action: "run-benchmark", label: "Run…", dataset: { benchmark: id } },
     ...(isLocked

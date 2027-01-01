@@ -164,6 +164,22 @@ impl GrubRunStatus {
     }
 }
 
+/// Map a terminal agent-run status onto `swarm_runs.status`'s CHECK vocabulary
+/// (`queued | running | completed | failed | cancelled | interrupted`), or
+/// `None` for a status the wave table cannot express. A delegated wave row is
+/// settled by the run that created it — at that run's own finalize, and again
+/// when its last child finishes after the turn already ended — so both sites
+/// read the same mapping.
+pub fn wave_status_for_run(status: &str) -> Option<&'static str> {
+    match status {
+        "completed" | "succeeded" => Some("completed"),
+        "canceled" | "cancelled" => Some("cancelled"),
+        "interrupted" => Some("interrupted"),
+        "failed" | "llm_error" | "tool_error" | "max_iterations" | "blocked" => Some("failed"),
+        _ => None,
+    }
+}
+
 /// Full result of a single small-Brain (Grug) run, returned to the Big Brain.
 ///
 /// A small, non-secret summary of the durable artifact captured from a
@@ -830,8 +846,15 @@ pub const SWARM_LEDGER_KEY: &str = "oxagent.swarm_ledger";
 /// Waves retained in the ledger. A wave entry is a handful of lines, so the
 /// cap bounds the injected block long before it threatens context; the
 /// render path additionally drops oldest waves until the block fits its
-/// char budget, so the newest wave is always present.
-pub const SWARM_LEDGER_MAX_WAVES: usize = 16;
+/// char budget, so the newest wave is always present. Matches the default
+/// `[swarm] max_waves` (64) so a default-budget run keeps every wave row.
+pub const SWARM_LEDGER_MAX_WAVES: usize = 64;
+
+/// Serialized-size ceiling for the stored ledger value, which lives in one
+/// session-metadata row. The wave-count cap alone does not bound that row —
+/// a wide wave (8 children) is ~2.4 KB of JSON — so `record_wave` also drops
+/// oldest waves until the ledger fits here, always keeping the newest wave.
+pub const SWARM_LEDGER_MAX_BYTES: usize = 512 * 1024;
 
 /// Default character cap on one child task body (`swarm_spawn`) and one
 /// subagent prompt (`grug_agent`) at the input boundary. A longer "task" is
@@ -853,18 +876,136 @@ pub fn worker_author_label(child_index: usize, specialist: &str) -> String {
 /// and the name survives a resume or a retry: the pick is a pure function of
 /// the parent session and the slot, never of a run id that a retry replaces.
 ///
-/// Short neutral codenames — bench call signs, not personality claims — and
-/// the bank is as long as the widest wave the fleet admits (`[swarm]
-/// max_workers`, hard-capped at 64), so consecutive slots walk it without
-/// colliding. Half the bank is Chinese, and the parent-session hash decides
-/// where a run lands in it, so two sessions rarely show the same call signs.
-pub const CHILD_NAME_BANK: [&str; 64] = [
-    "Ada", "Bolt", "Cedar", "Delta", "Ember", "Flint", "Garnet", "Hazel", "Indigo", "Juno",
-    "Kestrel", "Lumen", "Mica", "Nova", "Onyx", "Piper", "Quartz", "Rio", "Sage", "Tess", "Umber",
-    "Vesta", "Wren", "Xen", "Yara", "Zephyr", "Ash", "Birch", "Dune", "Echo", "Fern", "Gale",
-    "云雀", "青梧", "归鸿", "苍岚", "玄墨", "星河", "听澜", "拾光", "长庚", "白露", "疏桐", "惊蛰",
-    "砚青", "竹影", "溪客", "拂晓", "山矾", "空青", "雪见", "兰桡", "暮野", "沉霜", "玉衡", "鹧鸪",
-    "停云", "秋声", "灯花", "浮槎", "问山", "拾翠", "白榆", "青云",
+/// Wave call signs. A session-specific offset rotates the starting name.
+pub const CHILD_NAME_BANK: [&str; 128] = [
+    "Ada",
+    "Bolt",
+    "Cedar",
+    "Delta",
+    "Ember",
+    "Flint",
+    "Garnet",
+    "Hazel",
+    "Indigo",
+    "Juno",
+    "Kestrel",
+    "Lumen",
+    "Mica",
+    "Nova",
+    "Onyx",
+    "Piper",
+    "Quartz",
+    "Rio",
+    "Sage",
+    "Tess",
+    "Umber",
+    "Vesta",
+    "Wren",
+    "Xen",
+    "Yara",
+    "Zephyr",
+    "Ash",
+    "Birch",
+    "Dune",
+    "Echo",
+    "Fern",
+    "Gale",
+    "云雀",
+    "青梧",
+    "归鸿",
+    "苍岚",
+    "玄墨",
+    "星河",
+    "听澜",
+    "拾光",
+    "长庚",
+    "白露",
+    "疏桐",
+    "惊蛰",
+    "砚青",
+    "竹影",
+    "溪客",
+    "拂晓",
+    "山矾",
+    "空青",
+    "雪见",
+    "兰桡",
+    "暮野",
+    "沉霜",
+    "玉衡",
+    "鹧鸪",
+    "停云",
+    "秋声",
+    "灯花",
+    "浮槎",
+    "问山",
+    "拾翠",
+    "白榆",
+    "青云",
+    "Meilin",
+    "Priscilla",
+    "Zihan",
+    "Florence",
+    "Yuchen",
+    "Beatrice",
+    "Xiaoyu",
+    "Walter",
+    "Minghao",
+    "Eleanor",
+    "Yuexin",
+    "Arthur",
+    "Jingyi",
+    "Dorothy",
+    "Haoran",
+    "Edgar",
+    "Ruoxi",
+    "Mabel",
+    "Yifan",
+    "Theodore",
+    "Xinyi",
+    "Agnes",
+    "Zixuan",
+    "Alfred",
+    "Jiayi",
+    "Esther",
+    "Tianyu",
+    "Harold",
+    "Wenxin",
+    "Evelyn",
+    "Chengyu",
+    "Ernest",
+    "Xiaoran",
+    "Lydia",
+    "Yutong",
+    "Clarence",
+    "Qinghe",
+    "Josephine",
+    "Junhao",
+    "Otis",
+    "Shiyu",
+    "Pearl",
+    "Yixuan",
+    "Edith",
+    "Ziyue",
+    "Frederick",
+    "Yunfei",
+    "Winifred",
+    "Xiaolin",
+    "Hugo",
+    "Jiahao",
+    "Millicent",
+    "Yuxin",
+    "Oscar",
+    "Ruihan",
+    "Ethel",
+    "Yiming",
+    "Cecilia",
+    "Zhenyu",
+    "Alma",
+    "Anran",
+    "Silas",
+    "Mingyue",
+    "Lucille",
 ];
 
 /// FNV-1a over the parent session id: one stable offset into the name bank per
@@ -880,13 +1021,21 @@ fn child_name_offset(parent_session_id: &str) -> usize {
     (hash % CHILD_NAME_BANK.len() as u64) as usize
 }
 
+/// Keep later rotations distinct without changing the first rotation's spelling.
+fn seat_call_sign(bank: &[&str], parent: &str, index: usize) -> String {
+    let slot = index.saturating_sub(1);
+    let name = bank[(child_name_offset(parent) + slot % bank.len()) % bank.len()];
+    match slot / bank.len() {
+        0 => name.to_string(),
+        cycle => format!("{name}-{}", cycle + 1),
+    }
+}
+
 /// The generated name for one child slot. `child_index` is 1-based — the
 /// `swarm_apply` / resume key space — and consecutive slots take consecutive
 /// bank entries, so a wave never names two children alike.
 pub fn child_name(parent_session_id: &str, child_index: usize) -> String {
-    let offset = child_name_offset(parent_session_id);
-    let slot = child_index.saturating_sub(1);
-    CHILD_NAME_BANK[(offset + slot) % CHILD_NAME_BANK.len()].to_string()
+    seat_call_sign(&CHILD_NAME_BANK, parent_session_id, child_index)
 }
 
 /// Which seat a spawned child occupies. The three seats read differently in
@@ -951,26 +1100,143 @@ pub fn child_session_title(
 /// single planner — a 2026-11-28 wave seat 1 and the day's first subagent both
 /// read `Kestrel · mimo_v2_6_flash_big`.
 ///
-/// Same length rule as [`CHILD_NAME_BANK`]: one entry per admitted worker slot
-/// (64), so a full-width wave never repeats a seat name. The second half is
-/// Chinese and drawn from craft-and-scholar words, deliberately unlike the
-/// wave bank's landscape words, so the two families stay legible apart.
-pub const SUBAGENT_NAME_BANK: [&str; 64] = [
-    "Argo", "Basalt", "Cinder", "Drift", "Fable", "Grit", "Harbor", "Iris", "Jasper", "Kelvin",
-    "Lark", "Marlin", "Nimbus", "Orchid", "Pike", "Quill", "Rook", "Sable", "Thistle", "Ursa",
-    "Vale", "Willow", "Yew", "Zinc", "Alder", "Bram", "Clove", "Dell", "Elm", "Fox", "Comet",
-    "Fathom", "知舟", "观澜", "执衡", "尺素", "算筹", "圭表", "罗盘", "墨斗", "陶钧", "青锋",
-    "素问", "悬壶", "抱朴", "问津", "采薇", "归舟", "听雪", "拾贝", "凿井", "结绳", "织锦", "冶铜",
-    "试玉", "量山", "问鼎", "燃灯", "磨镜", "补天", "立雪", "传习", "点石", "破晓",
+/// Both banks use the same rotation and suffix rules.
+pub const SUBAGENT_NAME_BANK: [&str; CHILD_NAME_BANK.len()] = [
+    "Argo",
+    "Basalt",
+    "Cinder",
+    "Drift",
+    "Fable",
+    "Grit",
+    "Harbor",
+    "Iris",
+    "Jasper",
+    "Kelvin",
+    "Lark",
+    "Marlin",
+    "Nimbus",
+    "Orchid",
+    "Pike",
+    "Quill",
+    "Rook",
+    "Sable",
+    "Thistle",
+    "Ursa",
+    "Vale",
+    "Willow",
+    "Yew",
+    "Zinc",
+    "Alder",
+    "Bram",
+    "Clove",
+    "Dell",
+    "Elm",
+    "Fox",
+    "Comet",
+    "Fathom",
+    "知舟",
+    "观澜",
+    "执衡",
+    "尺素",
+    "算筹",
+    "圭表",
+    "罗盘",
+    "墨斗",
+    "陶钧",
+    "青锋",
+    "素问",
+    "悬壶",
+    "抱朴",
+    "问津",
+    "采薇",
+    "归舟",
+    "听雪",
+    "拾贝",
+    "凿井",
+    "结绳",
+    "织锦",
+    "冶铜",
+    "试玉",
+    "量山",
+    "问鼎",
+    "燃灯",
+    "磨镜",
+    "补天",
+    "立雪",
+    "传习",
+    "点石",
+    "破晓",
+    "Linyu",
+    "Adelaide",
+    "Zirui",
+    "Albert",
+    "Xiaomei",
+    "Clara",
+    "Junjie",
+    "Basil",
+    "Xiangyu",
+    "Louisa",
+    "Xiaoxue",
+    "Hattie",
+    "Wenbo",
+    "George",
+    "Peiyu",
+    "Matilda",
+    "Zeyu",
+    "Hester",
+    "Jingwen",
+    "Louis",
+    "Yiran",
+    "Constance",
+    "Tianle",
+    "Chester",
+    "Yuqing",
+    "Irene",
+    "Haoyu",
+    "Augustus",
+    "Xinyue",
+    "Frances",
+    "Mingze",
+    "Elmer",
+    "Jiaqi",
+    "Harriet",
+    "Shihan",
+    "Leonard",
+    "Yuxuan",
+    "Opal",
+    "Jianing",
+    "Felix",
+    "Hanqing",
+    "Gertrude",
+    "Xiaoyan",
+    "Ruth",
+    "Yunxi",
+    "Gilbert",
+    "Zijun",
+    "Nellie",
+    "Yilin",
+    "Percival",
+    "Zhiyuan",
+    "Viola",
+    "Shuqi",
+    "Clement",
+    "Huimin",
+    "Ingrid",
+    "Lingyun",
+    "Bertie",
+    "Yaochen",
+    "Margaret",
+    "Jinghao",
+    "Wilfred",
+    "Meiyu",
+    "Doris",
 ];
 
 /// The generated name for one subagent seat. `seat` is 1-based — the
 /// `grug_agent` rotation counter — and the parent-session offset is the same
 /// one wave seats use, so a session's subagents are as stable as its wave.
 pub fn subagent_name(parent_session_id: &str, seat: usize) -> String {
-    let offset = child_name_offset(parent_session_id);
-    let slot = seat.saturating_sub(1);
-    SUBAGENT_NAME_BANK[(offset + slot) % SUBAGENT_NAME_BANK.len()].to_string()
+    seat_call_sign(&SUBAGENT_NAME_BANK, parent_session_id, seat)
 }
 
 /// Per-author wave-channel activity, snapshotted by the board at wave drain
@@ -1173,7 +1439,16 @@ impl SwarmLedger {
         let excess = ledger.waves.len().saturating_sub(SWARM_LEDGER_MAX_WAVES);
         ledger.waves.drain(..excess);
         ledger.updated_at = chrono::Utc::now();
-        let value = serde_json::to_value(&ledger)?;
+        let mut value = serde_json::to_value(&ledger)?;
+        // The count cap does not bound the metadata row when waves are wide;
+        // drop oldest waves until the stored value fits the byte budget. The
+        // newest wave is always kept.
+        while ledger.waves.len() > 1
+            && serde_json::to_string(&value)?.len() > SWARM_LEDGER_MAX_BYTES
+        {
+            ledger.waves.remove(0);
+            value = serde_json::to_value(&ledger)?;
+        }
         meta.metadata.insert(SWARM_LEDGER_KEY.to_string(), value);
         Ok(())
     }
@@ -1403,6 +1678,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn terminal_run_statuses_map_into_the_wave_vocabulary() {
+        assert_eq!(wave_status_for_run("completed"), Some("completed"));
+        assert_eq!(wave_status_for_run("succeeded"), Some("completed"));
+        assert_eq!(wave_status_for_run("max_iterations"), Some("failed"));
+        assert_eq!(wave_status_for_run("llm_error"), Some("failed"));
+        assert_eq!(wave_status_for_run("cancelled"), Some("cancelled"));
+        assert_eq!(wave_status_for_run("interrupted"), Some("interrupted"));
+        // A non-terminal status never settles the wave row.
+        assert_eq!(wave_status_for_run("running"), None);
+        assert_eq!(wave_status_for_run("queued"), None);
+    }
+
+    #[test]
     fn grub_run_status_maps_known_trajectory_strings() {
         assert_eq!(
             GrubRunStatus::from_trajectory_status("completed"),
@@ -1586,12 +1874,12 @@ mod tests {
     fn ledger_render_is_compact_and_keeps_the_newest_wave_under_budget() {
         let mut meta = crate::types::SessionMetadata::new();
         let no_activity = std::collections::HashMap::new();
-        for i in 0..20 {
+        for i in 0..(SWARM_LEDGER_MAX_WAVES + 4) {
             SwarmLedger::record_wave(
                 &mut meta,
                 "run-abc123def",
                 SwarmLedgerWave::from_results(
-                    i + 1,
+                    i as i64 + 1,
                     &[ledger_result(
                         "worker-a",
                         "implement the retry helper with a long winding task body \
@@ -1612,7 +1900,10 @@ mod tests {
             block.chars().count()
         );
         assert!(block.contains("run-abc123"), "{block}");
-        assert!(block.contains("wave 20"), "newest wave survives: {block}");
+        assert!(
+            block.contains(&format!("wave {}", SWARM_LEDGER_MAX_WAVES + 4)),
+            "newest wave survives: {block}"
+        );
         assert!(
             !block.contains("echoed in full"),
             "task preview is capped, not echoed in full: {block}"
@@ -1839,6 +2130,18 @@ mod tests {
             .unwrap();
         assert_eq!(name, subagent_name(parent, 1));
         assert_eq!(specialist, "mimo_v2_6_flash_big");
+    }
+
+    #[test]
+    fn call_signs_stay_unique_across_rotations_and_seat_types() {
+        let mut names = std::collections::HashSet::new();
+        for index in 1..=1000 {
+            assert!(names.insert(child_name("parent", index)));
+            assert!(names.insert(subagent_name("parent", index)));
+        }
+        for name in ["Priscilla", "Meilin", "云雀", "Ada"] {
+            assert!(names.contains(name));
+        }
     }
 
     #[test]
@@ -2127,14 +2430,14 @@ mod tests {
 
     #[test]
     fn serialized_ledger_stays_under_the_metadata_bound() {
-        // the ledger lives in one session-metadata row, so the worst
-        // case the wave cap allows — 16 waves x 8 children, max-length
-        // previews, saturated activity counters — must serialize well under
-        // 64 KiB. Generous by design: it catches runaway growth in per-child
-        // fields, not normal drift.
+        // The ledger lives in one session-metadata row, so the worst case a
+        // wide wave can produce — 40 children, max-length previews, saturated
+        // activity counters — must stay under the byte budget even when the
+        // run records the full wave cap's worth of them: the byte budget
+        // drops oldest waves and always keeps the newest.
         let mut meta = crate::types::SessionMetadata::new();
         for wave_index in 1..=SWARM_LEDGER_MAX_WAVES as i64 {
-            let children = (0..8)
+            let children = (0..40)
                 .map(|i| SwarmLedgerChild {
                     child_index: i + 1,
                     specialist: "worker 7 (deepseek/deepseek-chat)".to_string(),
@@ -2153,23 +2456,66 @@ mod tests {
                 SwarmLedgerWave {
                     wave_index,
                     children,
-                    total_tokens: 7_999_992,
+                    total_tokens: 39_999_960,
                 },
             )
             .unwrap();
         }
-        let ledger = SwarmLedger::load(&meta).expect("16 waves recorded");
-        assert_eq!(ledger.waves.len(), SWARM_LEDGER_MAX_WAVES);
+        let ledger = SwarmLedger::load(&meta).expect("ledger recorded");
+        assert!(
+            ledger.waves.len() >= 32 && ledger.waves.len() < SWARM_LEDGER_MAX_WAVES,
+            "the byte budget trimmed the wide waves"
+        );
+        assert_eq!(
+            ledger.waves.last().unwrap().wave_index,
+            SWARM_LEDGER_MAX_WAVES as i64
+        );
         let json = serde_json::to_string(&ledger).unwrap();
         println!(
-            "capped ledger (16 waves x 8 children) serializes to {} bytes",
+            "wide ledger ({} waves retained) serializes to {} bytes",
+            ledger.waves.len(),
             json.len()
         );
         assert!(
-            json.len() < 64 * 1024,
+            json.len() <= SWARM_LEDGER_MAX_BYTES,
             "the capped ledger serialized to {} bytes",
             json.len()
         );
+    }
+
+    #[test]
+    fn a_default_budget_run_of_narrow_waves_keeps_every_wave() {
+        // Typical waves (2 children, short previews) fit the byte budget at
+        // the full count cap, so a default-budget run keeps every wave row.
+        let mut meta = crate::types::SessionMetadata::new();
+        for wave_index in 1..=SWARM_LEDGER_MAX_WAVES as i64 {
+            let children = (0..2)
+                .map(|i| SwarmLedgerChild {
+                    child_index: i + 1,
+                    specialist: "worker".to_string(),
+                    task_preview: "task".to_string(),
+                    status: GrubRunStatus::Completed,
+                    changed_files: 2,
+                    total_tokens: 50_000,
+                    channel_posts: 1,
+                    channel_reads: 1,
+                    channel_automatic_deliveries: 1,
+                })
+                .collect();
+            SwarmLedger::record_wave(
+                &mut meta,
+                "run-narrow",
+                SwarmLedgerWave {
+                    wave_index,
+                    children,
+                    total_tokens: 100_000,
+                },
+            )
+            .unwrap();
+        }
+        let ledger = SwarmLedger::load(&meta).expect("ledger recorded");
+        assert_eq!(ledger.waves.len(), SWARM_LEDGER_MAX_WAVES);
+        assert_eq!(ledger.waves[0].wave_index, 1);
     }
 }
 
@@ -2259,4 +2605,15 @@ impl SwarmPresetPayload {
 
 fn default_true() -> bool {
     true
+}
+
+/// Outcome of one planner steer note across the session's live wave boards:
+/// how many accepted it, and the reason each live board refused. Empty
+/// `rejections` with `landed == 0` means no wave is live — a refusal is a
+/// live board the planner can still steer (shorten the note, or point the
+/// children at a file).
+#[derive(Debug, Clone, Default)]
+pub struct SteerOutcome {
+    pub landed: usize,
+    pub rejections: Vec<String>,
 }

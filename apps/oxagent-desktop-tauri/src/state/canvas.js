@@ -14,11 +14,15 @@
 // opening it opens/focuses the tab among the others, closing it reveals the
 // next one. The old inspector back-stack is gone — tabs made it meaningless.
 //
-// The canvas is OPERATOR-OPENED: opening it on a session with no tabs mints a
-// browser tab at the operator's last URL (default http://localhost:4173) and
-// probes it — the panel shows a waiting card until a server answers, then
-// loads the page. The agent's job is to start that server (AGENTS.md preview
-// convention); an agent push refreshes an open panel but never forces it open.
+// The canvas opens on the operator's action AND on an agent show: an agent
+// `show_*` for the viewed session opens/focuses the panel on the pushed tab;
+// a background session's push only lands in its durable strip and never
+// hijacks the view. Opening the panel on a session with no durable tabs
+// installs a client-only preview tab at the operator's last URL (default
+// http://localhost:4173) and probes it — the panel shows a waiting card until
+// a server answers, then loads the page. The preview is never persisted: the
+// URL bar's first navigate mints a real tab. The agent's job is to start that
+// server (AGENTS.md preview convention) and call `canvas`.
 
 import { state } from "./core.js";
 import { requestRender } from "./render-scheduling.js";
@@ -46,7 +50,13 @@ export function openCanvas(tabId = null) {
   // Load the snapshot unless it's already fresh for this session; an
   // explicit tab activation still refreshes in the background (the tab's
   // content may have changed since the last snapshot).
-  loadCanvasTabs().then(() => ensurePreviewTab());
+  loadCanvasTabs().then(() => {
+    if (tabId && state.canvas.tabs.some((tab) => tab.id === tabId)) {
+      state.canvas.activeTabId = tabId;
+    }
+    if (!tabId) ensurePreviewTab();
+    requestRender();
+  });
   requestRender();
 }
 
@@ -150,15 +160,26 @@ export async function navigateCanvasTab(tabId, rawUrl) {
   if (!sessionId || !tab || tab.kind !== "browser" || !url) return null;
   // Bare-host entries ("localhost:3000", "127.0.0.1:8080") read as http.
   if (!/^https?:\/\//i.test(url)) url = `http://${url}`;
+  const preview = isPreviewTab(tab);
   try {
+    // The preview tab has no server row: the push mints the durable tab and
+    // the strip swaps the placeholder for it. A durable tab navigates in place.
     const result = await pushCanvasTab(sessionId, {
       action: "show_url",
       url,
-      tab_id: tabId,
-      title: tab.title,
+      ...(preview ? {} : { tab_id: tabId, title: tab.title }),
     });
     rememberCanvasUrl(url);
-    if (!state.canvas.liveUrls.has(url)) startCanvasWait(tabId, url);
+    const fresh = result?.tab;
+    if (preview && fresh?.id && state.selectedSessionId === sessionId) {
+      state.canvas.tabs = state.canvas.tabs.map((candidate) =>
+        candidate.id === tabId ? fresh : candidate,
+      );
+      state.canvas.activeTabId = fresh.id;
+      if (!state.canvas.liveUrls.has(url)) startCanvasWait(fresh.id, url);
+    } else if (!state.canvas.liveUrls.has(url)) {
+      startCanvasWait(tabId, url);
+    }
     return result;
   } catch (error) {
     showToast(`Canvas couldn't navigate: ${String(error?.message ?? error)}`, "error");
@@ -204,7 +225,6 @@ async function probeCanvasUrl(url) {
 }
 
 let waitTimer = null;
-let previewPushInFlight = false;
 
 function stopCanvasWait() {
   if (waitTimer) {
@@ -267,32 +287,37 @@ export function retryCanvasWait() {
   if (waiting) startCanvasWait(waiting.tabId, waiting.url);
 }
 
-/// The operator-open flow: a session with no canvas tabs gets a browser tab
-/// at the preferred URL immediately — the panel shows the waiting card while
-/// nothing is listening, and the page appears the moment a server comes up.
-/// Agent pushes never land here; the preview exists because the operator
-/// opened the panel.
-async function ensurePreviewTab() {
+/// A client-only preview tab: the panel opened on a session with no durable
+/// tabs shows this placeholder at the operator's last URL. It has no server
+/// row until the operator navigates it (then the push mints a real tab).
+export function isPreviewTab(tab) {
+  return Boolean(tab?.ephemeral);
+}
+
+/// The operator-open flow: a session with no durable canvas tabs gets a
+/// client-only preview tab at the preferred URL — nothing is written to
+/// `canvas_tabs`, so merely opening the panel never mints server rows. The
+/// waiting card holds until something answers; navigating the URL bar persists
+/// a real tab, and an agent push replaces the preview with the pushed tab.
+function ensurePreviewTab() {
   if (!state.canvasEnabled) return;
   const sessionId = state.selectedSessionId;
-  if (!sessionId || previewPushInFlight) return;
-  if (state.canvas.tabs.length) return;
+  if (!sessionId || state.canvas.tabs.length) return;
   const url = preferredCanvasUrl();
-  previewPushInFlight = true;
-  try {
-    const result = await pushCanvasTab(sessionId, { action: "show_url", url, title: "Preview" });
-    const tabId = result?.tab?.id || null;
-    if (tabId && state.selectedSessionId === sessionId) {
-      state.canvas.activeTabId = tabId;
-      if (!state.canvas.liveUrls.has(url)) startCanvasWait(tabId, url);
-      await loadCanvasTabs();
-    }
-  } catch {
-    // The snapshot's own error/empty states cover the panel; a failed
-    // preview push never toasts over the operator mid-navigation.
-  } finally {
-    previewPushInFlight = false;
-  }
+  const tab = {
+    id: `preview:${sessionId}`,
+    session_id: sessionId,
+    kind: "browser",
+    title: "Preview",
+    url,
+    source: "operator",
+    ephemeral: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+  state.canvas.tabs = [tab];
+  state.canvas.activeTabId = tab.id;
+  if (!state.canvas.liveUrls.has(url)) startCanvasWait(tab.id, url);
   requestRender();
 }
 
@@ -320,11 +345,25 @@ export async function openFileInCanvas(filePath) {
   }
 }
 
+/// The href the URL bar and a chat link both compare on: WHATWG-normalized so
+/// `http://127.0.0.1:4173` and `http://127.0.0.1:4173/` are the same page.
+function comparableUrl(raw) {
+  const value = String(raw || "").trim();
+  try {
+    return new URL(value).href;
+  } catch {
+    return value;
+  }
+}
+
 /// Operator path: open an http(s) URL in the Canvas browser WITHOUT a model
-/// turn — the transcript link menu's "Open in Canvas". The same `show_url` push
-/// the address bar makes (the gateway enforces the loopback policy, so a public
-/// site is refused there rather than framed), the same disable gate, and the
-/// same failure toast: a click must never die silently.
+/// turn — the transcript link's destination. An open browser tab already at
+/// that URL is focused instead of forked (the gateway push dedupes by URL
+/// too); otherwise the same `show_url` push the address bar makes (the
+/// gateway enforces the loopback policy, so a public site is refused there
+/// rather than framed), the same disable gate, and the same failure toast: a
+/// click must never die silently. The tab title defaults to the gateway's
+/// host:port + path label.
 export async function openUrlInCanvas(rawUrl) {
   const url = String(rawUrl || "").trim();
   if (!/^https?:\/\//i.test(url) || !state.selectedSessionId) return null;
@@ -332,17 +371,18 @@ export async function openUrlInCanvas(rawUrl) {
     showToast("Canvas is off — enable it in Settings → Basic → Canvas panel.", "info");
     return null;
   }
-  let title = url;
-  try {
-    title = new URL(url).host || url;
-  } catch {
-    // Keep the raw URL as the tab title; the push itself is the one that judges.
+  const target = comparableUrl(url);
+  const existing = state.canvas.tabs.find(
+    (tab) => tab.kind === "browser" && comparableUrl(tab.url) === target,
+  );
+  if (existing) {
+    openCanvas(existing.id);
+    return existing.id;
   }
   try {
     const result = await pushCanvasTab(state.selectedSessionId, {
       action: "show_url",
       url,
-      title,
     });
     const tabId = result?.tab?.id || null;
     openCanvas(tabId);
@@ -439,7 +479,13 @@ export async function loadCanvasTabs() {
     // A session switch during the await must not land stale tabs.
     if (state.selectedSessionId !== sessionId) return;
     state.canvas.sessionId = sessionId;
-    state.canvas.tabs = Array.isArray(result.tabs) ? result.tabs : [];
+    const incoming = Array.isArray(result.tabs) ? result.tabs : [];
+    // The client-only preview survives a snapshot that still has no durable
+    // tabs; a real tab replaces it.
+    const previousPreview = state.canvas.tabs.find(isPreviewTab) || null;
+    state.canvas.tabs = incoming.length
+      ? incoming
+      : (previousPreview && previousPreview.session_id === sessionId ? [previousPreview] : []);
     state.canvas.loading = false;
     // Fold every observed browser-tab URL into the per-tab nav history —
     // operator navigates and agent show_url pushes both land as snapshot rows.
@@ -464,19 +510,21 @@ export async function loadCanvasTabs() {
   requestRender();
 }
 
-/// Fold one `canvas_updated` activity. The canvas is operator-opened: a push
-/// never forces the panel open — the tab lands in the durable strip for the
-/// next open. Only an ALREADY-open Canvas refreshes in place (viewed session
-/// only; a background session's push never hijacks the view).
+/// Fold one `canvas_updated` activity. An agent show on the VIEWED session
+/// opens/focuses the Canvas panel on the pushed tab (the operator asked to see
+/// something); a background session's push never hijacks the view — its tab
+/// lands in that session's durable strip for the next open. A close only
+/// refreshes an already-open panel; the operator owns closing the tab.
 export function handleCanvasActivity(activity, sessionId) {
   const action = String(activity.action || "");
   if (sessionId !== state.selectedSessionId) return;
   if (action.startsWith("show_")) {
-    if (sidePanelTabByType("canvas")) loadCanvasTabs();
+    if (!state.canvasEnabled) return;
+    openCanvas(activity.tab_id ? String(activity.tab_id) : null);
     return;
   }
   if (action === "close") {
-    loadCanvasTabs();
+    if (sidePanelTabByType("canvas")) loadCanvasTabs();
   }
 }
 
@@ -492,7 +540,7 @@ export async function canvasSessionChanged() {
   state.canvas.error = null;
   if (sidePanelTabByType("canvas")) {
     await loadCanvasTabs();
-    await ensurePreviewTab();
+    ensurePreviewTab();
   }
 }
 

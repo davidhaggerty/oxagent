@@ -98,10 +98,6 @@ const CATALOG: &[(&str, usize)] = &[
     ("gpt-4o", 128_000),
     ("o3", 200_000),
     ("o4-mini", 200_000),
-    // Anthropic — the Claude 4/4.5 generation serves a standard 200k window
-    // (a 1M beta exists behind explicit beta headers the harness never sends,
-    // so the standard window is the honest budget).
-    ("claude", 200_000),
     // Google — 2.5 generation standardized on ~1M.
     ("gemini-2.5-pro", 1_048_576),
     ("gemini-2.5-flash", 1_048_576),
@@ -138,13 +134,20 @@ const CATALOG: &[(&str, usize)] = &[
     ("grok-4.7", 500_000),
     // LongCat (Meituan): 2.0 serves 1M.
     ("longcat", 1_000_000),
-    // Hunyuan (Tencent's `hy` ids): hy3 at 256k, the hy4 preview at 1,024,000.
+    // Hunyuan (Tencent's `hy` ids): hy3 at 256k, the hy4 preview at 1,024,000,
+    // and hy4 flash at its documented 1M (1,048,576) — the OpenCode Go/Zen
+    // listings serve the same window, and `hy4-flash-free` rides this entry.
     ("hy3", 256_000),
     ("hy4-preview", 1_024_000),
+    ("hy4-flash", 1_048_576),
     // Muse Spark contributor tiers: 1,048,576.
     ("muse-spark", 1_048_576),
     // OpenCode's own omen-alpha: 500k per the endpoint listing.
     ("omen-alpha", 500_000),
+    // StepFun — Step 5 serves a 1M-token context (64K max output) on the
+    // hosted API; the OpenRouter and OpenCode Zen/Go listings carry the same
+    // window. `step-5-preview-free` resolves through this entry.
+    ("step-5", 1_000_000),
 ];
 
 /// Look up the context window for a model name.
@@ -217,60 +220,11 @@ impl Pricing {
 
 /// Catalog entries: `(name prefix, USD per million tokens)` — public list
 /// prices. Deliberately sparse: a family only appears where the list price is
-/// unambiguous (Anthropic prices opus/sonnet/haiku apart, so the entries stay
-/// family-specific rather than one `claude` row). Aggregator/volatile tiers
+/// unambiguous (the list price splits a family only where the tiers differ, so
+/// `gpt-5-mini` has its own row beside `gpt-5`). Aggregator/volatile tiers
 /// stay out — the operator's `[cost] price_per_mtok` override is the source
 /// for those, and `None` is always the honest answer over a guess.
 const PRICING_CATALOG: &[(&str, Pricing)] = &[
-    // Anthropic. Cached input is the 5-minute cache-read rate (0.1× input).
-    (
-        "claude-opus",
-        Pricing {
-            input_per_mtok: 15.0,
-            cached_input_per_mtok: Some(1.50),
-            output_per_mtok: 75.0,
-        },
-    ),
-    (
-        "claude-sonnet",
-        Pricing {
-            input_per_mtok: 3.0,
-            cached_input_per_mtok: Some(0.30),
-            output_per_mtok: 15.0,
-        },
-    ),
-    (
-        "claude-3-7-sonnet",
-        Pricing {
-            input_per_mtok: 3.0,
-            cached_input_per_mtok: Some(0.30),
-            output_per_mtok: 15.0,
-        },
-    ),
-    (
-        "claude-3-5-sonnet",
-        Pricing {
-            input_per_mtok: 3.0,
-            cached_input_per_mtok: Some(0.30),
-            output_per_mtok: 15.0,
-        },
-    ),
-    (
-        "claude-haiku",
-        Pricing {
-            input_per_mtok: 1.0,
-            cached_input_per_mtok: Some(0.10),
-            output_per_mtok: 5.0,
-        },
-    ),
-    (
-        "claude-3-5-haiku",
-        Pricing {
-            input_per_mtok: 0.80,
-            cached_input_per_mtok: Some(0.08),
-            output_per_mtok: 4.0,
-        },
-    ),
     // GPT-6 estimates use the Standard short-context list rates from
     // https://developers.openai.com/api/docs/pricing. The flat estimator does
     // not model the >272K input surcharge, cache writes, or alternate tiers.
@@ -688,27 +642,11 @@ mod tests {
     }
 
     #[test]
-    fn claude_family_resolves_at_200k() {
-        // The dated/suffixed variants resolve through the family prefix.
-        assert_eq!(
-            context_window_tokens_for("claude-sonnet-4-5"),
-            Some(200_000)
-        );
-        assert_eq!(
-            context_window_tokens_for("claude-opus-4-1-20250805"),
-            Some(200_000)
-        );
-        assert_eq!(context_window_tokens_for("claude-haiku-4-5"), Some(200_000));
-        // Anthropic-style aliases and vendor-prefixed aggregator ids resolve
-        // through the same entry.
-        assert_eq!(
-            context_window_tokens_for("claude-3-7-sonnet"),
-            Some(200_000)
-        );
-        assert_eq!(
-            context_window_tokens_for("anthropic/claude-sonnet-4-5"),
-            Some(200_000)
-        );
+    fn an_unlisted_family_gets_no_implicit_prices_or_window() {
+        for id in ["unlisted-model-4", "vendor/unlisted-model-4"] {
+            assert_eq!(context_window_tokens_for(id), None);
+            assert_eq!(pricing_for(id), None);
+        }
     }
 
     #[test]
@@ -743,16 +681,24 @@ mod tests {
         assert_eq!(context_window_tokens_for("longcat-2.0"), Some(1_000_000));
         assert_eq!(context_window_tokens_for("hy3-preview"), Some(256_000));
         assert_eq!(context_window_tokens_for("hy4-preview"), Some(1_024_000));
+        assert_eq!(context_window_tokens_for("hy4-flash"), Some(1_048_576));
+        assert_eq!(context_window_tokens_for("hy4-flash-free"), Some(1_048_576));
         assert_eq!(
             context_window_tokens_for("muse-spark-1.3-contributor"),
             Some(1_048_576)
         );
         assert_eq!(context_window_tokens_for("omen-alpha"), Some(500_000));
+        assert_eq!(context_window_tokens_for("step-5"), Some(1_000_000));
+        assert_eq!(
+            context_window_tokens_for("step-5-preview-free"),
+            Some(1_000_000)
+        );
         // Aggregator vendor prefixes resolve through the tail segment.
         assert_eq!(
             context_window_tokens_for("xiaomi/mimo-v2.6-pro"),
             Some(1_048_576)
         );
+        assert_eq!(context_window_tokens_for("stepfun/step-5"), Some(1_000_000));
     }
 
     #[test]
@@ -773,21 +719,17 @@ mod tests {
 
     #[test]
     fn pricing_resolves_by_family_with_longest_prefix() {
-        let opus = pricing_for("claude-opus-4-1-20250805").expect("known family");
-        assert_eq!(opus.input_per_mtok, 15.0);
-        assert_eq!(opus.output_per_mtok, 75.0);
-        // haiku must not absorb the sonnet entry — the family prefixes are
-        // distinct rows because Anthropic prices them apart.
-        let haiku = pricing_for("claude-haiku-4-5").expect("known family");
-        assert_eq!(haiku.input_per_mtok, 1.0);
+        let astra = pricing_for("gpt-6.2-astra").expect("known family");
+        assert_eq!(astra.input_per_mtok, 8.0);
+        assert_eq!(astra.output_per_mtok, 40.0);
         // gpt-5-mini must beat the shorter gpt-5 prefix.
         let mini = pricing_for("gpt-5-mini-2025").expect("known family");
         assert_eq!(mini.input_per_mtok, 0.25);
         let gpt5 = pricing_for("gpt-5-luna").expect("known family");
         assert_eq!(gpt5.input_per_mtok, 1.25);
         // Vendor-prefixed aggregator ids resolve through the tail.
-        let glm_via_tail = pricing_for("anthropic/claude-sonnet-4-5");
-        assert_eq!(glm_via_tail.map(|p| p.input_per_mtok), Some(3.0));
+        let via_tail = pricing_for("openai/gpt-5-mini-2025");
+        assert_eq!(via_tail.map(|p| p.input_per_mtok), Some(0.25));
     }
 
     #[test]
@@ -797,7 +739,7 @@ mod tests {
         assert_eq!(pricing_for("deepseek-chat"), None);
         assert_eq!(pricing_for("z-ai/glm-5.2"), None);
         assert_eq!(pricing_for("qwen3.8-flash"), None);
-        assert_eq!(pricing_for("claude-future-model-9"), None);
+        assert_eq!(pricing_for("gpt-9-preview"), None);
         assert_eq!(pricing_for(""), None);
     }
 

@@ -26,6 +26,12 @@ SELECT 1 FROM benchmarks WHERE benchmark_id = ?1 LIMIT 1
 -- the windowed query). Drives the exact has_runs map the UI uses to lock edited
 -- definitions: a single SELECT DISTINCT beats N per-benchmark probes.
 SELECT DISTINCT benchmark_id FROM benchmark_runs
+-- name: benchmark_template_installed
+SELECT 1 FROM benchmark_template_installs WHERE template_id = ?1 LIMIT 1
+-- name: mark_benchmark_template_installed
+INSERT INTO benchmark_template_installs (template_id, installed_at)
+VALUES (?1, ?2)
+ON CONFLICT(template_id) DO NOTHING
 -- name: delete_benchmark_tasks
 DELETE FROM benchmark_tasks WHERE benchmark_id = ?1
 -- name: insert_benchmark_task

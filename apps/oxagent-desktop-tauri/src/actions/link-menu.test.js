@@ -32,7 +32,16 @@ beforeEach(() => {
   state.attachments = [];
   state.contextMenu = null;
   state.canvasEnabled = true;
-  state.canvas = { tabs: [], activeTabId: null, waiting: null, sessionId: "s1" };
+  state.canvas = {
+    tabs: [],
+    activeTabId: null,
+    waiting: null,
+    sessionId: "s1",
+    liveUrls: new Set(),
+    loading: false,
+    error: null,
+    viewportWidth: "full",
+  };
   document.querySelector("#threadContextMenu")?.remove();
   invokeMock.mockReset();
   invokeMock.mockResolvedValue({ tab: { id: "t-new" } });
@@ -70,6 +79,17 @@ function leftClick(el, init = {}) {
   );
 }
 
+function rightClick(el) {
+  el.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 40,
+      clientY: 50,
+    }),
+  );
+}
+
 function menuActions() {
   const menu = document.querySelector("#threadContextMenu");
   if (!menu) return null;
@@ -85,41 +105,69 @@ describe("transcript links", () => {
     expect(loopback.getAttribute("target")).toBe("_blank");
   });
 
-  it("a click opens the menu instead of dying on a _blank navigation", () => {
-    const menu = anchorFor("127.0.0.1:4173");
-    leftClick(menu);
-    expect(menuActions()).toEqual(["link-open-browser", "link-open-canvas", "link-copy"]);
+  it("a plain click on a loopback link opens it in the Canvas", async () => {
+    leftClick(anchorFor("127.0.0.1:4173"));
+    await vi.waitFor(() => {
+      const call = invokeMock.mock.calls.find(([command]) => command === "gateway_request");
+      expect(call?.[1]?.path).toBe("/api/v1/sessions/s1/canvas");
+      // The gateway transport sends the body as JSON text.
+      expect(JSON.parse(call?.[1]?.body)).toEqual({
+        action: "show_url",
+        url: "http://127.0.0.1:4173/pagoda.html",
+      });
+    });
+    expect(document.querySelector("#threadContextMenu")).toBeNull();
   });
 
-  it("a public link offers the browser and the clipboard, never the Canvas", () => {
+  it("a plain click on a public link opens the browser directly", () => {
     leftClick(anchorFor("github.com"));
+    const call = invokeMock.mock.calls.find(([command]) => command === "open_in_browser");
+    expect(call?.[1]).toEqual({ url: "https://github.com/davidhaggerty/oxagent/pull/9" });
+    expect(document.querySelector("#threadContextMenu")).toBeNull();
+  });
+
+  it("right-click opens the menu: browser, Canvas for loopback, and copy", () => {
+    rightClick(anchorFor("127.0.0.1:4173"));
+    expect(menuActions()).toEqual(["link-open-browser", "link-open-canvas", "link-copy"]);
+    state.contextMenu = null;
+    document.querySelector("#threadContextMenu")?.remove();
+    rightClick(anchorFor("github.com"));
     expect(menuActions()).toEqual(["link-open-browser", "link-copy"]);
   });
 
   it("Open in Browser hands the URL to the shell command", () => {
-    leftClick(anchorFor("github.com"));
+    rightClick(anchorFor("github.com"));
     document.querySelector('#threadContextMenu [data-action="link-open-browser"]').click();
     const call = invokeMock.mock.calls.find(([command]) => command === "open_in_browser");
     expect(call?.[1]).toEqual({ url: "https://github.com/davidhaggerty/oxagent/pull/9" });
   });
 
   it("Copy Link writes the URL to the clipboard", () => {
-    leftClick(anchorFor("github.com"));
+    rightClick(anchorFor("github.com"));
     document.querySelector('#threadContextMenu [data-action="link-copy"]').click();
     expect(clipboardSpy).toHaveBeenCalledWith("https://github.com/davidhaggerty/oxagent/pull/9");
   });
 
-  it("Open in Canvas pushes a browser tab for a loopback URL", () => {
-    leftClick(anchorFor("127.0.0.1:4173"));
+  it("Open in Canvas pushes a browser tab for a loopback URL", async () => {
+    rightClick(anchorFor("127.0.0.1:4173"));
     document.querySelector('#threadContextMenu [data-action="link-open-canvas"]').click();
-    const call = invokeMock.mock.calls.find(([command]) => command === "gateway_request");
-    expect(call?.[1]?.path).toBe("/api/v1/sessions/s1/canvas");
-    // The gateway transport sends the body as JSON text.
-    expect(JSON.parse(call?.[1]?.body)).toEqual({
-      action: "show_url",
-      url: "http://127.0.0.1:4173/pagoda.html",
-      title: "127.0.0.1:4173",
+    await vi.waitFor(() => {
+      const call = invokeMock.mock.calls.find(([command]) => command === "gateway_request");
+      expect(call?.[1]?.path).toBe("/api/v1/sessions/s1/canvas");
+      expect(JSON.parse(call?.[1]?.body)).toEqual({
+        action: "show_url",
+        url: "http://127.0.0.1:4173/pagoda.html",
+      });
     });
+  });
+
+  it("with Canvas off, a loopback link falls back to the browser and the menu drops the Canvas", () => {
+    state.canvasEnabled = false;
+    leftClick(anchorFor("127.0.0.1:4173"));
+    const call = invokeMock.mock.calls.find(([command]) => command === "open_in_browser");
+    expect(call?.[1]).toEqual({ url: "http://127.0.0.1:4173/pagoda.html" });
+    rightClick(anchorFor("127.0.0.1:4173"));
+    expect(menuActions()).toEqual(["link-open-browser", "link-copy"]);
   });
 
   it("a modified click skips the menu and opens the browser directly", () => {

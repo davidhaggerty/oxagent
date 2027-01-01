@@ -41,7 +41,7 @@ npm run drill:swarm-run-view       # captures assets/screenshots/swarm-run-view.
 npm run drill:send-click          # smoke item 11 — Send enables on typing, sends on CLICK
 npm run drill:details-intent # transcript-ui +4 — expanded thought survives every render cadence, and a live→persisted handoff carries the expansion
 npm run drill:tool-identity # transcript-ui +5 — tool rows carry glyph + hue + raw-name badge + diff stat
-npm run drill:transcript-links    # a model-written relative link opens the Explorer viewer (fragment stripped, shell never navigates), a web link opens the link menu
+npm run drill:transcript-links    # a model-written relative link opens the Explorer viewer (fragment stripped, shell never navigates), right-click on a web link opens the link menu
 npm run drill:parallel-wave      # read-wave paint — TWO live tool rows at once in call order, survivor keeps running (run with --engine=webkit)
 npm run drill:live-row-paint     # streaming paint — settled rows skip/paint-contain (content-visibility: auto), the live row must not (run with --engine=webkit)
 npm run drill:delete-race         # smoke item 13 — mid-run delete settles the run

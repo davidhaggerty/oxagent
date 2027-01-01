@@ -1,6 +1,4 @@
-//! Usage accounting parsers for the provider families OpenAI
-//! (chat + responses) and the Messages wire, plus the tool-call argument
-//! value normalizer shared by the wire paths.
+//! Usage accounting and argument normalization for Chat Completions and Responses.
 
 use super::*;
 
@@ -51,8 +49,7 @@ pub(crate) fn parse_responses_usage(usage: &Value) -> TokenUsage {
     // actually emit: OpenAI/OpenRouter/GLM/Cline nest under
     // `prompt_tokens_details.cached_tokens`; DeepSeek's native API uses the
     // flat `prompt_cache_hit_tokens`/`prompt_cache_miss_tokens`; OpenRouter
-    // additionally reports `cache_write_tokens`. The Messages wire's fields are
-    // handled in `parse_messages_usage`. `None` = provider reported no cache
+    // additionally reports `cache_write_tokens`. `None` = provider reported no cache
     // breakdown, never estimated. Miss is sourced from the provider's own
     // miss count when there is one and derived as `prompt − cached`
     // otherwise; `prompt_tokens` is already inclusive of cache-served tokens
@@ -109,54 +106,4 @@ pub(crate) fn parse_responses_usage(usage: &Value) -> TokenUsage {
 /// fallback, which the Responses parser already handles.
 pub(crate) fn parse_chat_usage(usage: &Value) -> TokenUsage {
     parse_responses_usage(usage)
-}
-
-pub(crate) fn parse_messages_usage(usage: &Value) -> TokenUsage {
-    let prompt_value = optional_usage_field(usage, &["input_tokens"]);
-    let completion_value = optional_usage_field(usage, &["output_tokens"]);
-    // Messages-family providers report `input_tokens` EXCLUDING the cache
-    // fields; the reads and writes come back separately. Normalize
-    // `prompt_tokens` to everything the provider actually processed
-    // (input + read + creation) so downstream `cached ÷ prompt` hit rates,
-    // miss math, and persisted run totals are correct on this wire too —
-    // computing them off raw `input_tokens` could exceed 100% and
-    // under-counted what the provider billed for.
-    let cached_input_tokens = usage.get("cache_read_input_tokens").and_then(Value::as_u64);
-    let cache_write_tokens = usage
-        .get("cache_creation_input_tokens")
-        .and_then(Value::as_u64);
-    let prompt_tokens = prompt_value
-        .unwrap_or_default()
-        .saturating_add(cached_input_tokens.unwrap_or(0))
-        .saturating_add(cache_write_tokens.unwrap_or(0)) as usize;
-    let completion_tokens = completion_value.unwrap_or_default() as usize;
-    let has_complete_components = prompt_value.is_some() && completion_value.is_some();
-    // The Messages wire's explicit cache breakpoints report reads
-    // (`cache_read_input_tokens`) and writes (`cache_creation_input_tokens`).
-    // The uncached remainder IS the miss — full-price input — reported
-    // directly as `input_tokens`. When no cache field is present at all the
-    // provider reported no breakdown, so miss stays `None`.
-    let breakdown_reported = cached_input_tokens.is_some() || cache_write_tokens.is_some();
-    let cache_miss_tokens = breakdown_reported.then(|| {
-        prompt_value.unwrap_or(
-            (prompt_tokens as u64)
-                .saturating_sub(cached_input_tokens.unwrap_or(0) + cache_write_tokens.unwrap_or(0)),
-        )
-    });
-    TokenUsage {
-        prompt_tokens,
-        completion_tokens,
-        total_tokens: prompt_tokens.saturating_add(completion_tokens),
-        reasoning_tokens: None,
-        total_tokens_source: if has_complete_components {
-            TokenCountSource::ProviderComponents
-        } else {
-            TokenCountSource::Unknown
-        },
-        cached_input_tokens,
-        cache_write_tokens,
-        cache_miss_tokens,
-        raw_usage: Some(usage.clone()),
-        provider_attempts: None,
-    }
 }

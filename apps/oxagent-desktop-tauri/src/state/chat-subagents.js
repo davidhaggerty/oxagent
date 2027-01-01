@@ -101,6 +101,11 @@ function phaseFromStatus(status) {
   }
 }
 
+/// Phases a persisted record alone can prove: the child's run ended. Every
+/// other value (`unknown`, or a live phase a row still reads) is not evidence
+/// that a spinning card stopped.
+const SETTLED_PHASES = new Set(["completed", "failed", "cancelled", "max_iterations", "interrupted"]);
+
 /// Merge persisted worker records by child session, not by seat number: seat
 /// counters restart on each turn and Consults are a separate surface.
 export function hydrateChatSubagents(sessionId, children) {
@@ -128,10 +133,27 @@ export function hydrateChatSubagents(sessionId, children) {
     if (!old) child.recorded = true;
     const title = row.title || "";
     const task = row.task_preview || title;
-    const phase = child.recorded ? phaseFromStatus(row.status) : child.phase;
+    const persisted = phaseFromStatus(row.status);
+    // A record-created card takes the persisted status outright. A LIVE card
+    // takes it only when the record proves the child finished: the chat stream
+    // that carries a child's `run_completed` envelope closes with its parent
+    // turn, while the child keeps working (child lifetime belongs to the wave)
+    // — so a child that finishes after the turn ended has no live witness, and
+    // this record is the only thing that can stop its card spinning and put
+    // the wave counter right.
+    const phase = child.recorded
+      ? persisted
+      : SETTLED_PHASES.has(persisted) && childPhaseIsLive(child.phase)
+        ? persisted
+        : child.phase;
     const specialist = row.specialist || child.specialist;
     if (!old || child.taskPreview !== task || child.phase !== phase || child.specialist !== specialist) {
+      const settled = !childPhaseIsLive(phase);
       Object.assign(child, { taskPreview: task, phase, specialist });
+      if (settled) {
+        child.activeTool = null;
+        child.pendingApproval = null;
+      }
       changed = true;
     }
   }
@@ -164,6 +186,34 @@ function ensureChatChild(s, swarmRef, childSessionId) {
   return child;
 }
 
+// One beat for the whole visible wave, not one timer per child or per token.
+// The reducer stays synchronous; only the card projection waits. Tool changes
+// subsume previews and must survive a later text delta in the same beat.
+// 32 ms — the same 30fps floor the transcript and swarm paints ride, so a
+// Grug worker's thinking/writing preview advances at the app's frame floor.
+const WORKER_CARD_BATCH_MS = 32;
+const pendingCards = new WeakMap();
+let paintCards = null;
+
+export function setWorkerCardRenderCallback(callback) {
+  paintCards = callback;
+}
+
+function scheduleWorkerCard(mirror, child, tools) {
+  if (!paintCards) return;
+  let dirty = pendingCards.get(mirror);
+  if (!dirty) {
+    dirty = new Map();
+    pendingCards.set(mirror, dirty);
+    setTimeout(() => {
+      pendingCards.delete(mirror);
+      if (chatSubagentsFor(state.selectedSessionId) === mirror) paintCards?.(dirty);
+    }, WORKER_CARD_BATCH_MS);
+  }
+  const id = child.childSessionId;
+  dirty.set(id, { child, tools: tools || dirty.get(id)?.tools });
+}
+
 /// Fold one swarm-ref activity envelope from the chat stream into the
 /// session's mirror. The chat-stream sibling of swarm.js's ingestActivity:
 /// same tool-timeline/approval folding, plus run_started/run_completed
@@ -185,6 +235,7 @@ export function applyChatSubagentEnvelope(sessionId, payload) {
   const beforeIndex = s.nextCardIndex;
   const child = ensureChatChild(s, swarmRef, payload.session_id);
   if (!child) return;
+  const newCard = s.nextCardIndex !== beforeIndex || child.recorded;
   const runId = typeof payload.run_id === "string" && payload.run_id ? payload.run_id : null;
   if (runId && child.runId !== runId) {
     if (child.retiredRuns?.has(runId) || (child.runId && activity.type !== "run_started")) return;
@@ -283,5 +334,15 @@ export function applyChatSubagentEnvelope(sessionId, payload) {
       break;
   }
   s.seq += 1;
-  requestRender();
+  if (id !== state.selectedSessionId) return;
+  const type = activity.type;
+  if (newCard || type === "run_started" || type === "run_completed"
+    || type === "approval_requested" || type === "approval_resolved") {
+    // The tab layout, roster or available decisions changed, not just text.
+    requestRender();
+  } else if (type === "tool_started" || type === "tool_completed") {
+    scheduleWorkerCard(s, child, true);
+  } else if (type === "reasoning_delta" || type === "content_delta" || type === "status") {
+    scheduleWorkerCard(s, child, false);
+  }
 }

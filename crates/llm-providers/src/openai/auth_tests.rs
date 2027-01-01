@@ -167,7 +167,7 @@ async fn a_subscription_profile_refuses_a_second_key_source() {
         api_key_ref: Some("env:OXAGENT_UNUSED_TWIN".to_string()),
         ..base_config()
     };
-    let error = match crate::create_subscription_provider("chatgpt", &config, false).await {
+    let error = match crate::create_subscription_provider("chatgpt", &config).await {
         Ok(_) => panic!("a second key source must be refused"),
         Err(error) => error,
     };
@@ -183,7 +183,7 @@ async fn a_subscription_profile_refuses_a_non_responses_wire() {
         api_mode: super::ApiMode::ChatCompletions,
         ..base_config()
     };
-    let error = match crate::create_subscription_provider("chatgpt", &config, false).await {
+    let error = match crate::create_subscription_provider("chatgpt", &config).await {
         Ok(_) => panic!("a non-Responses wire must be refused"),
         Err(error) => error,
     };

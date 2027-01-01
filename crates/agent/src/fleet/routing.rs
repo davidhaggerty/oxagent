@@ -134,6 +134,37 @@ impl AgentPool {
         message: &str,
         has_images: bool,
     ) -> Result<Vec<(String, ManagedAgent)>> {
+        self.execution_candidates_inner(session_id, requested, message, has_images, true)
+            .await
+    }
+
+    /// Resolve exactly one consult candidate without appending the profile's
+    /// configured `fallback_providers` chain. The consult broker owns the
+    /// approved Big-Brain roster and its failover walk; following the normal
+    /// fleet chain here would expand that roster and misattribute a fallback.
+    pub(super) async fn consult_execution_candidate(
+        &self,
+        session_id: &SessionId,
+        requested: Option<&str>,
+        message: &str,
+    ) -> Result<(String, ManagedAgent)> {
+        let candidates = self
+            .execution_candidates_inner(session_id, requested, message, false, false)
+            .await?;
+        candidates
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Agent("No agent candidates available".to_string()))
+    }
+
+    async fn execution_candidates_inner(
+        &self,
+        session_id: &SessionId,
+        requested: Option<&str>,
+        message: &str,
+        has_images: bool,
+        include_fallback_chain: bool,
+    ) -> Result<Vec<(String, ManagedAgent)>> {
         let selected = if self.should_route_adaptively(requested) {
             self.route_agent(message, has_images)?
         } else {
@@ -164,6 +195,9 @@ impl AgentPool {
             }
         }
         let managed = self.managed(&selected)?;
+        if !include_fallback_chain {
+            return Ok(vec![(selected, managed)]);
+        }
 
         let roster = if autonomous {
             meta.as_ref().and_then(shared::types::session_roster)

@@ -2516,17 +2516,18 @@ impl Agent {
         Ok(slots.into_iter().flatten().collect())
     }
 
-    /// Dispatch the calls one response admitted: as a single bounded wave when
-    /// every one of them is [`ToolConcurrency::Parallel`], otherwise in the
-    /// response's own order, one at a time. Results land in `slots` by call
-    /// position either way, so the transcript order stays the model's order and
+    /// Dispatch the calls one response admitted, in the response's own order:
+    /// consecutive parallel-safe calls merge into one bounded wave, and any
+    /// other call is its own ordered singleton. Batches run strictly one after
+    /// another, so a write is an ordering boundary — earlier reads finish
+    /// first and later reads start after it. Results land in `slots` by call
+    /// position either way, so transcript order stays the model's order and
     /// never the completion order.
     ///
-    /// The wave is all-or-nothing on purpose. One mutation, approval-gated call,
-    /// or delegation in the batch forces the ordered walk — no read can observe
-    /// a write half-done, no second approval float can appear beside the
-    /// operator's actual decision, and a batch that mixes the two costs nothing
-    /// but the wall clock it would have cost before.
+    /// The wave is all-or-nothing per batch on purpose: one mutation,
+    /// approval-gated call, or delegation inside a batch forces that batch's
+    /// ordered walk — no read can observe a write half-done, and no second
+    /// approval float can appear beside the operator's actual decision.
     #[allow(clippy::too_many_arguments)]
     async fn dispatch_admitted_calls(
         &self,
@@ -2539,39 +2540,93 @@ impl Agent {
         bindings: Option<&RunBindings>,
         plan_mode: bool,
     ) -> Result<()> {
-        let wave_width = self.parallel_wave_width(&admitted_calls);
-        if wave_width > 1 {
-            let mut batch = self.describe_parallel_wave(&admitted_calls);
-            debug!(
-                calls = admitted_calls.len(),
-                width = wave_width,
-                "Dispatching a parallel read wave"
-            );
-            self.push_oxloop_event(
-                session_id,
-                OxLoopEvent::new(
-                    "oxloop.tool_calls.parallel_wave",
-                    None,
-                    format!(
-                        "Ran {} independent tool call(s) at once (width {wave_width}): {}",
-                        admitted_calls.len(),
-                        batch.join(", ")
-                    ),
+        let batches = self.partition_parallel_batches(admitted_calls);
+        let batch_count = batches.len();
+        for (batch_index, batch) in batches.into_iter().enumerate() {
+            let wave_width = self.parallel_wave_width(&batch);
+            if wave_width > 1 {
+                let mut batch_tools = self.describe_parallel_wave(&batch);
+                debug!(
+                    calls = batch.len(),
+                    width = wave_width,
+                    batch = batch_index,
+                    "Dispatching a parallel read wave"
+                );
+                self.push_oxloop_event(
+                    session_id,
+                    OxLoopEvent::new(
+                        "oxloop.tool_calls.parallel_wave",
+                        None,
+                        format!(
+                            "Ran {} independent tool call(s) at once (width {wave_width}): {}",
+                            batch.len(),
+                            batch_tools.join(", ")
+                        ),
+                    )
+                    .with_payload(serde_json::json!({
+                        "calls": batch.len(),
+                        "width": wave_width,
+                        "tools": std::mem::take(&mut batch_tools),
+                        "batch": batch_index,
+                        "batches": batch_count,
+                    })),
                 )
-                .with_payload(serde_json::json!({
-                    "calls": admitted_calls.len(),
-                    "width": wave_width,
-                    "tools": std::mem::take(&mut batch),
-                })),
-            )
-            .await;
-            let mut rows = futures::stream::iter(admitted_calls.into_iter().map(
-                |(index, tool_call)| async move {
-                    // The window belongs to THIS call: the provider turn already
-                    // closed, and the iteration's own window would charge model
-                    // time to the tool that happens to run inside it.
-                    let started_at = chrono::Utc::now();
-                    let result = self
+                .await;
+                let mut rows =
+                    futures::stream::iter(batch.into_iter().map(|(index, tool_call)| async move {
+                        // The window belongs to THIS call: the provider turn already
+                        // closed, and the iteration's own window would charge model
+                        // time to the tool that happens to run inside it.
+                        let started_at = chrono::Utc::now();
+                        let result = self
+                            .execute_tool(
+                                session_id,
+                                channel,
+                                user_id,
+                                tool_call.clone(),
+                                emitter,
+                                bindings,
+                                plan_mode,
+                                true,
+                            )
+                            .await;
+                        (index, tool_call, result, started_at, chrono::Utc::now())
+                    }))
+                    .buffer_unordered(wave_width)
+                    .collect::<Vec<_>>()
+                    .await;
+                // Deterministic error choice: the first failing call in this
+                // batch's order, not whichever failed first in wall clock.
+                rows.sort_by_key(|(index, ..)| *index);
+                let mut first_error = None;
+                for (index, tool_call, result, started_at, finished_at) in rows {
+                    match result {
+                        Ok(tool_result) => {
+                            slots[index] = Some((
+                                tool_call.clone(),
+                                tool_result,
+                                shared::types::ToolCallTiming {
+                                    tool_call_id: tool_call.id.clone(),
+                                    started_at,
+                                    finished_at,
+                                },
+                            ));
+                        }
+                        Err(error) => {
+                            if first_error.is_none() {
+                                first_error = Some(error);
+                            }
+                        }
+                    }
+                }
+                if let Some(error) = first_error {
+                    return Err(error);
+                }
+            } else {
+                for (index, tool_call) in batch {
+                    debug!(tool = %tool_call.name, "Executing tool");
+                    let call_started_at = chrono::Utc::now();
+                    let tool_result = self
                         .execute_tool(
                             session_id,
                             channel,
@@ -2580,101 +2635,77 @@ impl Agent {
                             emitter,
                             bindings,
                             plan_mode,
-                            true,
+                            false,
                         )
-                        .await;
-                    (index, tool_call, result, started_at, chrono::Utc::now())
-                },
-            ))
-            .buffer_unordered(wave_width)
-            .collect::<Vec<_>>()
-            .await;
-            // Deterministic error choice: the first failing call in the
-            // response's order, not whichever failed first in wall clock.
-            rows.sort_by_key(|(index, ..)| *index);
-            let mut first_error = None;
-            for (index, tool_call, result, started_at, finished_at) in rows {
-                match result {
-                    Ok(tool_result) => {
-                        slots[index] = Some((
-                            tool_call.clone(),
-                            tool_result,
-                            shared::types::ToolCallTiming {
-                                tool_call_id: tool_call.id.clone(),
-                                started_at,
-                                finished_at,
-                            },
-                        ));
-                    }
-                    Err(error) => {
-                        if first_error.is_none() {
-                            first_error = Some(error);
-                        }
-                    }
+                        .await?;
+                    slots[index] = Some((
+                        tool_call.clone(),
+                        tool_result,
+                        shared::types::ToolCallTiming {
+                            tool_call_id: tool_call.id.clone(),
+                            started_at: call_started_at,
+                            finished_at: chrono::Utc::now(),
+                        },
+                    ));
                 }
             }
-            return match first_error {
-                Some(error) => Err(error),
-                None => Ok(()),
-            };
-        }
-
-        for (index, tool_call) in admitted_calls {
-            debug!(tool = %tool_call.name, "Executing tool");
-            let call_started_at = chrono::Utc::now();
-            let tool_result = self
-                .execute_tool(
-                    session_id,
-                    channel,
-                    user_id,
-                    tool_call.clone(),
-                    emitter,
-                    bindings,
-                    plan_mode,
-                    false,
-                )
-                .await?;
-            slots[index] = Some((
-                tool_call.clone(),
-                tool_result,
-                shared::types::ToolCallTiming {
-                    tool_call_id: tool_call.id.clone(),
-                    started_at: call_started_at,
-                    finished_at: chrono::Utc::now(),
-                },
-            ));
         }
         Ok(())
     }
 
-    /// The wave width for one response: the operator's
+    /// Whether one invocation may join a wave: its tool's per-invocation
+    /// predicate (which checks the static class too).
+    fn parallel_safe_call(&self, tool_call: &ToolCall) -> bool {
+        self.tools
+            .get(&tool_call.name)
+            .is_some_and(|tool| tool.dispatch_is_parallel_safe(&tool_call.arguments))
+    }
+
+    /// Partition admitted calls into contiguous dispatch batches: consecutive
+    /// parallel-safe calls share a batch; any other call is its own singleton
+    /// batch. Order-preserving.
+    pub(crate) fn partition_parallel_batches(
+        &self,
+        admitted_calls: Vec<(usize, ToolCall)>,
+    ) -> Vec<Vec<(usize, ToolCall)>> {
+        let mut batches: Vec<Vec<(usize, ToolCall)>> = Vec::new();
+        let mut previous_safe = false;
+        for (index, tool_call) in admitted_calls {
+            let safe = self.parallel_safe_call(&tool_call);
+            if safe && previous_safe {
+                if let Some(last) = batches.last_mut() {
+                    last.push((index, tool_call));
+                }
+            } else {
+                batches.push(vec![(index, tool_call)]);
+            }
+            previous_safe = safe;
+        }
+        batches
+    }
+
+    /// The wave width for one contiguous batch: the operator's
     /// `[agent.loop] parallel_tool_call_width`, clamped to
-    /// [`MAX_PARALLEL_TOOL_CALLS_PER_WAVE`] and to the batch size, when every
-    /// call is a `Parallel` non-mutation; 1 (ordered dispatch) otherwise. `1`
+    /// [`MAX_PARALLEL_TOOL_CALLS_PER_WAVE`] and the batch size, when every
+    /// call in the batch is parallel-safe; 1 (ordered dispatch) otherwise. `1`
     /// disables the wave, which is what a scored benchmark cell pins.
-    ///
-    /// `is_mutation` is re-checked rather than trusted from the class: a tool
-    /// that claims `Parallel` while mutating would put a write in a wave with
-    /// reads, and the ordered walk is the safe answer for a contradiction.
-    pub(crate) fn parallel_wave_width(&self, admitted_calls: &[(usize, ToolCall)]) -> usize {
+    pub(crate) fn parallel_wave_width(&self, batch: &[(usize, ToolCall)]) -> usize {
         let configured = self
             .config
             .agent
             .loop_config
             .parallel_tool_call_width
             .clamp(1, MAX_PARALLEL_TOOL_CALLS_PER_WAVE);
-        if configured < 2 || admitted_calls.len() < 2 {
+        if configured < 2 || batch.len() < 2 {
             return 1;
         }
-        for (_, tool_call) in admitted_calls {
-            let Some(tool) = self.tools.get(&tool_call.name) else {
-                return 1;
-            };
-            if tool.concurrency() != tools::ToolConcurrency::Parallel || tool.is_mutation() {
-                return 1;
-            }
+        if batch
+            .iter()
+            .any(|(_, tool_call)| !self.parallel_safe_call(tool_call))
+        {
+            return 1;
         }
-        configured.min(admitted_calls.len())
+        configured.min(batch.len())
     }
 
     /// One label per wave call for the event payload — names, deduplicated, in

@@ -4,13 +4,13 @@ Contributions are not being sought at this stage. Pull requests may go
 unreviewed for long stretches or be closed without a detailed explanation.
 External code contributions are closed for now. Feedback, bug reports, and
 feature suggestions are welcome. Any contribution you do submit is offered
-under the project's [OxAgent Public License 1.0.0](LICENSE), and the
+under the project's [OxAgent Public License 1.1.0](LICENSE), and the
 maintainer is not obligated to accept it.
 
 ## Building from source
 
 For local desktop installers, use the [source install commands](README.md#install-the-desktop-app-from-source).
-For development, install Rust 1.96+, Node.js 24+ with npm, and the
+For development, install Rust 1.96+, Node.js 26+ with npm, and the
 [Tauri prerequisites for your OS](https://v2.tauri.app/start/prerequisites/).
 On Linux, install `libdbus-1-dev` and `pkg-config` (Debian/Ubuntu names) for
 native dependencies and `bubblewrap` for the preferred sandbox backend. The
@@ -76,6 +76,7 @@ bash scripts/check-agents-md-size.sh
 bash scripts/check-comments.sh
 bash scripts/check-architecture.sh --enforce all
 bash scripts/check-deps.sh
+bash scripts/check-notices.sh
 bash scripts/bump-version.sh --check
 ```
 
@@ -84,8 +85,14 @@ bash scripts/bump-version.sh --check
 in `Cargo.lock`; a finding is waived only with a written reason in
 `.cargo/audit.toml`.
 
-The version changes only in the release commit, never in a feature PR; release
-cadence and the 1.0 gate are in
+`scripts/check-notices.sh` needs
+`cargo install cargo-about --version 0.9.2 --locked --features cli`. It renders
+the third-party notices the desktop bundles ship and fails when
+`apps/oxagent-desktop-tauri/src/third-party-notices.txt` is stale, or when the
+generator cannot read a fixture path the tree moved.
+
+Every PR bumps the patch version (`bump-version.sh`), which is the archive's
+build counter; release cadence and the 1.0 gate are in
 [releasing](docs/releasing.md#version-and-release-cadence).
 
 `.github/workflows/ci-min.yml` runs the same pipeline, plus the desktop shell's

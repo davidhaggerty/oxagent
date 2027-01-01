@@ -483,17 +483,19 @@ pub async fn discover_provider_models(
     // endpoint-and-credential pair a run will use. Without this, a plan
     // connection fell into the keyless API-key probe and 401'd — the UI read
     // it as breakage and operators hand-typed models instead.
-    if payload.auth_mode.is_none() {
-        if let Some(connection_id) = payload.connection_id.as_deref() {
-            if let Some(connection) = load_config_snapshot(&state).ok().and_then(|config| {
-                config
-                    .multi_agent
-                    .connections
-                    .get(connection_id.trim())
-                    .cloned()
-            }) {
-                payload.auth_mode = Some(connection.auth_mode);
+    if let Some(connection_id) = payload.connection_id.as_deref() {
+        let config = match load_config_snapshot(&state) {
+            Ok(config) => config,
+            Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        };
+        if let Some(connection) = config.multi_agent.connections.get(connection_id.trim()) {
+            if connection.api_mode == ApiMode::Disabled {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "Connection disabled. Select and save a supported provider before discovery.",
+                );
             }
+            payload.auth_mode.get_or_insert(connection.auth_mode);
         }
     }
     let base_url = payload.base_url.trim();
@@ -1446,7 +1448,7 @@ fn provider_config_payload(state: &TransportState, config: &config::Config) -> s
                 provider.api_mode,
             );
             let thinking_control = runtime::llm_providers::control_shape(thinking_style);
-            let thinking_levels = runtime::llm_providers::control_levels(thinking_style);
+            let thinking_levels = runtime::llm_providers::model_control_levels(thinking_style, &provider.model);
             // The level this endpoint runs on its own when nothing is pinned
             // anywhere, so a control surface names the effective level instead
             // of "whatever the model decides"; null where no vendor documents

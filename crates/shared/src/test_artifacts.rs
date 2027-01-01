@@ -24,6 +24,30 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
+/// A direct child (no shell wrapper) for job deadline and teardown tests.
+pub fn spawn_sleeper(seconds: u64) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep",
+            "-Seconds",
+        ]);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = std::process::Command::new("/bin/sleep");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command.arg(seconds.to_string()).spawn()
+}
+
 /// The one prefix list, shared with `scripts/clean-test-tmp.sh`. Kept as text
 /// so the shell can read the same bytes; parsed once on first use.
 static PREFIX_FILE_CONTENTS: &str = include_str!("../../../scripts/test-artifact-prefixes.txt");
@@ -152,12 +176,10 @@ fn remove_artifact(path: &Path) -> bool {
         // `uncreated_path`, and a workspace another handle still holds open
         // cannot always be removed on every platform. Cleanup is best-effort
         // by design: the sweep owns whatever these leave.
-        Err(error) => {
-            debug_assert!(
-                error.kind() == std::io::ErrorKind::NotFound,
-                "temp artifact {} left behind: {error}",
-                path.display()
-            );
+        Err(_) => {
+            // Cleanup runs from Drop, including mid-unwind on Windows where
+            // open handles or AV scans can lock files: a second panic there
+            // aborts the whole test process and hides the original failure.
             false
         }
     }

@@ -72,7 +72,18 @@ describe("aboutModal — product info + license disclosure", () => {
     const body = document.getElementById("modalContent");
     expect(body.querySelector("a[data-source]").href)
       .toBe("https://github.com/davidhaggerty/oxagent/tree/543e3ac81829");
-    expect(body.textContent).toContain("OxPL-1.0");
+    expect(body.textContent).toContain("OxPL-1.1");
+    expect(body.textContent).toContain("OxAgent Public License 1.1.0");
+    expect(body.textContent).toContain("No Anthropic or Claude: Anthropic, PBC");
+    expect(body.textContent).toContain("Permitted Purposes");
+    expect(body.textContent).toContain("Violations");
+    expect(body.textContent).toContain("Versions");
+    expect(body.querySelector(".about-project-license pre").textContent)
+      .toContain("ClaudeBot");
+    const license = body.querySelector(".about-project-license pre").textContent;
+    expect(license).toContain("route requests to, or otherwise interact with Claude");
+    expect(license).toContain("Protocol and provider independence");
+    expect(license).not.toContain("You may access Claude");
     expect(body.textContent).toContain("without");
     expect(body.querySelector(".about-project-license pre").textContent)
       .toContain("OxAgent Public License");

@@ -37,7 +37,7 @@ import {
   threadJustSettled,
   } from "../state.js";
 import { requestOlderHistory, requestNewerHistory, loadHistoryHead, loadHistoryTail, NEAR_TOP_PX } from "../api.js";
-import { patch, detailsOpenAttr, renderErrorBanner, gatewayDownBanner, themeMark, approvalArgumentsDetails, markCarriedDetailsKey } from "./_internal.js";
+import { patch, invalidatePatch, detailsOpenAttr, renderErrorBanner, gatewayDownBanner, themeMark, approvalArgumentsDetails, markCarriedDetailsKey } from "./_internal.js";
 import { liveToolRow, toolVerbAndTarget, truncateToolOutput, todoCounts, targetChip, toolIdentityMark, toolVerbHtml, diffStatChip, failAffordanceHtml } from "./tool-row.js";
 import { groupToolBlocks, toolGroupIdentity, toolGroupSummary, toolGroupDiffStat, toolGroupFailureCount } from "./tool-group.js";
 import { toolDiffBlock } from "./project.js";
@@ -704,6 +704,7 @@ export function renderTranscript({ full = false } = {}) {
       // whose stale surfaces the lull rebuild exists to discard.
       noteTranscriptPaint(section);
       patchStreamingBubble(bubble);
+      invalidatePatch(section);
       // A mid-stream phase flip (thinking → responding → running <tool>)
       // must reach the composer's run activity strip without widening this
       // paint to the chat scope — the targeted refresh is the whole point.
@@ -729,6 +730,7 @@ export function renderTranscript({ full = false } = {}) {
     ? capturePrependSeam(listEl)
     : null;
   state.pendingHistoryPrepend = false;
+  frozenPaints = new WeakMap();
   patch(section, transcript(), { nodeKey: transcriptNodeKey });
   if (prependSeam) compensatePrependShift(prependSeam);
   hookTranscriptScroll(section);
@@ -3304,6 +3306,44 @@ function stampRowIndex(index, html) {
 let bubbleTailMemo = "";
 let bubbleTailMemoSession = null;
 
+// Keep the row flat: wrappers would change margins, selection and the markup
+// at promotion. Only advance over complete siblings that round-trip exactly
+// to the parser's frozen HTML. Unbalanced raw HTML and normalized markup
+// stay in the mutable suffix. Never use serialized DOM as rendering input.
+let frozenPaints = new WeakMap();
+
+function rememberFrozenBlocks(node, row, frozen, start, end) {
+  let offset = start;
+  while (offset < frozen.length) {
+    const block = end ? end.nextSibling : node.firstChild;
+    if (!block) break;
+    const newline = block.nodeType === 3 && block.nodeValue === "\n";
+    if (!newline && block.nodeType !== 1) break;
+    const html = newline ? "\n" : block.outerHTML;
+    if (!html || !frozen.startsWith(html, offset)) break;
+    offset += html.length;
+    end = block;
+  }
+  if (end && offset === frozen.length) frozenPaints.set(node, { row, end, html: frozen });
+}
+
+function patchLiveRow(node, row, inner) {
+  const previous = frozenPaints.get(node);
+  frozenPaints.delete(node);
+  const frozen = row.kind === "text" && row.streamState?.frozenHtml;
+  if (!frozen || !inner.startsWith(frozen)) {
+    patch(node, inner, { force: true });
+    return;
+  }
+  const reuse = previous?.row === row && previous.end.parentNode === node
+    && frozen.startsWith(previous.html)
+    && (previous.end.nodeType !== 3 || inner[previous.html.length] === "<");
+  const start = reuse ? previous.html.length : 0;
+  const afterChild = reuse ? previous.end : null;
+  patch(node, inner.slice(start), { force: true, afterChild });
+  rememberFrozenBlocks(node, row, frozen, start, afterChild);
+}
+
 /// Patch the live streaming bubble at the narrowest scope the state permits:
 /// a pure delta (text/reasoning append, tail unchanged, row list structurally
 /// intact) repaints ONLY the last row's children, so the per-paint cost is
@@ -3320,10 +3360,11 @@ function patchStreamingBubble(bubble) {
   }
   const rows = s.events || [];
   const tailHtml = streamingTailHtml(s);
+  const rowNodes = bubble.querySelectorAll("[data-rrow]");
   const fastPath = activeStreamStatus(s.status)
     && !s.rowsStructureDirty
     && rows.length > 0
-    && bubble.querySelectorAll("[data-rrow]").length === rows.length
+    && rowNodes.length === rows.length
     && tailHtml === bubbleTailMemo;
   // The bubble paint nests inside the transcript pane's own safePaint meter —
   // this scope isolates what the delta fast path costs vs the section walk,
@@ -3331,7 +3372,8 @@ function patchStreamingBubble(bubble) {
   const started = performance.now();
   try {
     if (!fastPath) {
-      patch(bubble, streamingBubbleContent(s));
+      frozenPaints = new WeakMap();
+      patch(bubble, streamingBubbleContent(s), { force: true });
       bubbleTailMemo = tailHtml;
       s.rowsStructureDirty = false;
       return;
@@ -3343,8 +3385,11 @@ function patchStreamingBubble(bubble) {
     // would be adopted as a child of the live row, leaving the outer
     // <details> summary-less (the browser paints its default "▶ Details"
     // caption over the live label/preview until the next structural paint).
-    const rowNodes = bubble.querySelectorAll("[data-rrow]");
-    patch(rowNodes[rowNodes.length - 1], streamingRowHtml(rows[rows.length - 1], rows.length - 1, s, true, /* innerOnly */ true));
+    const index = rows.length - 1;
+    const row = rows[index];
+    const node = rowNodes[index];
+    const inner = streamingRowHtml(row, index, s, true, /* innerOnly */ true);
+    patchLiveRow(node, row, inner);
   } finally {
     notePaint(fastPath ? "bubble fast path" : "bubble full patch", performance.now() - started);
   }
@@ -3788,14 +3833,14 @@ function messageBubble(message, messageIndex = null, settled = false, runUsage =
   const messageActions = role === "user" && Number.isInteger(messageIndex)
     ? `<div class="message-actions">${messageCopyButton(messageIndex)}${runActive ? "" : `<button type="button" class="message-edit-btn" data-action="edit-message" data-message-index="${messageIndex}">Edit &amp; resend</button>`}</div>`
     : "";
-  // Regenerate: re-sends the last user message so the model produces a fresh
-  // answer. The mechanism is the same `retry-stream` action the failed-run
-  // banner uses — only the affordance differs (a completed answer offers
-  // Regenerate, a failed run offers Retry). Shown only on the newest persisted
-  // assistant message, hidden while any run is active (the resend would 409
-  // against it). Rendered as a refresh icon riding the feedback row right
-  // after the thumbs — one aligned row of message controls, not a stray text
-  // button floating bottom-right.
+  // Regenerate: re-runs the prompt that produced the newest assistant answer
+  // in place (the edit path — `edit_message_index` truncates the stale turn),
+  // so the transcript keeps ONE user bubble and swaps in ONE fresh answer
+  // instead of appending a duplicate exchange. Shown only on the newest
+  // persisted assistant message, hidden while any run is active (the resend
+  // would 409 against it). Rendered as a refresh icon riding the feedback row
+  // right after the thumbs — one aligned row of message controls, not a stray
+  // text button floating bottom-right.
   const regenerate = isAssistant && Number.isInteger(message.id) && Number.isInteger(messageIndex)
     && messageIndex === absoluteHistoryLength() - 1 && !runActive
     ? `<button type="button" class="feedback-thumb message-regenerate-btn" data-action="retry-stream" data-message-index="${messageIndex}" title="Regenerate" aria-label="Regenerate this answer">${icon("refresh")}</button>`

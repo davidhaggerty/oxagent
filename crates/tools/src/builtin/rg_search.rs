@@ -13,8 +13,9 @@ use std::process::{Command, Stdio};
 
 use shared::workspace::{is_build_artifact_dir, BUILD_ARTIFACT_DIRS};
 
-use super::relative_path_from_workspace;
-use super::workspace::{trimmed_search_line, WorkspaceSearchMatch, MAX_FILE_BYTES};
+use super::workspace::{
+    relative_display, trimmed_search_line, WorkspaceSearchMatch, MAX_FILE_BYTES,
+};
 
 /// Where a usable ripgrep may live. The bare name resolves against the
 /// gateway process's PATH; the absolute candidates cover the Homebrew
@@ -249,9 +250,7 @@ fn workspace_relative(workspace: &Path, root: &Path, raw: &str) -> String {
     } else {
         root.join(raw_path)
     };
-    relative_path_from_workspace(workspace, &absolute)
-        .display()
-        .to_string()
+    relative_display(workspace, &absolute)
 }
 
 #[cfg(test)]

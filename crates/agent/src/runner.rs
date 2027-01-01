@@ -81,9 +81,9 @@ use support::{
     render_pressure_nudge, render_wave_note_injection, repair_interrupted_tool_results,
     result_is_spool_read, row_tool_output_cap, tool_call_fingerprint, tool_call_target_path,
     tool_failure_fingerprint, tool_result_audio_message, tool_result_content,
-    tool_result_screenshot_message, truncate_tool_output, workspace_action_expected,
-    PressureNudgeNumbers, MAX_ONDEMAND_INSTRUCTION_FILES, MAX_ONDEMAND_PER_BOUNDARY,
-    TRUNCATION_PRESSURE_THRESHOLD,
+    tool_result_screenshot_message, tool_results_have_audio, truncate_tool_output,
+    workspace_action_expected, PressureNudgeNumbers, MAX_ONDEMAND_INSTRUCTION_FILES,
+    MAX_ONDEMAND_PER_BOUNDARY, TRUNCATION_PRESSURE_THRESHOLD,
 };
 
 /// Which audit write a persist performs. Mid-run checkpoints upsert only the
@@ -132,8 +132,8 @@ pub const GRUG_CORE_TOOL_NAMES: &[&str] = &["grug_agent"];
 /// thing the model ever sees — and Tier B delivers the full text only with
 /// the tool's first result, which never fires when the model never calls the
 /// tool (the cold-start: armed surface, zero delegation). `grug_agent` is the
-/// pill session's delegation face — its contract also routes 3+ independent
-/// chunks to `swarm_spawn` and documents the `background: true` detach;
+/// pill session's delegation face — its contract also routes two or more
+/// independent chunks to `swarm_spawn` and documents the `background: true` detach;
 /// `swarm_apply` rides along at half a kilobyte. `swarm_spawn` deliberately
 /// stays distilled: its full prose is ~3.2 KB, and a launched wave reads the
 /// contract from the planner brief, not the wire. Members must stay inside
@@ -602,11 +602,13 @@ pub(crate) fn discover_suite_files(workspace: &std::path::Path) -> Vec<String> {
 /// write still reports its path) from a real edit.
 pub(crate) fn counts_as_source_edit(path: &str) -> bool {
     let candidate = std::path::Path::new(path);
-    if candidate.is_absolute()
-        || candidate
-            .components()
-            .any(|component| component == std::path::Component::ParentDir)
-    {
+    use std::path::Component;
+    if candidate.components().any(|component| {
+        matches!(
+            component,
+            Component::Prefix(_) | Component::RootDir | Component::ParentDir
+        )
+    }) {
         return false;
     }
     !is_testish_path(path) && !shared::workspace_state::is_harness_artifact_path(path)
@@ -860,11 +862,7 @@ fn discover_rust_inline_suites(workspace: &std::path::Path, suites: &mut Vec<Str
                 continue;
             };
             if content.contains("#[cfg(test)]") || content.contains("#[test]") {
-                let rel = path
-                    .strip_prefix(workspace)
-                    .unwrap_or(&path)
-                    .to_string_lossy()
-                    .into_owned();
+                let rel = crate::context::relative_display(workspace, &path);
                 if !suites.contains(&rel) {
                     suites.push(rel);
                 }
@@ -2039,6 +2037,7 @@ impl Agent {
                 .and_then(|bindings| bindings.swarm.as_ref())
             {
                 loop_overrides.delegation_roster = swarm.run_context().worker_profiles.clone();
+                loop_overrides.delegation_worker_slots = swarm.run_context().worker_count;
             }
         }
         // Plan mode is read from the loop overrides but tracked as a mutable
@@ -2247,7 +2246,7 @@ impl Agent {
                 OxLoopEvent::new(
                     "oxloop.tools.vision_only",
                     None,
-                    "Run is a pure-vision image turn: the tool surface is withheld (agent.allow_tools_on_image_turns = false)"
+                    "Run is a pure-vision image turn: the tool surface is withheld (this benchmark task's allow_tools_on_image_turns is off)"
                         .to_string(),
                 ),
             )
@@ -2338,17 +2337,18 @@ impl Agent {
             // Budget checkpoints: a run that learns its ceiling only when it
             // dies spends its last turns the way it spent its first. Two notes
             // ride the tail once each — as the run enters its last third, and
-            // again in the last handful of turns — placed immediately before the
-            // current user message (the task anchor's slot, so the cached prefix
-            // never shifts). Never posture-gated: the budget and its reconcile
-            // turn outrank the nudge dials.
+            // again in the last handful of turns — appended after the live
+            // tool group so they never split an assistant's tool calls from
+            // their results (a strict OpenAI-compatible provider rejects the
+            // whole request when a non-tool row lands inside the group) and
+            // the cached prefix never shifts. Never posture-gated: the budget
+            // and its reconcile turn outrank the nudge dials.
             if let Some(note) = budget_checkpoint_note(&budget, &mut budget_notes) {
                 emitter.emit(AgentActivity::Status {
                     phase: "budget".to_string(),
                     message: note.clone(),
                 });
-                let insert_at = llm_messages.len().saturating_sub(1);
-                llm_messages.insert(insert_at, ChatMessage::text("system", note));
+                llm_messages.push(ChatMessage::text("system", note));
             }
             let prepared = {
                 let mut iteration_context = IterationContext {
@@ -2674,8 +2674,36 @@ impl Agent {
                     inspection_grace_started,
                     posture: loop_overrides.loop_posture,
                 };
-                self.process_tool_branch(&mut branch_context, tool_calls, response)
-                    .await?;
+                if let Err(error) = self
+                    .process_tool_branch(&mut branch_context, tool_calls, response)
+                    .await
+                {
+                    // A cancel that lands mid-tool-call surfaces here as the
+                    // tool's own error ("Run cancelled during the … tool
+                    // call"). Finalize that cancel instead of propagating the
+                    // error: an error return skips every terminal site, and
+                    // the active-run guard's drop then writes the durable row
+                    // as `interrupted (await-point drop)` while a swarm child
+                    // stopped by `swarm_steer stop` lands `failed`, not
+                    // `cancelled`.
+                    let cancelled = cancellation.load(Ordering::SeqCst)
+                        || request
+                            .bindings
+                            .as_ref()
+                            .is_some_and(|bindings| bindings.cancellation.is_cancelled());
+                    if !cancelled {
+                        return Err(error);
+                    }
+                    self.finalize_cancelled_run(
+                        &request,
+                        &mut trajectory,
+                        &mut final_response,
+                        &emitter,
+                        "Run cancelled during tool execution".to_string(),
+                    )
+                    .await;
+                    break;
+                }
                 continue;
             }
 

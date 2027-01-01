@@ -25,8 +25,8 @@ test("public links, repository metadata, source offers and updater use the publi
   assert.equal(`${landing.match(/const owner = '([^']+)'/)?.[1]}/${landing.match(/const repo = '([^']+)'/)?.[1]}`, slug);
 });
 
-test("desktop and CLI installers resolve assets on the public mirror", () => {
-  for (const name of ["install", "install-cli"]) {
+test("the desktop installer resolves assets on the public mirror", () => {
+  for (const name of ["install"]) {
     assert.equal(read(`./${name}.sh`).match(/^REPO="([^"]+)"/m)?.[1], slug);
     assert.equal(read(`./${name}.ps1`).match(/^\$Repo\s*=\s*"([^"]+)"/m)?.[1], slug);
   }

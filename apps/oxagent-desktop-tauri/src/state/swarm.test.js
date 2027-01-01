@@ -31,7 +31,7 @@ beforeEach(() => {
     // return empty-but-valid JSON so the loaders don't throw.
     return Promise.resolve({ status: 200, body: "{}" });
   });
-  state.swarm = null;
+  state.swarms.clear();
   state.swarmEnabled = {};
   state.agentsMode = {};
   state.pickerAuto = {};
@@ -371,6 +371,32 @@ describe("swarm activity reducer (child approvals + tools)", () => {
     return { swarm, activity: act };
   }
 
+  it("does not repaint or persist unchanged tools on launched-worker text", async () => {
+    const { handleSwarmEvent } = await import("./swarm.js");
+    const { isRunSnapshotPollArmed } = await import("./poller.js");
+    const { setRenderCallback } = await import("./render-scheduling.js");
+    vi.useFakeTimers();
+    const paints = vi.fn();
+    setRenderCallback(paints);
+    state.swarm = { ...swarmWithChild(), swarmRunId: "text-run" };
+    const ref = { wave_index: 1, child_index: 1 };
+    try {
+      for (const type of ["reasoning_delta", "content_delta"]) {
+        handleSwarmEvent({ type: "activity", payload: activity(ref, { type, delta: "hi" }) });
+      }
+      vi.advanceTimersByTime(600);
+      expect(isRunSnapshotPollArmed("s1", "text-run")).toBe(true);
+      expect(state.swarm.seq).toBe(0);
+      expect(paints).not.toHaveBeenCalled();
+      expect(invokeMock).not.toHaveBeenCalled();
+    } finally {
+      state.swarm = null;
+      vi.advanceTimersByTime(3000);
+      vi.useRealTimers();
+      setRenderCallback(null);
+    }
+  });
+
   it("routes tool_started/tool_completed to the matching child card", async () => {
     const { handleSwarmEvent } = await import("./swarm.js");
     state.swarm = swarmWithChild();
@@ -686,6 +712,42 @@ describe("snapshot hydration — lost-SSE recovery (R27)", () => {
     expect(s.waves["1"].children).toHaveLength(1);
   });
 
+  it("settles a live card from a terminal snapshot status (missed terminal frame)", async () => {
+    const { hydrateChildrenFromSnapshot } = await import("./swarm.js");
+    const s = {
+      sessionId: "s1",
+      status: "running",
+      goal: "g",
+      waves: {
+        "1": {
+          waveIndex: 1,
+          size: 3,
+          children: [
+            {
+              childIndex: 1, specialist: "a", taskPreview: "t1", phase: "started",
+              childSessionId: "c1", activeTool: { toolCallId: "x", name: "read", summary: "read a file" },
+            },
+            { childIndex: 2, specialist: "b", taskPreview: "t2", phase: "completed", childSessionId: "c2" },
+            { childIndex: 3, specialist: "c", taskPreview: "t3", phase: "started", childSessionId: "c3" },
+          ],
+        },
+      },
+      seq: 0,
+    };
+    hydrateChildrenFromSnapshot(s, [
+      { child_index: 1, wave_index: 1, status: "completed", child_session_id: "c1" },
+      // A still-live snapshot status never downgrades a settled card.
+      { child_index: 2, wave_index: 1, status: "started", child_session_id: "c2" },
+      // A started snapshot leaves a live card live.
+      { child_index: 3, wave_index: 1, status: "started", child_session_id: "c3" },
+    ]);
+    const [first, second, third] = s.waves["1"].children;
+    expect(first.phase).toBe("completed");
+    expect(first.activeTool).toBeNull();
+    expect(second.phase).toBe("completed");
+    expect(third.phase).toBe("started");
+  });
+
   it("clears nothing when the snapshot reports no pending approval (resolved elsewhere)", async () => {
     const { hydrateChildrenFromSnapshot } = await import("./swarm.js");
     const s = emptyWavesState();
@@ -967,6 +1029,7 @@ describe("swarmWorkerCount — clamped to the gateway's live bounds", () => {
   beforeEach(() => {
     state.swarmConfig = null;
     state.swarmWorkerCounts = {};
+    state.grugRosters = {};
   });
 
   it("clamps a stale stored count down to the live max_workers", async () => {
@@ -978,11 +1041,11 @@ describe("swarmWorkerCount — clamped to the gateway's live bounds", () => {
     expect(swarmWorkerCount("s1")).toBe(12);
   });
 
-  it("clamps a stored count below 2 up to the minimum", async () => {
+  it("keeps an explicit stored 1 (the single-child swarm the gateway accepts)", async () => {
     const { swarmWorkerCount } = await import("./swarm.js");
     state.swarmConfig = { max_workers: 12, default_workers: 4 };
     state.swarmWorkerCounts = { s1: 1 };
-    expect(swarmWorkerCount("s1")).toBe(2);
+    expect(swarmWorkerCount("s1")).toBe(1);
   });
 
   it("keeps in-range stored counts as-is", async () => {
@@ -990,6 +1053,13 @@ describe("swarmWorkerCount — clamped to the gateway's live bounds", () => {
     state.swarmConfig = { max_workers: 12, default_workers: 4 };
     state.swarmWorkerCounts = { s1: 5 };
     expect(swarmWorkerCount("s1")).toBe(5);
+  });
+
+  it("persists an explicit count above 1000 within the gateway ceiling", async () => {
+    const { setSwarmWorkerCount, swarmWorkerCount } = await import("./swarm.js");
+    state.swarmConfig = { max_workers: 2048, default_workers: 3 };
+    setSwarmWorkerCount(1500, "s1");
+    expect(swarmWorkerCount("s1")).toBe(1500);
   });
 
   it("falls back to the built-in 64 cap before the settings load", async () => {
@@ -1024,6 +1094,19 @@ describe("swarmWorkerCount — clamped to the gateway's live bounds", () => {
     state.swarmWorkerCounts = { s1: 5 };
     expect(swarmWorkerCount("s1")).toBe(5);
   });
+
+  it("prefers the server roster's worker_count once it is hydrated", async () => {
+    // The server roster is what delegated waves read; the stored local count
+    // is only a cache and must not outrank it.
+    const { swarmWorkerCount } = await import("./swarm.js");
+    state.swarmConfig = { max_workers: 12, default_workers: 8 };
+    state.swarmWorkerCounts = { s1: 5 };
+    state.grugRosters = { s1: { roster: { worker_count: 9 } } };
+    expect(swarmWorkerCount("s1")).toBe(9);
+    // No server count → the stored local count still drives the knob.
+    state.grugRosters = { s1: { roster: {} } };
+    expect(swarmWorkerCount("s1")).toBe(5);
+  });
 });
 
 describe("refreshWaveBoard — the operator's read side of the wave board", () => {
@@ -1032,6 +1115,7 @@ describe("refreshWaveBoard — the operator's read side of the wave board", () =
   it("folds fetched waves into s.board and bumps the render seq", async () => {
     const { refreshWaveBoard } = await import("./swarm.js");
     const s = { sessionId: "s1", board: null, seq: 0 };
+    state.swarm = s;
     invokeMock.mockImplementation((cmd, opts) => {
       if (cmd === "gateway_request" && opts?.path?.endsWith("/swarm/board")) {
         return Promise.resolve(boardBody([
@@ -1052,6 +1136,7 @@ describe("refreshWaveBoard — the operator's read side of the wave board", () =
   it("keeps an empty board a valid state and re-renders only on change", async () => {
     const { refreshWaveBoard } = await import("./swarm.js");
     const s = { sessionId: "s1", board: null, seq: 0 };
+    state.swarm = s;
     invokeMock.mockImplementation(() => Promise.resolve(boardBody([])));
     await refreshWaveBoard(s);
     // No wave live: empty array, one render (null → [] is a change).
@@ -1108,8 +1193,31 @@ describe("run poll silence lease — the Wave channel feed survives long swarms"
     vi.useRealTimers();
   });
 
-  it("keeps polling past 10 minutes while observable state keeps changing", async () => {
-    // The old absolute cap killed the loop at 10 min regardless; the lease
+  it("finalizes an interrupted snapshot as interrupted, not completed", async () => {
+    // A gateway restart marks the run interrupted (recovery.rs) — that must
+    // survive into the summary instead of rendering "Swarm completed".
+    await armWithMocks(
+      () => ({ status: "interrupted", children: [], result: { error: "Gateway restarted while the run was active" } }),
+      () => [],
+    );
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(state.swarm.status).toBe("interrupted");
+    expect(state.swarm.error).toMatch(/Gateway restarted/);
+  });
+
+  it("keeps polling a paused run instead of finalizing it", async () => {
+    // Supervisor paused is non-terminal — the operator can resume the run, so
+    // the snapshot must not settle it as a finished swarm.
+    await armWithMocks(() => ({ status: "paused", children: [] }), () => []);
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(state.swarm.status).toBe("running");
+    const fetches = snapshotFetches();
+    expect(fetches).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(snapshotFetches()).toBeGreaterThan(fetches);
+  });
+
+  it("keeps polling past 10 minutes while observable state keeps changing", async () => {    // The old absolute cap killed the loop at 10 min regardless; the lease
     // renews on change, so a legitimately long swarm keeps its feed.
     let phase = "started";
     // The board note is the ONLY in-fingerprint renewal in this fixture, so its
@@ -1542,7 +1650,7 @@ describe("swarm render coalescing (desktop-perf F-DP-14)", () => {
   // equality checks below hold the "exactly once" line. Settle windows span
   // ≥2 minimum-spacing beats so a per-event drip still lands inside them and
   // fails the equality.
-  const SWARM_RENDER_MIN_MS = 100;
+  const SWARM_RENDER_MIN_MS = 32;
   const SETTLE_MS = SWARM_RENDER_MIN_MS * 2 + 50;
   const waitForPaints = async (paints, count, boundMs = 4000) => {
     const deadline = Date.now() + boundMs;
@@ -1563,7 +1671,7 @@ describe("swarm render coalescing (desktop-perf F-DP-14)", () => {
     await new Promise((resolve) => setTimeout(resolve, SWARM_RENDER_MIN_MS * 4));
     const paints = vi.fn();
     setRenderCallback(paints);
-    state.swarm = { sessionId: "s1", seq: 0 };
+    state.swarm = { sessionId: "s1", status: "running", seq: 0 };
     try {
       // A hot activity burst — one wave event per child tool call. Before the
       // fold every event stacked its own rAF (its own full render).
@@ -1594,7 +1702,7 @@ describe("swarm render coalescing (desktop-perf F-DP-14)", () => {
     const { setRenderCallback } = await import("../state/render-scheduling.js");
     const { handleSwarmEvent } = await import("./swarm.js");
     setRenderCallback(() => {});
-    state.swarm = { sessionId: "s1", seq: 0 };
+    state.swarm = { sessionId: "s1", status: "running", seq: 0 };
     try {
       // Arm and fire a beat at fake-clock now ≈ 11 minutes ahead of real
       // time — the same skew the time-faking lease tests leave behind.
@@ -1606,11 +1714,116 @@ describe("swarm render coalescing (desktop-perf F-DP-14)", () => {
       const paints = vi.fn();
       setRenderCallback(paints);
       handleSwarmEvent({ type: "progress", payload: {} });
-      // One spacing horizon is 100ms; the bound only outlasts it.
+      // One spacing horizon is 32ms; the bound only outlasts it.
       await waitForPaints(paints, 1, 1000);
     } finally {
       vi.useRealTimers();
       setRenderCallback(() => {});
     }
   });
+});
+
+describe("swarm callback ownership", () => {
+  function accept(post, id) {
+    post({ status: 202, body: JSON.stringify({ swarm_run_id: id }) });
+  }
+
+  it("settles out-of-order launches on their own channels", async () => {
+    const { launchSwarm, swarmForSession } = await import("./swarm.js");
+    const first = launchSwarm("first");
+    const firstPost = resolveSwarmPost;
+    state.selectedSessionId = "s2";
+    const second = launchSwarm("second");
+    accept(resolveSwarmPost, "b");
+    await second;
+    const secondChannel = channel;
+    state.drafts.s2 = "next";
+    accept(firstPost, "a");
+    await first;
+    channel.onmessage({ type: "progress", payload: progress() });
+    channel.onmessage({ type: "completed", payload: { status: "failed" } });
+    expect(swarmForSession("s2")).toMatchObject({ status: "running", waves: {} });
+    expect(swarmForSession("s1")).toMatchObject({ status: "failed", swarmRunId: "a" });
+    secondChannel.onmessage({ type: "completed", payload: { status: "completed" } });
+    expect(swarmForSession("s2").status).toBe("completed");
+    expect(state.drafts.s2).toBe("next");
+  });
+
+  it("ignores a retired channel after relaunch", async () => {
+    const { launchSwarm, cancelSwarm } = await import("./swarm.js");
+    const first = launchSwarm("first");
+    accept(resolveSwarmPost, "old");
+    await first;
+    const retired = channel;
+    emit({ type: "completed", payload: { status: "completed" } });
+    const second = launchSwarm("second");
+    accept(resolveSwarmPost, "current");
+    await second;
+    retired.onmessage({ type: "completed", payload: { status: "failed" } });
+    expect(state.swarm.status).toBe("running");
+    await cancelSwarm();
+    expect(invokeMock).toHaveBeenCalledWith("gateway_request", expect.objectContaining({
+      path: "/api/v1/sessions/s1/swarm/runs/current/cancel",
+    }));
+  });
+});
+
+it("does not finalize a replacement from an outstanding snapshot", async () => {
+  const { armRunPoll } = await import("./swarm.js");
+  vi.useFakeTimers();
+  try {
+    let reply;
+    invokeMock.mockImplementation((cmd, opts) => {
+      if (opts.path.endsWith("/runs/late")) return new Promise(resolve => { reply = resolve; });
+      return Promise.resolve({ status: 200, body: "{}" });
+    });
+    state.swarm = { sessionId: "s1", swarmRunId: "late", status: "running", waves: {} };
+    armRunPoll("s1", "late");
+    await vi.advanceTimersByTimeAsync(3000);
+    state.swarm = { sessionId: "s1", swarmRunId: "new", status: "running", waves: {} };
+    reply({ status: 200, body: JSON.stringify({ status: "failed" }) });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(state.swarm.status).toBe("running");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("persists a background child's activity only to its own run", async () => {
+  const { launchSwarm, clearSwarm } = await import("./swarm.js");
+  vi.useFakeTimers();
+  try {
+    const pending = launchSwarm("first");
+    resolveSwarmPost({ status: 202, body: JSON.stringify({ swarm_run_id: "background" }) });
+    await pending;
+    state.selectedSessionId = "s2";
+    state.swarm = { sessionId: "s2", swarmRunId: "front", status: "running", waves: {} };
+    emit({ type: "progress", payload: progress() });
+    emit({ type: "activity", payload: {
+      swarm: { wave_index: 1, child_index: 1 },
+      activity: { type: "tool_started", tool_call_id: "t", tool_name: "read" },
+    } });
+    await vi.advanceTimersByTimeAsync(550);
+    const writes = invokeMock.mock.calls.filter(([, opts]) => opts.method === "PATCH");
+    expect(writes.map(([, opts]) => opts.path)).toEqual([
+      "/api/v1/sessions/s1/swarm/runs/background/children/1/activity",
+    ]);
+    expect(state.swarm.waves).toEqual({});
+  } finally {
+    clearSwarm("s1");
+    clearSwarm("s2");
+    await vi.advanceTimersByTimeAsync(3000);
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a late cancellation failure off the newly selected thread", async () => {
+  const { cancelSwarm } = await import("./swarm.js");
+  state.swarm = { sessionId: "s1", swarmRunId: "a", status: "running" };
+  invokeMock.mockResolvedValueOnce({ status: 409, body: JSON.stringify({ error: "cannot cancel" }) });
+  const pending = cancelSwarm();
+  state.selectedSessionId = "s2";
+  state.error = "second thread";
+  await pending;
+  expect(state.error).toBe("second thread");
 });

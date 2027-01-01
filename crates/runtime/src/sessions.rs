@@ -780,6 +780,9 @@ pub(crate) async fn set_session_grug_roster(
             if let Some(full_access_children) = next.full_access_children {
                 merged.full_access_children = Some(full_access_children);
             }
+            if let Some(worker_count) = next.worker_count {
+                merged.worker_count = Some(worker_count);
+            }
         }
     }
     memory

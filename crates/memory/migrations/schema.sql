@@ -1,5 +1,5 @@
 -- OxAgent SQLite Schema — Single authoritative definition
--- Version: 103 (keep in sync with SQLITE_SCHEMA_VERSION and the final
+-- Version: 107 (keep in sync with SQLITE_SCHEMA_VERSION and the final
 -- schema_migrations stamp below)
 -- Keep this as the authoritative fresh schema. When a schema change lands that
 -- an existing database can survive (non-destructive: add/rename column, rewrite
@@ -677,6 +677,15 @@ CREATE TABLE IF NOT EXISTS benchmarks (
     updated_at TEXT NOT NULL
 );
 
+-- A shipped template is installed once per profile. The marker is stamped
+-- whether the definition was created or already existed, so a definition the
+-- operator later deletes is not resurrected on the next start, while a newly
+-- shipped template id is still installed by a new binary.
+CREATE TABLE IF NOT EXISTS benchmark_template_installs (
+    template_id TEXT PRIMARY KEY,
+    installed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS benchmark_tasks (
     task_id TEXT PRIMARY KEY,
     benchmark_id TEXT NOT NULL REFERENCES benchmarks(benchmark_id) ON DELETE CASCADE,
@@ -916,7 +925,7 @@ CREATE TABLE IF NOT EXISTS swarm_children (
     specialist TEXT NOT NULL DEFAULT '',
     task TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'started'
-        CHECK (status IN ('started', 'completed', 'failed')),
+        CHECK (status IN ('started', 'completed', 'failed', 'max_iterations', 'cancelled')),
     artifact_ref TEXT,
     artifact_commit TEXT,
     integration_state TEXT NOT NULL DEFAULT 'pending_review'
@@ -1006,7 +1015,7 @@ CREATE TABLE IF NOT EXISTS provider_connections (
     api_key_ref TEXT,
     provider_type TEXT CHECK (provider_type IN ('local', 'cloud', 'hybrid')),
     api_mode TEXT NOT NULL DEFAULT 'chat_completions'
-        CHECK (api_mode IN ('chat_completions', 'responses', 'messages')),
+        CHECK (api_mode IN ('chat_completions', 'responses', 'disabled')),
     -- How the connection authenticates: 'api_key' (the default — one shared
     -- API-key secret) or 'chatgpt_subscription' (the connection IS the
     -- ChatGPT-plan sign-in: no key, the pinned public API root, and every
@@ -1024,7 +1033,7 @@ CREATE TABLE IF NOT EXISTS provider_connections (
     thinking_style TEXT CHECK (thinking_style IS NULL OR thinking_style IN
         ('glm_toggle', 'glm_effort', 'qwen_toggle', 'deepseek_thinking',
          'numeric_effort', 'deepseek_model', 'openrouter_effort', 'effort',
-         'messages_budget', 'none')),
+         'responses_effort', 'none')),
     secret_configured INTEGER NOT NULL DEFAULT 0 CHECK (secret_configured IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -1049,7 +1058,7 @@ CREATE TABLE IF NOT EXISTS provider_profiles (
     max_retries INTEGER NOT NULL DEFAULT 3,
     provider_type TEXT CHECK (provider_type IN ('local', 'cloud', 'hybrid')),
     api_mode TEXT NOT NULL DEFAULT 'chat_completions'
-        CHECK (api_mode IN ('chat_completions', 'responses', 'messages')),
+        CHECK (api_mode IN ('chat_completions', 'responses', 'disabled')),
     -- How the profile authenticates: 'api_key' resolves an API-key secret
     -- (the default, unchanged behavior); 'chatgpt_subscription' rides the
     -- ChatGPT-plan Responses route with the sign-in credential store and
@@ -1069,7 +1078,7 @@ CREATE TABLE IF NOT EXISTS provider_profiles (
     thinking_style TEXT CHECK (thinking_style IS NULL OR thinking_style IN
         ('glm_toggle', 'glm_effort', 'qwen_toggle', 'deepseek_thinking',
          'numeric_effort', 'deepseek_model', 'openrouter_effort', 'effort',
-         'messages_budget', 'none')),
+         'responses_effort', 'none')),
     secret_configured INTEGER NOT NULL DEFAULT 0 CHECK (secret_configured IN (0, 1)),
     -- Behavior
     max_iterations INTEGER NOT NULL DEFAULT 64,
@@ -1415,4 +1424,4 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_device
     ON push_subscriptions(device_id);
 
-INSERT OR REPLACE INTO schema_migrations (version) VALUES (103);
+INSERT OR REPLACE INTO schema_migrations (version) VALUES (107);

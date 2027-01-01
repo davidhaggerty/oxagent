@@ -447,11 +447,18 @@ impl BenchmarkControlBroker for Broker {
             });
         }
         for status in statuses {
-            let role = self
-                .config
-                .multi_agent
-                .agents
-                .get(&status.id)
+            let profile = self.config.multi_agent.agents.get(&status.id);
+            // An archived profile is a retired model: it is not OFFERED as a run
+            // target (the composer picker, swarm roster, and run wizard all skip
+            // it), so this roster — the desktop `/benchmarks/targets` route and
+            // the model-facing `benchmark_control` tool — must skip it too.
+            // Resolution is untouched: a stored target list or an explicit id
+            // still runs, the same visibility-not-revocation contract archiving
+            // holds everywhere else.
+            if profile.is_some_and(|agent| agent.archived) {
+                continue;
+            }
+            let role = profile
                 .map(|agent| role_str(agent.role).to_string())
                 .unwrap_or_default();
             targets.push(BenchmarkTargetInfo {

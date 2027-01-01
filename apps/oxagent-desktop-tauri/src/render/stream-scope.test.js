@@ -10,7 +10,9 @@ import { state, chat, invokeMock } from "../test/_harness.js";
 import { setRenderCallback, setChatRenderCallback, setTranscriptRenderCallback } from "../state.js";
 import { renderChat } from "../render/chat.js";
 
-beforeEach(() => {
+beforeEach(async () => {
+  const { resetStreamRenderForTest } = await import("../state/streaming.js");
+  resetStreamRenderForTest();
   invokeMock.mockReset();
   invokeMock.mockImplementation(() => Promise.resolve("{}"));
   state.selectedSessionId = "s1";
@@ -21,7 +23,9 @@ beforeEach(() => {
   state.viewMode = "chat";
 });
 
-afterEach(() => {
+afterEach(async () => {
+  const { resetStreamRenderForTest } = await import("../state/streaming.js");
+  resetStreamRenderForTest();
   vi.useRealTimers();
 });
 
@@ -35,7 +39,7 @@ const envelope = (sequence, activity) => ({
 
 describe("high-frequency activities paint at the narrowest scope", () => {
   it("context_pressure and status never re-diff the sidebar/footer/inspector", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
     const { freshStreamingState, applyStreamActivityPayload } = await import("../state/streaming.js");
     const full = vi.fn();
     const chatPane = vi.fn();
@@ -67,7 +71,7 @@ describe("high-frequency activities paint at the narrowest scope", () => {
   });
 
   it("tool cells keep the full render only while the Progress HUD float is open", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
     const { freshStreamingState, applyStreamActivityPayload } = await import("../state/streaming.js");
     const full = vi.fn();
     const chatPane = vi.fn();
@@ -98,7 +102,7 @@ describe("high-frequency activities paint at the narrowest scope", () => {
   });
 
   it("an open side panel on a non-live tab does not upgrade tool cells", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
     const { freshStreamingState, applyStreamActivityPayload } = await import("../state/streaming.js");
     const full = vi.fn();
     const chatPane = vi.fn();
@@ -117,7 +121,7 @@ describe("high-frequency activities paint at the narrowest scope", () => {
   });
 
   it("todos_updated paints chat-scoped while the Progress HUD stays closed", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
     const { freshStreamingState, applyStreamActivityPayload } = await import("../state/streaming.js");
     const full = vi.fn();
     const chatPane = vi.fn();
@@ -142,7 +146,7 @@ describe("high-frequency activities paint at the narrowest scope", () => {
   });
 
   it("todos_updated escalates to the full render while the Progress HUD is open", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
     const { freshStreamingState, applyStreamActivityPayload } = await import("../state/streaming.js");
     const full = vi.fn();
     const chatPane = vi.fn();
@@ -169,7 +173,7 @@ describe("high-frequency activities paint at the narrowest scope", () => {
   });
 
   it("usage_captured paints transcript-scoped (the run-cost line is in the bubble)", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
     const { freshStreamingState, applyStreamActivityPayload } = await import("../state/streaming.js");
     const full = vi.fn();
     const chatPane = vi.fn();
@@ -198,7 +202,7 @@ describe("high-frequency activities paint at the narrowest scope", () => {
   });
 
   it("a scope never downgrades: a delta while a chat paint is pending is covered", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
     const { freshStreamingState, applyStreamActivityPayload } = await import("../state/streaming.js");
     const full = vi.fn();
     const chatPane = vi.fn();
@@ -275,5 +279,48 @@ describe("one-paint finalize", () => {
     // gone and it never rendered the text twice on the way out.
     renderChat();
     expect((chat.innerHTML.match(/final answer/g) || []).length).toBe(0);
+  });
+});
+
+describe("the paint floor is 30 fps for every stream scope", () => {
+  it("a continuous delta stream paints the transcript at least 30 times a second", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
+    const { freshStreamingState, applyStreamActivityPayload } = await import("../state/streaming.js");
+    const transcript = vi.fn();
+    setRenderCallback(vi.fn());
+    setChatRenderCallback(vi.fn());
+    setTranscriptRenderCallback(transcript);
+
+    const s = freshStreamingState("s1");
+    state.streaming = s;
+    let seq = 0;
+    // One delta per animation frame for one second (60 frames).
+    for (let i = 0; i < 60; i++) {
+      applyStreamActivityPayload(s, envelope(++seq, {
+        type: "content_delta", delta: "x", accumulated: "x".repeat(i + 1),
+      }));
+      vi.advanceTimersByTime(16);
+    }
+    expect(transcript.mock.calls.length).toBeGreaterThanOrEqual(30);
+  });
+
+  it("a continuous chat-scope stream paints the chat rung at least 30 times a second", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "Date"] });
+    const { freshStreamingState, applyStreamActivityPayload } = await import("../state/streaming.js");
+    const chatPane = vi.fn();
+    setRenderCallback(vi.fn());
+    setChatRenderCallback(chatPane);
+    setTranscriptRenderCallback(vi.fn());
+
+    const s = freshStreamingState("s1");
+    state.streaming = s;
+    let seq = 0;
+    for (let i = 0; i < 60; i++) {
+      applyStreamActivityPayload(s, envelope(++seq, {
+        type: "status", message: `step ${i}`,
+      }));
+      vi.advanceTimersByTime(16);
+    }
+    expect(chatPane.mock.calls.length).toBeGreaterThanOrEqual(30);
   });
 });

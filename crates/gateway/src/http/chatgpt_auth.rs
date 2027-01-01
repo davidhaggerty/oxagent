@@ -24,7 +24,8 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use runtime::llm_providers::subscription::{
     begin, bind_callback, exchange, wait_for_callback, CallbackParams, CredentialRecord,
-    CredentialStore, PendingAuthorization, CALLBACK_WAIT_SECONDS,
+    CredentialStore, ExchangeOutcome, PendingAuthorization, SavedRegistration,
+    CALLBACK_WAIT_SECONDS,
 };
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -35,6 +36,7 @@ use tokio::sync::Mutex;
 struct FlowOutcome {
     account: Option<String>,
     error: Option<String>,
+    retry_client_id: Option<String>,
 }
 
 struct InFlightFlow {
@@ -134,35 +136,64 @@ pub(crate) async fn start_chatgpt_auth(
         Ok(store) => store,
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
+    let mut flows = state.chatgpt_auth.in_flight.lock().await;
+    let host_id = match store.load_or_create_host_id() {
+        Ok(id) => id,
+        Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    };
     let existing = match store.load() {
         Ok(existing) => existing,
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
-    let (client_id, id_token_hint) = existing
+    let registration = match store.registration(&host_id, existing.as_ref()) {
+        Ok(registration) => registration,
+        Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    };
+    let active = existing
         .as_ref()
-        .map(|record| (Some(record.client_id.clone()), record.id_token.clone()))
-        .unwrap_or((None, None));
+        .filter(|record| record.ext_agent_host_id == host_id);
+    let mut client_id = active
+        .map(|record| record.client_id.clone())
+        .or_else(|| registration.as_ref().map(|record| record.client_id.clone()));
+    let id_token_hint = active.and_then(|record| record.id_token.as_deref());
 
+    if client_id.is_none() {
+        if let Some(previous) = flows.as_ref() {
+            client_id = previous.outcome.lock().await.retry_client_id.clone();
+        }
+    }
     let bound = match bind_callback().await {
         Ok(bound) => bound,
         Err(error) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
     };
     let request = match begin(
+        &host_id,
         &bound.redirect_uri,
         client_id.as_deref(),
-        id_token_hint.as_deref(),
+        id_token_hint,
     ) {
         Ok(request) => request,
         Err(error) => return json_error(StatusCode::BAD_REQUEST, error.to_string()),
     };
 
-    let outcome = Arc::new(Mutex::new(FlowOutcome::default()));
+    let outcome = Arc::new(Mutex::new(FlowOutcome {
+        retry_client_id: client_id,
+        ..Default::default()
+    }));
     let task_outcome = Arc::clone(&outcome);
     let listener = bound.listener;
     let task = tokio::spawn(async move {
         // The store the request path resolved, so a parked exchange writes
         // where `status` will look for it.
-        let result = complete_sign_in(store, listener, request.pending).await;
+        let result = complete_sign_in(
+            store,
+            listener,
+            request.pending,
+            &host_id,
+            registration.as_ref(),
+            &task_outcome,
+        )
+        .await;
         let mut outcome = task_outcome.lock().await;
         match result {
             Ok(account) => outcome.account = Some(account),
@@ -170,7 +201,6 @@ pub(crate) async fn start_chatgpt_auth(
         }
     });
 
-    let mut flows = state.chatgpt_auth.in_flight.lock().await;
     // A re-start supersedes: abort the old task so its listener closes and a
     // stale tab can never complete against the newer flow's state value.
     if let Some(previous) = flows.take() {
@@ -193,10 +223,23 @@ async fn complete_sign_in(
     store: CredentialStore,
     listener: tokio::net::TcpListener,
     pending: PendingAuthorization,
+    host_id: &str,
+    registration: Option<&SavedRegistration>,
+    outcome: &Mutex<FlowOutcome>,
 ) -> shared::error::Result<String> {
     let params: CallbackParams = wait_for_callback(listener).await?;
-    let host_id = store.load_or_create_host_id()?;
-    let record = exchange(&reqwest::Client::new(), &pending, &params, &host_id).await?;
+    let record = match exchange(&reqwest::Client::new(), &pending, &params, host_id).await? {
+        ExchangeOutcome::Connected(record) => *record,
+        ExchangeOutcome::Reauthorize { client_id } => {
+            outcome.lock().await.retry_client_id = Some(client_id);
+            return Err(shared::error::Error::Config(
+                "ChatGPT rejected this one-time code (invalid_grant). Start sign-in again in OxAgent and use the new browser tab.".into(),
+            ));
+        }
+    };
+    if let Some(registration) = registration {
+        registration.validate(&record)?;
+    }
     store.save(&record)?;
     Ok(record
         .email
@@ -240,10 +283,10 @@ pub(crate) async fn chatgpt_auth_status(
 pub(crate) async fn chatgpt_auth_logout(
     State(state): State<TransportState>,
 ) -> axum::response::Response {
-    if let Ok(mut flows) = state.chatgpt_auth.in_flight.try_lock() {
-        if let Some(previous) = flows.take() {
-            previous.task.abort();
-        }
+    let mut flows = state.chatgpt_auth.in_flight.lock().await;
+    if let Some(previous) = flows.take() {
+        previous.task.abort();
+        let _ = previous.task.await;
     }
     match state.chatgpt_auth.store().and_then(|store| store.delete()) {
         Ok(removed) => json_response(serde_json::json!({ "removed": removed })),

@@ -25,14 +25,46 @@ static BROWSER_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(
 /// shape a software-GL browser takes on a page too heavy to finish inside its
 /// budget.
 fn write_silent_browser(dir: &Path) -> PathBuf {
-    let script = dir.join("fake-chrome-never-finishes.sh");
-    std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    script_wrapper(dir, "fake-chrome-never-finishes", "process.exit(0);\n")
+}
+
+/// A runnable fake browser for this platform. The body is Node so one body
+/// serves every platform: a shebang script runs directly on POSIX, and Windows
+/// cannot start a script through `CreateProcess`, so a `.cmd` wrapper runs the
+/// same body through the interpreter.
+#[cfg(not(windows))]
+fn script_wrapper(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script = dir.join(format!("{name}.sh"));
+    std::fs::write(&script, format!("#!/usr/bin/env node\n{body}")).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     script
+}
+
+#[cfg(windows)]
+fn script_wrapper(dir: &Path, name: &str, body: &str) -> PathBuf {
+    std::fs::write(dir.join(format!("{name}.js")), body).unwrap();
+    let wrapper = dir.join(format!("{name}.cmd"));
+    std::fs::write(
+        &wrapper,
+        format!("@echo off\r\nnode \"%~dp0{name}.js\" %*\r\n"),
+    )
+    .unwrap();
+    wrapper
+}
+
+/// A JS string literal for a path, with Windows backslashes escaped.
+fn js_string(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    for character in value.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            _ => quoted.push(character),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// A fake chrome-headless-shell: verdicts the page by its content. A page
@@ -62,19 +94,40 @@ fn write_fake_browser(dir: &Path) -> PathBuf {
         .write_to(&mut scene_file, image::ImageFormat::Png)
         .unwrap();
 
-    let script = dir.join("fake-chrome-headless-shell.sh");
     let body = format!(
-        "#!/bin/sh\nout=\"\"\npage=\"\"\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --screenshot=*) out=\"${{arg#--screenshot=}}\" ;;\n    file://*) page=\"${{arg#file://}}\" ;;\n  esac\ndone\nif [ -n \"$out\" ] && [ -n \"$page\" ] && grep -q BROKEN \"$page\" 2>/dev/null; then\n  echo 'Uncaught SyntaxError: unexpected token' >&2\n  cp \"{blank}\" \"$out\"\nelse\n  cp \"{scene}\" \"$out\"\nfi\n",
-        blank = blank.display(),
-        scene = scene.display(),
+        r#"const fs = require('fs');
+const url = require('url');
+let out = '';
+let page = '';
+for (const arg of process.argv.slice(2)) {{
+  if (arg.startsWith('--screenshot=')) {{
+    out = arg.slice('--screenshot='.length);
+  }} else if (arg.startsWith('file://')) {{
+    page = url.fileURLToPath(arg);
+  }}
+}}
+if (!out) {{
+  process.exit(0);
+}}
+let broken = false;
+if (page) {{
+  try {{
+    broken = fs.readFileSync(page, 'utf8').includes('BROKEN');
+  }} catch (error) {{
+    broken = false;
+  }}
+}}
+if (broken) {{
+  fs.writeSync(2, 'Uncaught SyntaxError: unexpected token\n');
+  fs.copyFileSync({}, out);
+}} else {{
+  fs.copyFileSync({}, out);
+}}
+"#,
+        js_string(&blank.to_string_lossy()),
+        js_string(&scene.to_string_lossy())
     );
-    std::fs::write(&script, body).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    script
+    script_wrapper(dir, "fake-chrome-headless-shell", &body)
 }
 
 /// Writes a broken page on the first turn; after the harness's nudge, writes

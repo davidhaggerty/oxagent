@@ -15,7 +15,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { state, invokeMock } from "./_harness.js";
-import { handleStreamEvent, attachActiveRun } from "../state/streaming.js";
+import { handleStreamEvent, attachActiveRun, resetStreamRenderForTest } from "../state/streaming.js";
 import { setRenderCallback, setTranscriptRenderCallback, setChatRenderCallback } from "../state/render-scheduling.js";
 
 let fullRenders = null;
@@ -23,9 +23,11 @@ let transcriptRenders = null;
 let chatRenders = null;
 
 const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-// Longer than the stream throttle (STREAM_RENDER_MIN_MS ~100ms) so every paint
-// a frame could have armed has landed before a snapshot.
-const PAINT_MS = 260;
+// Longer than the stream throttle (~32ms) plus the replay hold's 250ms bound
+// and a frame tick, so a held paint's animation frame has landed before a
+// snapshot. 260ms left only a 10ms margin after the hold released and raced
+// the rAF on Windows CI.
+const PAINT_MS = 400;
 
 const paints = () => fullRenders.mock.calls.length + transcriptRenders.mock.calls.length
   + chatRenders.mock.calls.length;
@@ -68,6 +70,7 @@ const liveDelta = (i) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetStreamRenderForTest();
   // The re-attach subscription stays OPEN for the life of each test: a resolved
   // or rejected `stream_oxloop_events` invoke tears the stream down, which is
   // the transport-error path and not what these cases are about.
@@ -93,6 +96,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetStreamRenderForTest();
   state.streaming = null;
   state.streams = {};
 });
@@ -116,13 +120,12 @@ describe("replay latch — catch-up frames paint once, not once per window", () 
     const id = attachViewed();
     await tick(PAINT_MS);
     const base = paints();
-    // Twelve frames spread over ~240ms of replay: longer than the hold bound,
-    // so the bound releases once and the release paints once — two paints
-    // total. Before the latch this was one paint per throttle window (twelve).
+    // Twelve frames spread across a replay window: the throttle must collapse
+    // them to at most the initial release plus one bounded hold release.
     handleStreamEvent(replayedDelta(0), id);
     for (let i = 1; i < 12; i++) {
       handleStreamEvent(replayedDelta(i), id);
-      await tick(20);
+      await tick(10);
     }
     await tick(PAINT_MS);
     expect(paints() - base).toBeLessThanOrEqual(2);

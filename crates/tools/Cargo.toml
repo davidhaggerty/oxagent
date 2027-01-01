@@ -51,3 +51,4 @@ chrono = { workspace = true }
 default = []
 
 [dev-dependencies]
+shared = { path = "../shared", features = ["test-support"] }

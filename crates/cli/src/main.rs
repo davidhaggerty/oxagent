@@ -170,10 +170,10 @@ enum Commands {
 
     /// One-command Grug Swarm: create a workspace + session, pin the goal, and
     /// launch. The gateway git-bootstraps the workspace for worktree isolation
-    /// and fails the planner over to the next Big Brain when it dies before
-    /// delegating. Requires a running gateway.
+    /// and fails the planner over to the next Big-marked profile when it dies
+    /// before delegating. Requires a running gateway.
     Swarm {
-        /// High-level goal for the swarm. The Big Brain decomposes it.
+        /// High-level goal for the swarm. The planner decomposes it.
         goal: String,
 
         /// Workspace directory to create (default: ./oxagent-swarm-<slug> under
@@ -3018,6 +3018,9 @@ fn resolve_discovery_target(
             let provider = agent
                 .resolve_provider(&config.multi_agent.connections)
                 .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            if provider.api_mode == runtime::llm_providers::ApiMode::Disabled {
+                anyhow::bail!("Provider transport disabled; select a supported provider first.");
+            }
             let key = runtime::llm_providers::resolve_secret_ref(provider.api_key_ref.as_deref())?;
             Ok((provider.base_url, key.unwrap_or_default()))
         }
@@ -3040,6 +3043,7 @@ fn default_provider_config(
         .as_deref()
         .and_then(|id| config.multi_agent.agents.get(id))
         .and_then(|agent| agent.resolve_provider(&config.multi_agent.connections).ok())
+        .filter(|provider| provider.api_mode != runtime::llm_providers::ApiMode::Disabled)
 }
 
 /// Interactive onboarding wizard
@@ -3064,26 +3068,24 @@ async fn command_onboard(config_path: Option<PathBuf>, auto: bool) -> anyhow::Re
     let theme = ColorfulTheme::default();
 
     // Step 1: Configure LLM. The preset catalog mirrors the desktop Provider
-    // Profiles list — a named provider prefills its endpoint and wire mode;
+    // Profiles list — a named provider prefills its endpoint;
     // "Custom" keeps the historic free-text flow for anything else that speaks
     // the OpenAI-compatible chat-completions surface.
-    const ONBOARD_PRESETS: &[(&str, &str, bool, bool)] = &[
-        // (label, base_url, messages_wire, key_required)
-        ("LM Studio", "http://localhost:1234/v1", false, false),
-        ("Ollama", "http://localhost:11434/v1", false, false),
-        ("llama.cpp", "http://localhost:8080/v1", false, false),
-        ("OpenAI", "https://api.openai.com/v1", false, true),
-        ("Anthropic", "https://api.anthropic.com/v1", true, true),
-        ("DeepSeek", "https://api.deepseek.com/v1", false, true),
-        ("OpenRouter", "https://openrouter.ai/api/v1", false, true),
-        ("GLM (Z.ai)", "https://api.z.ai/api/paas/v4", false, true),
+    const ONBOARD_PRESETS: &[(&str, &str, bool)] = &[
+        // (label, base_url, key_required)
+        ("LM Studio", "http://localhost:1234/v1", false),
+        ("Ollama", "http://localhost:11434/v1", false),
+        ("llama.cpp", "http://localhost:8080/v1", false),
+        ("OpenAI", "https://api.openai.com/v1", true),
+        ("DeepSeek", "https://api.deepseek.com/v1", true),
+        ("OpenRouter", "https://openrouter.ai/api/v1", true),
+        ("GLM (Z.ai)", "https://api.z.ai/api/paas/v4", true),
         (
             "GLM Coding Plan (Z.ai)",
             "https://api.z.ai/api/coding/paas/v4",
-            false,
             true,
         ),
-        ("Custom (OpenAI-compatible)", "", false, false),
+        ("Custom (OpenAI-compatible)", "", false),
     ];
 
     let (base_url, api_key_ref, api_mode): (
@@ -3104,12 +3106,8 @@ async fn command_onboard(config_path: Option<PathBuf>, auto: bool) -> anyhow::Re
             .items(&labels)
             .default(0)
             .interact()?;
-        let (label, preset_url, messages_wire, key_required) = ONBOARD_PRESETS[preset_index];
-        let api_mode = if messages_wire {
-            runtime::llm_providers::ApiMode::Messages
-        } else {
-            runtime::llm_providers::ApiMode::ChatCompletions
-        };
+        let (label, preset_url, key_required) = ONBOARD_PRESETS[preset_index];
+        let api_mode = runtime::llm_providers::ApiMode::ChatCompletions;
 
         let default_url = if preset_url.is_empty() {
             "http://localhost:1234/v1"
@@ -3154,14 +3152,9 @@ async fn command_onboard(config_path: Option<PathBuf>, auto: bool) -> anyhow::Re
     };
 
     println!(
-        "\nLLM endpoint: {} ({}){}\n",
+        "\nLLM endpoint: {} ({})\n",
         base_url,
         api_key_ref.as_deref().unwrap_or("no key configured"),
-        if api_mode == runtime::llm_providers::ApiMode::Messages {
-            " [Anthropic Messages wire]"
-        } else {
-            ""
-        }
     );
 
     // Step 2: Create config

@@ -1098,7 +1098,7 @@ describe("analyticsPanel — all-runs explorer", () => {
     state.analyticsRunsPage = {
       runs: [
         { run_id: "r1", benchmark_id: "oxmark-14", status: "complete", score: 1.0, passed: 2, failed: 0, updated_at: "2026-06-01T00:00:00Z", task_runs: [{ model: "gpt-5-mini" }] },
-        { run_id: "r2", benchmark_id: "oxmark-14", status: "complete", score: 0.5, passed: 1, failed: 1, updated_at: "2026-06-02T00:00:00Z", task_runs: [{ model: "claude-sonnet" }] },
+        { run_id: "r2", benchmark_id: "oxmark-14", status: "complete", score: 0.5, passed: 1, failed: 1, updated_at: "2026-06-02T00:00:00Z", task_runs: [{ model: "qwen-plus" }] },
       ],
       offset: 0,
       limit: 50,
@@ -1108,7 +1108,7 @@ describe("analyticsPanel — all-runs explorer", () => {
     const node = parse(analyticsPanel());
     const rows = node.querySelectorAll(".explorer-row");
     expect(rows[0].querySelector(".explorer-label").textContent).toBe("gpt-5-mini");
-    expect(rows[1].querySelector(".explorer-label").textContent).toBe("claude-sonnet");
+    expect(rows[1].querySelector(".explorer-label").textContent).toBe("qwen-plus");
     // The suite still names the suite in its own column.
     expect(rows[0].querySelectorAll("td")[1].textContent).toBe("oxmark-14");
     // The row's accessible name rides the same identity.

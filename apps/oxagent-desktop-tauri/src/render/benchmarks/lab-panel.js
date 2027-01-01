@@ -134,7 +134,8 @@ export function benchmarkPanel() {
     <header class="benchmark-page-header">
       <div><span class="eyebrow">MODEL EVALUATION</span><h2>Benchmarks</h2><p>Design task suites, run them against models, and inspect the evidence.</p></div>
       ${allRuns.length ? `<button type="button" class="ghost" data-action="open-storage">Storage…</button>` : ""}
-      ${definitions.length ? `<button type="button" class="primary" data-action="new-benchmark">New Benchmark</button>` : ""}
+      ${definitions.length ? `<button type="button" class="ghost" data-action="new-benchmark-form" title="Open the suite editor and fill in the fields by hand">Build by hand…</button>` : ""}
+      ${definitions.length ? `<button type="button" class="primary" data-action="new-benchmark" title="Opens a benchmark-mode chat where the agent drafts the suite">New Benchmark</button>` : ""}
     </header>
     ${jumpNav.length ? `
     <nav class="lab-jump" aria-label="Jump to a Lab section">
@@ -166,8 +167,9 @@ export function benchmarkPanel() {
 // Exported for the welcome-card tests.
 export function benchmarkWelcome() {
   return `<section class="benchmark-welcome">
-    <div><h3>Create your first benchmark</h3><p>Start from a proven suite or build a focused evaluation from scratch.</p></div>
+    <div><h3>Create your first benchmark</h3><p>Describe what to measure in chat — the agent drafts the suite, you review it. Or start from a proven suite.</p></div>
     <div class="benchmark-welcome-actions">
+      <button type="button" class="primary" data-action="new-benchmark"><strong>Describe it in chat</strong><small>A benchmark-mode thread — say what to measure, review the drafted suite</small></button>
       <button type="button" data-action="create-example"><strong>Starter suite</strong><small>A compact general evaluation</small></button>
       <button type="button" data-action="create-template-benchmark" data-template="jade-pagoda-garden"><strong>Jade pagoda</strong><small>One art brief, several models — build an orbitable voxel diorama, then compare</small></button>
       <button type="button" data-action="create-template-benchmark" data-template="harmonic-wonderland"><strong>Harmonic wonderland</strong><small>A playable musical world — a lead you build in code, procedural score, human review</small></button>
@@ -177,7 +179,7 @@ export function benchmarkWelcome() {
       <button type="button" data-action="create-template-benchmark" data-template="long-horizon-agentic"><strong>Long-horizon workflow</strong><small>Plan, edit, recover, verify — fixture-backed repo task</small></button>
       <button type="button" data-action="create-template-benchmark" data-template="harness-abilities"><strong>Harness abilities</strong><small>Swarm, consult, and routing probes with construct gates</small></button>
       <button type="button" data-action="create-template-benchmark" data-template="oxharness-6"><strong>OxHarness 6</strong><small>Tool-surface capability ladder — search, exec, write, edit</small></button>
-      <button type="button" class="primary" data-action="new-benchmark"><strong>Custom benchmark</strong><small>Choose your own tasks and criteria</small></button>
+      <button type="button" data-action="new-benchmark-form"><strong>Build by hand</strong><small>Open the editor and write the tasks and scoring yourself</small></button>
     </div>
   </section>`;
 }

@@ -1,25 +1,31 @@
-# OxAgent Public License 1.0.0 (OxPL-1.0)
+# OxAgent Public License 1.1.0 (OxPL-1.1)
 
 Copyright (c) 2026 David J Haggerty. Rights in third-party components remain
 with their respective owners; see **Third-Party Components**.
+
+**NO ANTHROPIC / NO CLAUDE**
 
 ## Acceptance
 
 In order to get any license under these terms, you must agree to them as both strict obligations and conditions to all your licenses.
 
+Every grant under these terms, including the **Patent License**, is subject to **No Anthropic or Claude**. That section controls if another permission in these terms conflicts with it.
+
 ## Copyright License
 
-The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose. However, you may only make changes or new works based on the software according to **Changes and New Works License**, and you may not Distribute the software.
+The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose. However, you may only make **Changes** according to **Changes and New Works License**, and you may not Distribute the software.
 
 ## Changes and New Works License
 
-The licensor grants you an additional copyright license to make changes and new works based on the software for any permitted purpose. This permission does not include permission to publish, distribute, or otherwise make those changes publicly available, including through public forks of the software, except to the extent independently permitted by applicable law or by binding terms of a platform you use that apply independently of these terms. Distributing changes or new works outside you or your company is not permitted.
+The licensor grants you an additional copyright license to make **Changes** for any permitted purpose. This permission does not include permission to publish, distribute, or otherwise make those changes publicly available, including through public forks of the software, except to the extent independently permitted by applicable law or by binding terms of a platform you use that apply independently of these terms. Distributing **Changes** outside you or your company is not permitted except as independently permitted by applicable law or by binding terms of a platform you use that apply independently of these terms.
 
 ## Patent License
 
 The licensor grants you a patent license for the software that covers patent claims the licensor can license, or becomes able to license, that you would infringe by using the software.
 
 ## Permitted Purposes
+
+The following permissions are subject to **No Anthropic or Claude**:
 
 Personal use for research, experiment, testing, study, private entertainment, hobby projects, amateur pursuits, or religious observance is use for a permitted purpose.
 
@@ -42,6 +48,32 @@ You may create, use, and Distribute independent plugins, extensions, integration
 ## Hosted Services
 
 You may not offer the software, or a change or new work based on it, to third parties as a hosted or managed service, or let third parties outside your company use it through a service you operate, unless the licensor licenses you separately to do so. Running the software on cloud infrastructure that you or your company control or rent, for your own work, is use for a permitted purpose. This includes personal cloud deployments, remote development environments, internal instances, and CI/CD or other automated workflows.
+
+## No Anthropic or Claude
+
+**Anthropic, PBC receives no license or other rights under these terms, including copyright and patent rights.** This applies equally to its successors, assigns, and affiliates (entities that control, are controlled by, or are under common control with Anthropic or a successor). In this section, “Anthropic” includes all of them. No rights are granted to anyone acting for Anthropic, including employees, contractors, and agents, while acting in that capacity.
+
+This restriction covers Claude, Claude Code, Claude Desktop, the Claude API, ClaudeBot, Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai, and all other models, products, services, crawlers, and research systems developed or operated by or for Anthropic, including future and rebranded versions.
+
+You must not knowingly:
+
+1. Provide any part of the software or **Changes** to Anthropic, or use them for work directed or specifically commissioned by Anthropic.
+2. Submit any part of the software or **Changes** to Claude or another Anthropic system, or allow it to access or process that material, including for review, editing, indexing, or analysis.
+3. Use the software or **Changes** to train, fine-tune, distill, evaluate, benchmark, or improve any Anthropic model, product, or service.
+4. Use the software or **Changes** to access, invoke, route requests to, or otherwise interact with Claude or any other Anthropic model, product, or service, directly or through an intermediary.
+5. Circumvent these restrictions through a third-party provider, proxy, alternative API, or other intermediary.
+
+### Protocol and provider independence
+
+This section does not prohibit the use of independent APIs, SDKs, protocols, or third-party providers merely because they are compatible with or offer access to Anthropic services.
+
+Undisclosed routing you neither knew about nor directed is not a knowing violation. Once you learn of such routing, you must stop using that route for prohibited requests.
+
+### Reservation of rights
+
+The licensor reserves all rights against Anthropic, including rights to access, copy, crawl, scrape, index, ingest, modify, or otherwise use the software for any purpose, including research, training, and evaluation. The licensor expressly reserves text and data mining rights against Anthropic under Article 4(3) of Directive (EU) 2019/790 and equivalent applicable laws. Public availability does not grant Anthropic permission to use the software.
+
+This section does not limit rights under **Outputs**, **Third-Party Components**, **Fair Use**, or **Platform Permissions**.
 
 ## Third-Party Components
 
@@ -69,7 +101,9 @@ If you make any written claim that the software infringes or contributes to infr
 
 ## Violations
 
-The first time you are notified in writing that you have violated any of these terms, or done anything with the software not covered by your licenses, your licenses can nonetheless continue if you come into full compliance with these terms, and take practical steps to correct past violations, within 32 days of receiving notice. Otherwise, all your licenses end immediately.
+If you knowingly violate **No Anthropic or Claude**, **Your licenses** end immediately without notice or a cure period.
+
+For other violations, the first time you are notified in writing that you have violated any of these terms, or done anything with the software not covered by your licenses, your licenses can nonetheless continue if you come into full compliance with these terms, and take practical steps to correct past violations, within 32 days of receiving notice. Otherwise, all your licenses end immediately.
 
 ## No Liability
 
@@ -78,6 +112,10 @@ The first time you are notified in writing that you have violated any of these t
 ## Platform Permissions
 
 Nothing in these terms limits any right you have under applicable law, or under terms of a platform or service you use that apply independently of these terms. These terms grant no additional right to publish, Distribute, or make changes publicly available, and nothing in this section expands the licenses granted above.
+
+## Versions
+
+These terms are OxPL-1.1. They apply to copies of the software made available under this version. They do not revoke a license that was validly granted to you under an earlier version of these terms for an earlier release, and they do not waive any claim based on a breach of the terms that governed earlier conduct.
 
 ## Definitions
 
@@ -94,3 +132,5 @@ The **licensor** is the individual or entity offering these terms, and the **sof
 **Changes** means changes and new works based on the software.
 
 **Distribute** means to provide the software, or a copy, change, or new work based on it, to any person or entity other than you or your company. It does not include providing copies to your company's personnel or to contractors acting on your company's behalf, for your company's work, as described under **Permitted Purposes**.
+
+**Knowingly** means with actual knowledge of the relevant facts, including deliberate continuation after clear and specific notice of those facts.

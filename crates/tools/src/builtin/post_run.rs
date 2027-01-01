@@ -123,15 +123,24 @@ pub async fn run_post_run_hook(
     // exec so the hook child is killed and reaped at the bound. Flattening
     // them explicitly keeps each failure class its own warn line.
     match result {
-        Ok(Ok(TimedCommandResult::Completed { output, .. })) => {
-            tracing::info!(
-                session = %session_id,
-                run = %run_id,
-                status = %status,
-                "Post-run hook executed"
-            );
-            if !output.trim().is_empty() {
-                tracing::debug!(session = %session_id, run = %run_id, output = %output, "Post-run hook output");
+        Ok(Ok(TimedCommandResult::Completed { success, output })) => {
+            if success {
+                tracing::info!(
+                    session = %session_id,
+                    run = %run_id,
+                    status = %status,
+                    "Post-run hook executed"
+                );
+                if !output.trim().is_empty() {
+                    tracing::debug!(session = %session_id, run = %run_id, output = %output, "Post-run hook output");
+                }
+            } else {
+                tracing::warn!(
+                    session = %session_id,
+                    run = %run_id,
+                    output = %output,
+                    "Post-run hook exited non-zero"
+                );
             }
             Ok(())
         }

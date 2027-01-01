@@ -62,6 +62,13 @@ describe("animations preference", () => {
 });
 
 describe("the CSS freeze block keys off the stamp", () => {
+  it("disables the compare panel lift, not just its transition", () => {
+    const { readFileSync } = require("node:fs");
+    const { join } = require("node:path");
+    const css = readFileSync(join(__dirname, "../styles.css"), "utf8");
+    expect(css).toMatch(/\[data-animations="off"\] \.compare-panel:hover\s*\{[^}]*transform:\s*none;/);
+  });
+
   it("ships an animations-off selector family in the stylesheet", () => {
     const { readFileSync } = require("node:fs");
     const { join } = require("node:path");

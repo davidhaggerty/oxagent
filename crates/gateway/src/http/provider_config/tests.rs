@@ -361,11 +361,8 @@ async fn call_discover_full(
 async fn discover_state_with_connection(
     connection: Option<(&str, runtime::llm_providers::AuthMode)>,
 ) -> (TransportState, tempfile::TempDir) {
-    let workspace = tempfile::tempdir().unwrap();
-    let mut config = config::Config::default();
-    config.agent.workspace = workspace.path().to_path_buf();
-    if let Some((id, auth_mode)) = connection {
-        config.multi_agent.connections.insert(
+    let row = connection.map(|(id, auth_mode)| {
+        (
             id.to_string(),
             runtime::llm_providers::ConnectionConfig {
                 name: Some("Test connection".to_string()),
@@ -382,7 +379,21 @@ async fn discover_state_with_connection(
                 reasoning_effort: None,
                 thinking_style: None,
             },
-        );
+        )
+    });
+    discover_state_with_connection_row(row).await
+}
+
+/// The shared body of the discovery states: one optional connection row on an
+/// otherwise default config.
+async fn discover_state_with_connection_row(
+    connection: Option<(String, runtime::llm_providers::ConnectionConfig)>,
+) -> (TransportState, tempfile::TempDir) {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut config = config::Config::default();
+    config.agent.workspace = workspace.path().to_path_buf();
+    if let Some((id, row)) = connection {
+        config.multi_agent.connections.insert(id, row);
     }
     let memory = runtime::memory::Memory::load_persistent(workspace.path().join("memory.db"))
         .await
@@ -431,6 +442,42 @@ async fn call_discover_inheriting(
         .await
         .expect("response body must be readable");
     (status, String::from_utf8_lossy(&bytes).to_string())
+}
+
+#[tokio::test]
+async fn discover_refuses_a_disabled_connection_before_any_probe() {
+    // A connection whose transport retired has no wire left to probe: the
+    // handler answers 400 naming the disabled state and never opens a socket
+    // to the endpoint.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}/v1");
+    let row = runtime::llm_providers::ConnectionConfig {
+        name: Some("Retired connection".to_string()),
+        base_url: base_url.clone(),
+        api_key_ref: None,
+        provider_type: Some(runtime::llm_providers::ProviderType::Cloud),
+        api_mode: runtime::llm_providers::ApiMode::Disabled,
+        auth_mode: runtime::llm_providers::AuthMode::ApiKey,
+        timeout_seconds: 60,
+        max_retries: 3,
+        request_options: std::collections::BTreeMap::new(),
+        headers: std::collections::BTreeMap::new(),
+        secret_configured: false,
+        reasoning_effort: None,
+        thinking_style: None,
+    };
+    let (state, _dir) =
+        discover_state_with_connection_row(Some(("retired".to_string(), row))).await;
+    let (status, body) = call_discover_inheriting(state, &base_url, "retired").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("disabled"), "{body}");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept())
+            .await
+            .is_err(),
+        "a disabled connection must not be probed"
+    );
 }
 
 #[tokio::test]

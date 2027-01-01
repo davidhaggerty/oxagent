@@ -218,7 +218,7 @@ pub(super) fn safe_path(
 fn workspace_relative(workspace: &std::path::Path, resolved: &std::path::Path) -> String {
     resolved
         .strip_prefix(workspace)
-        .map(|path| path.to_string_lossy().to_string())
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default()
 }
 
@@ -346,7 +346,7 @@ async fn build_git_tree(
 
     // Get the relative path of dir within workspace.
     let rel = dir.strip_prefix(workspace).ok()?;
-    let rel_str = rel.to_string_lossy().to_string();
+    let rel_str = rel.to_string_lossy().replace('\\', "/");
     let prefix = if rel_str.is_empty() || rel_str == "." {
         String::new()
     } else {
@@ -461,7 +461,7 @@ async fn build_fs_tree(workspace: &std::path::Path, dir: &std::path::Path) -> Ve
             continue;
         }
         let path = match entry.path().strip_prefix(workspace) {
-            Ok(p) => p.to_string_lossy().to_string(),
+            Ok(p) => p.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
         };
         let kind = if entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
@@ -652,7 +652,7 @@ async fn build_fs_file_index(
                 continue;
             }
             let path = match entry.path().strip_prefix(workspace) {
-                Ok(p) => p.to_string_lossy().to_string(),
+                Ok(p) => p.to_string_lossy().replace('\\', "/"),
                 Err(_) => continue,
             };
             if file_type.is_dir() {
@@ -1077,7 +1077,7 @@ async fn collect_workspace_files(
     scope: Option<&str>,
     out: &mut Vec<String>,
 ) -> shared::Result<()> {
-    let scope = scope.map(|s| s.trim_end_matches('/').to_string());
+    let scope = scope.map(|s| s.replace('\\', "/").trim_end_matches('/').to_string());
     let mut stack = vec![workspace.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let mut entries = tokio::fs::read_dir(&dir)
@@ -1094,7 +1094,7 @@ async fn collect_workspace_files(
                 Err(_) => continue,
             };
             let rel = match entry.path().strip_prefix(workspace) {
-                Ok(rel) => rel.to_string_lossy().to_string(),
+                Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
                 Err(_) => continue,
             };
             if file_type.is_dir() {

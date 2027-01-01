@@ -85,7 +85,7 @@ pub fn ref_name(swarm_run_id: &str, child_index: usize) -> String {
 /// `math_utils/__init__.cpython-314.pyc`), their commits collide on sequential
 /// cherry-pick — even though their *source* is disjoint. `.gitignore` would
 /// prevent this, but a repo that omits it shouldn't silently break swarm apply.
-/// This filter un stages them after `git add -A` so the captured commit carries
+/// This filter unstages them after `git add -A` so the captured commit carries
 /// only real changes. Conservative: only paths that are unambiguously generated.
 ///
 /// `.oxagent` is here for a different reason: it is OxAgent's own harness state
@@ -143,14 +143,28 @@ pub fn is_capture_excluded_path(path: &str) -> bool {
     })
 }
 
-/// Stage all non-ignored changes (tracked + untracked, `git add -A`), then
-/// unstage known build artifacts (see [`BUILD_ARTIFACT_GLOBS`]) so the captured
-/// child commit carries only source changes. This is what swarm artifact
-/// capture uses.
+/// Stage source changes without traversing checkpoint state. A nested
+/// checkpoint repository may still lack its first commit, in which case
+/// even a temporary `git add -A` fails before the reset can exclude it.
 pub async fn stage_all_filtered(worktree: &Path) -> Result<()> {
-    run_git(worktree, &["add", "-A"]).await?;
+    stage_for_capture(worktree, false).await
+}
+
+async fn stage_for_capture(worktree: &Path, intent_only: bool) -> Result<()> {
+    let mut args = vec!["add", "-A"];
+    if intent_only {
+        args.push("--intent-to-add");
+    }
+    args.extend([
+        "--",
+        ".",
+        ":(exclude,glob)**/.oxagent",
+        ":(exclude,glob)**/.oxagent/**",
+    ]);
+    let staged = run_git(worktree, &args).await;
+    // Also clear excluded paths already staged by the child.
     unstage_excluded_paths(worktree).await;
-    Ok(())
+    staged.map(|_| ())
 }
 
 /// Unstage the capture-excluded paths (build outputs + `.oxagent` harness
@@ -324,26 +338,12 @@ pub async fn capture_worktree_artifact(
     // produced `__pycache__/*.pyc` (no source) has nothing worth reviewing or
     // applying, and advertising those paths in the review UI is noise. This
     // also keeps the "no changes" early-out accurate for artifact-only runs.
-    let changed_files = match dirty_files(worktree).await {
-        Ok(files) => files
-            .into_iter()
-            // `dirty_files` yields bare workspace-relative PATHS — filter with
-            // the path-level predicate. (The porcelain-line `is_build_artifact`
-            // was a silent no-op here: given a space-less path it trimmed the
-            // whole string to empty and never matched, so build outputs and
-            // `.oxagent` state leaked through this check — R23, . The
-            // commit-side `stage_all_filtered` pathspecs were correct; only
-            // this list filter and the no-changes early-out were affected.)
-            .filter(|f| !is_capture_excluded_path(f))
-            .collect::<Vec<_>>(),
-        Err(error) => {
-            tracing::warn!(
-                ?error,
-                "swarm artifact: dirty_files read failed; treating as no changes"
-            );
-            Vec::new()
-        }
-    };
+    // A status error cannot certify a clean checkout: the caller would dispose it.
+    let changed_files = dirty_files(worktree)
+        .await?
+        .into_iter()
+        .filter(|path| !is_capture_excluded_path(path))
+        .collect::<Vec<_>>();
 
     // No changes → no commit, no ref. The child succeeded but has nothing to
     // review or apply.
@@ -415,8 +415,7 @@ async fn read_diff_vs(worktree: &Path, base: &str) -> Result<Option<(String, boo
     // Stage intent-to-add for untracked files so they appear in the diff, then
     // unstage the capture-excluded paths so build outputs and `.oxagent` harness
     // State never leak into the artifact diff (R23).
-    let _ = run_git_raw(worktree, &["add", "-A", "--intent-to-add"]).await;
-    unstage_excluded_paths(worktree).await;
+    let _ = stage_for_capture(worktree, true).await;
     let diff_out = run_git_raw(worktree, &["diff", base]).await?;
     let _ = run_git_raw(worktree, &["reset", "--quiet", "--"]).await;
     if !diff_out.status.success() {
@@ -443,8 +442,7 @@ async fn read_diff_vs(worktree: &Path, base: &str) -> Result<Option<(String, boo
 
 /// Read `git diff --shortstat <base>` and parse insertions/deletions.
 async fn diff_stats_vs(worktree: &Path, base: &str) -> (usize, usize) {
-    let _ = run_git_raw(worktree, &["add", "-A", "--intent-to-add"]).await;
-    unstage_excluded_paths(worktree).await;
+    let _ = stage_for_capture(worktree, true).await;
     let out = run_git_raw(worktree, &["diff", "--shortstat", base]).await;
     let _ = run_git_raw(worktree, &["reset", "--quiet", "--"]).await;
     let Ok(out) = out else {
@@ -711,6 +709,34 @@ mod tests {
             let names = String::from_utf8_lossy(&tree.stdout).to_string();
             assert!(names.contains("note.txt"));
             assert!(!names.contains(".oxagent"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn capture_skips_an_unborn_checkpoint_repo_before_staging() {
+        with_temp_data_dir(|| async move {
+            let dir = init_repo();
+            let repo = dir.path();
+            let wt = Worktree::create(repo, "unborn-checkpoint", None)
+                .await
+                .unwrap();
+            // Git refuses to stage a nested repository without a HEAD.
+            let shadow = wt.path.join(".oxagent").join("checkpoints-git");
+            std::fs::create_dir_all(&shadow).unwrap();
+            run_git(&shadow, &["init", "-q"]).await.unwrap();
+            std::fs::write(wt.path.join("child.txt"), "salvaged work\n").unwrap();
+
+            let artifact =
+                capture_worktree_artifact(repo, &wt.path, &wt.base_revision, "stopped", 1)
+                    .await
+                    .unwrap();
+            assert_eq!(artifact.status, ArtifactStatus::Captured);
+            let tree = run_git(repo, &["ls-tree", "-r", "--name-only", &artifact.ref_name])
+                .await
+                .unwrap();
+            assert!(!tree.contains(".oxagent"));
+            assert!(tree.lines().any(|p| p == "child.txt"));
         })
         .await;
     }

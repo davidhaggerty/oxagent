@@ -40,30 +40,38 @@ import {
   isRunSnapshotPollArmed,
 } from "./poller.js";
 import { toggleFloatWindow } from "./float.js";
+import { childPhaseIsLive } from "./chat-subagents.js";
 
 /* ─── Per-session dials ─── */
 
 export function swarmWorkerCount(sessionId) {
   const id = sessionId || state.selectedSessionId;
   const max = state.swarmConfig?.max_workers || 64;
-  const value = Number(state.swarmWorkerCounts?.[id]);
+  // The SERVER-side roster count (the worker-slot dial as saved) wins when
+  // hydrated: it is what delegated waves and implicit launches from this
+  // session resolve, so the knob must read it back on any client.
+  const serverCount = Number(grugRosterMirror(id)?.roster?.worker_count);
+  const stored = Number(state.swarmWorkerCounts?.[id]);
+  const explicit = Number.isFinite(serverCount) && serverCount >= 1
+    ? serverCount
+    : (Number.isFinite(stored) && stored >= 1 ? stored : null);
   // No stored count: honor the operator's configured [swarm] default_workers
   // (the gateway's own unwrap_or default) instead of a hardcoded 4 — the
   // Configured default must reach the UI.
-  const base = Number.isFinite(value) && value >= 1
-    ? value
-    : (Number(state.swarmConfig?.default_workers) || 4);
-  // Clamp the READ to the gateway's live bounds: the launch clamps silently
-  // (swarm_routes.rs:158-160 → [2, max_workers]), so a stale stored count
-  // would otherwise display "20" beside "2–12" and the run launch 12 — the
-  // Knob must say what the run will do.
-  return Math.max(2, Math.min(max, Math.floor(base)));
+  const base = explicit ?? (Number(state.swarmConfig?.default_workers) || 4);
+  // Explicit counts may be 1 — the gateway's single-child swarm (Big plans,
+  // one worker carries the task; `worker_count` clamps to [1, max_workers]).
+  // Only the implicit `[swarm] default_workers` fallback floors at 2, matching
+  // the gateway's implicit path. Clamp the READ to the gateway's live bounds:
+  // a stale stored count would otherwise display "20" beside "2–12" while the
+  // launch clamps to 12 — the Knob must say what the run will do.
+  return Math.max(explicit === null ? 2 : 1, Math.min(max, Math.floor(base)));
 }
 
 export function setSwarmWorkerCount(value, sessionId) {
   const id = sessionId || state.selectedSessionId;
   if (!id) return;
-  const count = Math.max(1, Math.min(64, Math.floor(Number(value) || 1)));
+  const count = Math.max(1, Math.min(state.swarmConfig?.max_workers || 64, Math.floor(Number(value) || 1)));
   state.swarmWorkerCounts = { ...(state.swarmWorkerCounts || {}), [id]: count };
   localStorage.setItem("oxagent.swarmWorkerCounts", JSON.stringify(state.swarmWorkerCounts));
   requestRender();
@@ -169,11 +177,11 @@ export function grugSurface(sessionId) {
 /// The effective swarm worker roster for a session: the SERVER-side
 /// `oxagent.grug_roster` selection when hydrated (the Workers screen's
 /// checkboxes), else the legacy localStorage selection, else the first two
-/// configured Small Brains — each filtered down to Small Brains that still
-/// exist. The bare fallback is capped at two so a fresh session delegates to
-/// a small default crew; an explicit all-Smalls choice stores `[]`
-/// server-side and still resolves to every profile (the `!server.length`
-/// branch below).
+/// Small-marked profiles — each filtered down to live profiles that still
+/// exist (any role is eligible; the Small mark only seeds the default crew).
+/// The bare fallback is capped at two so a fresh session delegates to a small
+/// default crew; an explicit all-Smalls choice stores `[]` server-side and
+/// still resolves to every profile (the `!server.length` branch below).
 const DEFAULT_ROSTER_SIZE = 2;
 
 export function swarmWorkerRoster(sessionId) {
@@ -198,7 +206,7 @@ export function swarmWorkerRoster(sessionId) {
   const stored = state.swarmWorkerRosters?.[id];
   if (Array.isArray(stored) && stored.length) {
     const storedSet = new Set(stored);
-    const known = smallIds.filter((agentId) => storedSet.has(agentId));
+    const known = allIds.filter((agentId) => storedSet.has(agentId));
     if (known.length) return known;
   }
   if (!smallIds.length) return allIds;
@@ -239,18 +247,20 @@ export function setSwarmWorkerReasoning(agentId, effort, sessionId) {
 }
 
 /// Replace a session's whole per-worker map (Crew load). Keys not naming a
-/// still-configured Small Brain are dropped, so a deleted profile id can't
-/// poison the stored map (the same filter the roster applies on read).
+/// still-configured profile (any role) are dropped, so a deleted profile id
+/// can't poison the stored map (the same filter the roster applies on read).
 export function setSwarmWorkerReasoningMap(map, sessionId) {
   const id = sessionId || state.selectedSessionId;
   if (!id) return;
   const valid = new Set(["off", "minimal", "low", "medium", "high"]);
-  const smallIds = new Set(
-    providers().filter((provider) => provider.role === "small").map((provider) => provider.agent_id),
+  const liveIds = new Set(
+    providers()
+      .filter((provider) => provider.agent_id && !provider.archived)
+      .map((provider) => provider.agent_id),
   );
   const next = {};
   for (const [agentId, effort] of Object.entries(map || {})) {
-    if (smallIds.has(agentId) && valid.has(effort)) next[agentId] = effort;
+    if (liveIds.has(agentId) && valid.has(effort)) next[agentId] = effort;
   }
   state.swarmWorkerReasoning = { ...(state.swarmWorkerReasoning || {}), [id]: next };
   localStorage.setItem("oxagent.swarmWorkerReasoning", JSON.stringify(state.swarmWorkerReasoning));
@@ -309,26 +319,23 @@ export function approvalPolicyDescription(policy) {
 // by the composer (Stop button) and by the render-signature/background-refresh
 // guard so a live run isn't clobbered by a background history reload.
 export function isSwarmActive(sessionId) {
-  const id = sessionId || state.selectedSessionId;
-  if (!id) return false;
-  const s = state.swarm;
-  if (!s || s.sessionId !== id) return false;
-  return s.status === "launching" || s.status === "running";
+  return isActiveStatus(swarmForSession(sessionId)?.status);
 }
 
-// Whether a swarm result (terminal state) is present for the active session —
-// drives the post-completion summary card.
 export function swarmForSession(sessionId) {
-  const id = sessionId || state.selectedSessionId;
-  if (!id) return null;
-  const s = state.swarm;
-  if (!s || s.sessionId !== id) return null;
-  return s;
+  return state.swarms.get(sessionId || state.selectedSessionId) ?? null;
 }
 
-/* ─── Launch ─── */
+// Object identity distinguishes attempts even before the POST returns a run id.
+function ownsRun(run) {
+  return !!run && swarmForSession(run.sessionId) === run;
+}
 
-const SWARM_RENDER_MIN_MS = 100;
+function liveRun(run) {
+  return ownsRun(run) && isActiveStatus(run.status);
+}
+
+const SWARM_RENDER_MIN_MS = 32;
 let renderScheduled = false;
 let lastSwarmRenderAt = 0;
 
@@ -369,7 +376,7 @@ function startHeartbeat() {
   if (heartbeatTimer) return;
   heartbeatTimer = setInterval(() => {
     const s = state.swarm;
-    if (!s || !isActiveStatus(s.status)) {
+    if (!liveRun(s)) {
       stopHeartbeat();
       return;
     }
@@ -387,6 +394,7 @@ function startHeartbeat() {
 }
 
 function stopHeartbeat() {
+  if ([...state.swarms.values()].some(liveRun)) return;
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
@@ -429,7 +437,8 @@ export async function launchSwarm(goal) {
 
   // Enter the launching state: the banner shows a "Big Brain is planning…"
   // shimmer before the first swarm.progress event lands.
-  state.swarm = freshSwarmState(sessionId, trimmed);
+  const owner = freshSwarmState(sessionId, trimmed);
+  state.swarms.set(sessionId, owner);
   state.lastUserMessageBySession[sessionId] = trimmed;
   state.error = null;
   state.lastFailedOp = null;
@@ -482,41 +491,27 @@ export async function launchSwarm(goal) {
       },
     });
     if (status !== 202) {
-      finalizeWithError(sessionId, new Error(`Expected 202 Accepted for swarm launch, got ${status}`));
+      finalizeWithError(owner, new Error(`Expected 202 Accepted for swarm launch, got ${status}`));
       return;
     }
     launch = result;
   } catch (error) {
-    finalizeWithError(sessionId, error);
+    finalizeWithError(owner, error);
     return;
   }
 
   const swarmRunId = launch?.swarm_run_id;
   if (!swarmRunId) {
-    finalizeWithError(sessionId, new Error("Gateway returned 202 without a swarm_run_id"));
+    finalizeWithError(owner, new Error("Gateway returned 202 without a swarm_run_id"));
     return;
   }
 
   // Stash the run id so cancelSwarm can target it and the banner can link to it.
-  if (state.swarm?.sessionId === sessionId) {
-    state.swarm.swarmRunId = swarmRunId;
-    if (isActiveStatus(state.swarm.status)) {
-      state.swarm.status = "running";
-    }
-    scheduleRender();
-  }
-
-  // Open the per-run events stream. It carries swarm.progress (wave updates),
-  // swarm.activity (child tool/milestone events), and one terminal
-  // swarm.completed — which drives finalizeCompleted. The subscription stays
-  // open until the terminal frame or the client disconnects. On failure, we
-  // attempt re-subscription with exponential backoff (P5.14).
-  subscribeSwarmEvents(sessionId, swarmRunId, 0);
-
-  // If the subscription never delivers a terminal event (gateway restart,
-  // network drop), poll the snapshot endpoint as a fallback so the banner
-  // doesn't hang in "running" forever. The poll stops once the run is
-  // terminal — or when it goes silent past its lease (see armRunPoll).
+  if (!liveRun(owner)) return;
+  owner.swarmRunId = swarmRunId;
+  owner.status = "running";
+  scheduleRender();
+  subscribeSwarmEvents(owner, 0);
   armRunPoll(sessionId, swarmRunId);
 }
 
@@ -535,13 +530,14 @@ export function rearmRetiredRunPoll(sessionId, swarmRunId) {
 /// On a subscription failure, retries with exponential backoff: 1s, 2s, 4s,
 /// 8s, capped at 15s. Shows a "reconnecting" state in the banner so the user
 /// knows progress is being recovered. Stops retrying once the run is terminal.
-function subscribeSwarmEvents(sessionId, swarmRunId, attempt) {
+function subscribeSwarmEvents(s, attempt) {
+  const { sessionId, swarmRunId } = s;
   const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/swarm/runs/${encodeURIComponent(swarmRunId)}/events`;
   const channel = new Channel();
-  channel.onmessage = handleSwarmEvent;
+  channel.onmessage = event => handleSwarmEvent(event, s);
   // Clear any previous subscribeError on a fresh attempt.
-  if (attempt > 0 && state.swarm?.sessionId === sessionId) {
-    state.swarm.reconnecting = true;
+  if (attempt > 0 && liveRun(s)) {
+    s.reconnecting = true;
     scheduleRender();
   }
   invoke("swarm_subscribe", {
@@ -551,12 +547,11 @@ function subscribeSwarmEvents(sessionId, swarmRunId, attempt) {
     token: state.token,
   }).then(() => {
     // The invoke resolved — the stream ended (terminal event or clean close).
-    if (state.swarm?.sessionId === sessionId) {
-      state.swarm.reconnecting = false;
+    if (liveRun(s)) {
+      s.reconnecting = false;
     }
   }).catch((error) => {
-    const s = state.swarm;
-    if (!s || s.sessionId !== sessionId || !isActiveStatus(s.status)) return;
+    if (!liveRun(s)) return;
     // Give up after too many consecutive failures so we don't hammer a
     // recovering gateway forever; surface a terminal recovery state instead.
     const MAX_RECONNECT_ATTEMPTS = 20;
@@ -578,10 +573,7 @@ function subscribeSwarmEvents(sessionId, swarmRunId, attempt) {
     scheduleRender();
     setTimeout(() => {
       // Only re-subscribe if the run is still active and we haven't navigated away.
-      const current = state.swarm;
-      if (current && current.sessionId === sessionId && isActiveStatus(current.status)) {
-        subscribeSwarmEvents(sessionId, swarmRunId, attempt + 1);
-      }
+      if (liveRun(s)) subscribeSwarmEvents(s, attempt + 1);
     }, delay);
   });
 }
@@ -606,28 +598,23 @@ const POLL_SILENCE_MS = 10 * 60 * 1000;
 ///
 /// [`armRunSnapshotPoll`]: ./poller.js
 export function armRunPoll(sessionId, swarmRunId) {
+  const s = swarmForSession(sessionId);
+  if (!liveRun(s) || s.swarmRunId !== swarmRunId) return;
   armRunSnapshotPoll({
     sessionId,
     runId: swarmRunId,
     intervalMs: 3000,
     idleSilenceMs: POLL_SILENCE_MS,
-    isActive: () => {
-      const s = state.swarm;
-      return !!s && s.sessionId === sessionId && isActiveStatus(s.status);
-    },
-    // The fingerprint covers everything the poll refreshes EXCEPT `s.seq`:
-    // the 1s liveness heartbeat bumps seq unconditionally while the banner
-    // is visible, and time passing is not run activity — counting it would
-    // make the lease never expire.
+    isActive: () => liveRun(s),
     fingerprint: () => {
-      const s = state.swarm;
       return JSON.stringify({ todos: s.todos, board: s.board, waves: s.waves, status: s.status });
     },
     // The tick: refresh the operator-visible surfaces, then the snapshot.
     onTick: async () => {
-      const s = state.swarm;
       await refreshSwarmTodos(s);
+      if (!liveRun(s)) return true;
       await refreshWaveBoard(s);
+      if (!liveRun(s)) return true;
       const snap = await gateway(
         `/api/v1/sessions/${encodeURIComponent(sessionId)}/swarm/runs/${encodeURIComponent(swarmRunId)}`,
       );
@@ -636,18 +623,20 @@ export function armRunPoll(sessionId, swarmRunId) {
       // lost (the per-run stream is live-only), so it must also schedule a
       // render — mutated-but-unrendered state is invisible to the operator.
       // See AUDIT_REPORT.md [P3] toolTimeline/pendingApproval persistence.
+      if (!liveRun(s)) return true;
       if (Array.isArray(snap?.children)) {
         hydrateChildrenFromSnapshot(s, snap.children);
         s.seq = (s.seq || 0) + 1;
         scheduleRender();
       }
-      if (snap?.status && snap.status !== "queued" && snap.status !== "running") {
+      const terminal = terminalSwarmStatus(snap?.status);
+      if (terminal) {
         // Terminal — finalize from the snapshot. `finalizeCompleted` is
         // idempotent so this is safe even if the SSE already finalized.
         // Returning true stops the poll (the shared helper clears the
-        // interval).
-        finalizeCompleted(sessionId, {
-          status: snap.status,
+        // interval). A paused/queued/running snapshot is not terminal.
+        finalizeCompleted(s, {
+          status: terminal,
           tokens_used: snap.result?.tokens_used ?? null,
           duration_ms: snap.result?.duration_ms ?? null,
           error: snap.result?.error ?? null,
@@ -667,7 +656,7 @@ export function armRunPoll(sessionId, swarmRunId) {
 /// changed.
 async function refreshSwarmTodos(s) {
   const result = await gateway(`/api/v1/sessions/${encodeURIComponent(s.sessionId)}/todos`);
-  if (!Array.isArray(result?.todos)) return;
+  if (!liveRun(s) || !Array.isArray(result?.todos)) return;
   const previous = JSON.stringify(s.todos || []);
   const next = JSON.stringify(result.todos);
   if (previous === next) return;
@@ -687,6 +676,7 @@ export async function refreshWaveBoard(s) {
   // Sync BEFORE the unchanged-waves early-return: post-run the same waves
   // arrive marked `historical` (the durable trail, #758) and the flag must
   // land even when the note list itself matches the last live snapshot.
+  if (!ownsRun(s)) return;
   s.boardHistorical = result?.historical === true;
   const previous = JSON.stringify(s.board ?? null);
   const next = JSON.stringify(result?.waves ?? []);
@@ -711,17 +701,31 @@ export async function cancelSwarm() {
     // The SSE stream should deliver the terminal event shortly. If it doesn't
     // (no bus, stream dropped), the poll fallback or this explicit finalize
     // flips the status so the banner doesn't hang.
-    if (state.swarm?.sessionId === s.sessionId && isActiveStatus(state.swarm.status)) {
-      finalizeCompleted(s.sessionId, { status: "cancelled", error: "Cancelled by operator" });
+    if (liveRun(s)) {
+      finalizeCompleted(s, { status: "cancelled", error: "Cancelled by operator" });
     }
   } catch (error) {
-    state.error = error.message || String(error);
+    if (!liveRun(s)) return;
+    s.error = error.message || String(error);
+    if (state.selectedSessionId === s.sessionId) state.error = s.error;
     requestRender();
   }
 }
 
 function isActiveStatus(status) {
   return status === "launching" || status === "running";
+}
+
+/// The terminal run statuses the snapshot route reports (mirrors
+/// `supervisor_status` in `swarm_routes.rs`). `queued`, `running` and
+/// `paused` are still in flight — a paused run is recoverable, so the poll
+/// must keep running instead of finalizing it.
+const TERMINAL_SWARM_STATUSES = new Set([
+  "completed", "failed", "cancelled", "interrupted", "timed_out",
+]);
+
+function terminalSwarmStatus(raw) {
+  return TERMINAL_SWARM_STATUSES.has(raw) ? raw : null;
 }
 
 function freshSwarmState(sessionId, goal) {
@@ -759,11 +763,10 @@ function freshSwarmState(sessionId, goal) {
   };
 }
 
-/// The channel callback: one call per Tauri SwarmEvent. Mutates `state.swarm`
+/// Each subscription closes over its launch, independent of the visible thread.
 /// and schedules a throttled render. Only `Completed` is terminal.
-export function handleSwarmEvent(event) {
-  const s = state.swarm;
-  if (!s) return;
+export function handleSwarmEvent(event, s = state.swarm) {
+  if (!liveRun(s)) return;
   // Any live run event proves the run lives — feed the stalled-run watch's
   // activity clock. The parent's deltas ride THIS channel, not a client
   // stream; without the feed a long silent model call (a Big planning for
@@ -775,13 +778,22 @@ export function handleSwarmEvent(event) {
       ingestProgress(s, event.payload);
       scheduleRender();
       break;
-    case "activity":
-      // Child tool/milestone events from the per-run events stream. Folded
-      // into the child-card timeline in Phase 5; for now they drive a render
-      // tick so the banner's spinner reflects live activity.
+    case "activity": {
+      // A launched worker's text lives in its own transcript. It proves
+      // liveness but changes neither the banner nor the persisted tool rows.
+      const type = event.payload?.activity?.type;
+      if (event.payload?.swarm && (type === "reasoning_delta" || type === "content_delta")) {
+        if (s.status === "launching") {
+          s.status = "running";
+          scheduleRender();
+        }
+        if (s.swarmRunId) rearmRetiredRunPoll(s.sessionId, s.swarmRunId);
+        break;
+      }
       ingestActivity(s, event.payload);
       scheduleRender();
       break;
+    }
     case "wave_note":
       // An operator note landed on a live wave board (steer or the direct
       // board post) — fold it into the feed so the Wave channel updates
@@ -790,7 +802,7 @@ export function handleSwarmEvent(event) {
       scheduleRender();
       break;
     case "completed":
-      finalizeCompleted(s.sessionId, event.payload);
+      finalizeCompleted(s, event.payload);
       break;
     case "error":
       // Transport-level error from the Tauri side (connection broke, gateway
@@ -921,8 +933,15 @@ function ingestProgress(s, payload) {
 /// ingestProgress). The snapshot's `pending_approval` is derived server-side
 /// from the authoritative broker row, so a lost `approval_requested` event is
 /// healed within one poll tick (3s) and the card clears when the row resolves.
-/// Only fills in fields that are absent — live events remain authoritative
-/// for the active view. See AUDIT_REPORT.md [P3] toolTimeline/pendingApproval.
+/// Missing fields are filled in, and a terminal `status` settles a card still
+/// reading live; otherwise live events stay authoritative for the active view.
+/// See AUDIT_REPORT.md [P3] toolTimeline/pendingApproval.
+
+/// Child phases a snapshot can settle a card to: the child's run ended.
+const SETTLED_SWARM_PHASES = new Set([
+  "completed", "failed", "cancelled", "max_iterations", "interrupted",
+]);
+
 export function hydrateChildrenFromSnapshot(s, children) {
   if (!s || !Array.isArray(children)) return;
   for (const c of children) {
@@ -949,6 +968,16 @@ export function hydrateChildrenFromSnapshot(s, children) {
       if (!child.childSessionId && c.child_session_id) child.childSessionId = c.child_session_id;
       if (!child.taskPreview && c.task) child.taskPreview = c.task;
       if (!child.integrationState && c.integration_state) child.integrationState = c.integration_state;
+      // A terminal snapshot status settles a card still reading live. The
+      // per-run stream is live-only (no replay), so a `completed` frame that
+      // lands while the subscription is reattaching — or after it dropped —
+      // is gone for good; without this the card spins, offers Stop, and holds
+      // the wave counter short forever. A non-terminal status never downgrades
+      // a settled card: live events stay authoritative in that direction.
+      if (SETTLED_SWARM_PHASES.has(String(c.status || "")) && childPhaseIsLive(child.phase)) {
+        child.phase = String(c.status);
+        child.activeTool = null;
+      }
     }
     if ((!child.toolTimeline || child.toolTimeline.length === 0) && Array.isArray(c.tool_timeline)) {
       child.toolTimeline = c.tool_timeline;
@@ -1075,7 +1104,7 @@ function ingestActivity(s, payload) {
       child.pendingApproval = null;
       break;
     default:
-      // status, reasoning_delta, content_delta, run_started, run_completed —
+      // status, run_started, run_completed —
       // bump seq so the render tick reflects live activity but don't store
       // per-child deltas (the child's own transcript shows those in detail).
       break;
@@ -1144,10 +1173,11 @@ function releasePlannerBubble(sessionId) {
 const activityPersistTimers = new Map();
 function persistChildActivity(s, waveIndex, childIndex, child) {
   if (!s?.sessionId || !s?.swarmRunId) return;
-  const key = `${s.swarmRunId}:${childIndex}`;
+  const key = JSON.stringify([s.sessionId, s.swarmRunId, childIndex]);
   clearTimeout(activityPersistTimers.get(key));
   activityPersistTimers.set(key, setTimeout(() => {
     activityPersistTimers.delete(key);
+    if (!ownsRun(s)) return;
     const sessionId = encodeURIComponent(s.sessionId);
     const runId = encodeURIComponent(s.swarmRunId);
     const path = `/api/v1/sessions/${sessionId}/swarm/runs/${runId}/children/${childIndex}/activity`;
@@ -1164,18 +1194,17 @@ function persistChildActivity(s, waveIndex, childIndex, child) {
 /// Mark the run complete and capture totals. Called from the swarm.completed
 /// SSE event (preferred — authoritative status) and as a fallback from the
 /// POST resolve path. Idempotent: once terminal, later calls are no-ops.
-function finalizeCompleted(sessionId, payload) {
-  const s = state.swarm;
-  if (!s || s.sessionId !== sessionId) return;
-  if (!isActiveStatus(s.status)) return;
+function finalizeCompleted(s, payload) {
+  if (!liveRun(s)) return;
+  const { sessionId } = s;
 
   // Map the authoritative terminal status through: "cancelled" must survive
-  // (R26) — the stop path and the snapshot poll both finalize with
-  // it, and collapsing it into "completed" rendered "Swarm completed" for a
-  // run the operator had just stopped, hiding that the cancellation took.
-  const status = payload?.status === "failed" ? "failed"
-    : payload?.status === "cancelled" ? "cancelled"
-    : "completed";
+  // (R26), and so must "interrupted"/"timed_out" (D2) — collapsing any of
+  // them into "completed" rendered "Swarm completed" for a run the operator
+  // had just stopped, for a run a gateway restart interrupted, or one the
+  // host timed out. Unknown/absent statuses (the POST resolve path) stay
+  // "completed".
+  const status = terminalSwarmStatus(payload?.status) ?? "completed";
   s.status = status;
   s.completedAt = Date.now();
   if (payload && typeof payload === "object") {
@@ -1190,7 +1219,9 @@ function finalizeCompleted(sessionId, payload) {
   // Release the Big Brain's live bubble only after the persisted history has
   // reloaded, so the integrated answer swaps in without a flash; then drain
   // the queue the live bubble was holding.
-  refreshHistory(sessionId).then(() => releasePlannerBubble(sessionId));
+  refreshHistory(sessionId).then(() => {
+    if (ownsRun(s)) releasePlannerBubble(sessionId);
+  });
   // The wave board's live registration dies at drain — BEFORE run-finalize —
   // so the last poll tick's board refresh already saw `[]`. The durable trail
   // (#758) serves it: one fetch at finalize keeps the Wave channel populated
@@ -1200,10 +1231,9 @@ function finalizeCompleted(sessionId, payload) {
 }
 
 /// POST-failure finalizer. Mirrors finalizeCompleted but forces failed status.
-function finalizeWithError(sessionId, error) {
-  const s = state.swarm;
-  if (!s || s.sessionId !== sessionId) return;
-  if (!isActiveStatus(s.status)) return;
+function finalizeWithError(s, error) {
+  if (!liveRun(s)) return;
+  const { sessionId } = s;
   s.status = "failed";
   s.completedAt = Date.now();
   s.error = error?.message || String(error);
@@ -1216,7 +1246,9 @@ function finalizeWithError(sessionId, error) {
   // carries the failure for its banner.
   if (state.selectedSessionId === sessionId) state.error = s.error;
   requestRender();
-  refreshHistory(sessionId).then(() => releasePlannerBubble(sessionId));
+  refreshHistory(sessionId).then(() => {
+    if (ownsRun(s)) releasePlannerBubble(sessionId);
+  });
 }
 
 /// Refresh history for the run's session so the Big Brain's integrated answer
@@ -1263,9 +1295,8 @@ export async function swarmStop() {
 /// lingering after the run is long over.
 export function clearSwarm(sessionId) {
   const id = sessionId || state.selectedSessionId;
-  if (state.swarm?.sessionId === id) {
+  if (state.swarms.delete(id)) {
     stopHeartbeat();
-    state.swarm = null;
     requestRender();
   }
 }

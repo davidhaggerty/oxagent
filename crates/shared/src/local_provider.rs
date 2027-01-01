@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn refusal_of_a_remote_host_names_the_operator_surface() {
-        let error = validate_loopback_base_url("https://api.anthropic.com/v1")
+        let error = validate_loopback_base_url("https://api.example.com/v1")
             .expect_err("a remote endpoint is not agent-registerable")
             .to_string();
         assert!(error.contains("not this machine"), "{error}");

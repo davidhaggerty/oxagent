@@ -13,9 +13,13 @@ case "$(uname -s)" in
   MINGW*|MSYS*)
     bundle=nsis
     export npm_config_script_shell="$(cygpath -w /bin/bash)"
-    gateway="$(cygpath -m "$gateway.exe")"
+    # MSVC's file tracker can exceed MAX_PATH under a long checkout path.
+    target_dir="$(cygpath -am "${CARGO_TARGET_DIR:-$target_dir}")"
+    gateway="$target_dir/release/oxagent.exe"
+    if [[ -z "${LIBCLANG_PATH:-}" && -f '/c/Program Files/LLVM/bin/libclang.dll' ]]; then
+      export LIBCLANG_PATH='C:/Program Files/LLVM/bin'
+    fi
     config="$(cygpath -m "$config")"
-    target_dir="$(cygpath -m "$target_dir")"
     ;;
   *) echo 'Use macOS, Linux, or Git Bash on Windows.' >&2; exit 1 ;;
 esac
@@ -44,5 +48,16 @@ case "$bundle" in
     printf '\nOpen %s and drag OxAgent to Applications.\n' "$app_dir/OxAgent-local.dmg"
     ;;
   deb) printf '\nInstall the .deb from %s/release/bundle/deb/.\n' "$CARGO_TARGET_DIR" ;;
-  nsis) printf '\nRun the setup .exe from %s/release/bundle/nsis/.\n' "$CARGO_TARGET_DIR" ;;
+  nsis)
+    shopt -s nullglob
+    version=$(node -p 'require("./package.json").version')
+    for installer in "$CARGO_TARGET_DIR/release/bundle/nsis/OxAgent_${version}_"*-setup.exe; do
+      if [[ -s "$installer" ]]; then
+        printf '\nRun the setup .exe: %s\n' "$installer"
+        exit 0
+      fi
+    done
+    echo "No OxAgent $version NSIS installer found under $CARGO_TARGET_DIR/release/bundle/nsis" >&2
+    exit 1
+    ;;
 esac

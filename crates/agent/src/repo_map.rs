@@ -23,6 +23,7 @@
 //! budget), so it is safe to rebuild on every context build; the heuristic
 //! scan is milliseconds on typical repos.
 
+use crate::context::relative_display;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -311,13 +312,6 @@ fn is_supported_source(name: &str) -> bool {
             | "dart"
             | "cs"
     )
-}
-
-fn relative_display(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .to_string()
 }
 
 /// Net brace movement on a single source line, for tracking a Rust test

@@ -20,16 +20,15 @@ members = [
 ]
 resolver = "2"
 
+# OxAgent — a local-first coding-agent platform (OxLoop runtime, gateway,
+# desktop app, CLI) with the OxMark eval harness.
+# Public repository: https://github.com/davidhaggerty/oxagent
 [workspace.package]
-version = "0.5.2"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.96"
 authors = ["David J Haggerty"]
 license-file = "LICENSE"
-description = "OxAgent — a local-first coding-agent platform (OxLoop runtime, gateway, desktop app, CLI) with the OxMark eval harness"
-repository = "https://github.com/davidhaggerty/oxagent"
-keywords = ["ai", "coding-agent", "llm", "benchmark", "evaluation"]
-categories = ["asynchronous", "network-programming"]
 
 [profile.release]
 lto = true

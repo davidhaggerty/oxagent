@@ -106,6 +106,158 @@ describe("retryLastStream — per-session message capture", () => {
     expect(state.toasts.at(-1).message).toMatch(/no user message to re-send/i);
     pending.catch(() => {});
   });
+
+  // Retry is a second attempt at the SAME turn, not a fresh send: the failed
+  // attempt already persisted its user row, so an ordinary resend appended a
+  // duplicate "You" bubble on every click (three identical rows after three
+  // retries). The resend targets that durable turn by index instead.
+  it("re-runs the persisted last turn in place instead of appending a copy", async () => {
+    state.selectedSessionId = "s4";
+    state.lastUserMessageBySession = { s4: "audit the session" };
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "stream_agent_activity") return new Promise(() => {});
+      if (command === "gateway_request" && String(args.path).includes("/history")) {
+        return gatewayBody({
+          history: [
+            { id: 1, role: "user", content: "first ask" },
+            { id: 2, role: "assistant", content: "answered" },
+            { id: 3, role: "user", content: "audit the session" },
+          ],
+        });
+      }
+      return Promise.resolve("{}");
+    });
+    const { retryLastStream } = await import("../state/streaming.js");
+    const pending = retryLastStream();
+    await vi.waitFor(() => {
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "stream_agent_activity")).toBe(true);
+    });
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === "stream_agent_activity");
+    const sent = JSON.parse(call[1].body);
+    expect(sent.message).toBe("audit the session");
+    expect(sent.edit_message_index).toBe(2);
+    pending.catch(() => {});
+  });
+
+  // A failed attempt that never persisted (its text is nowhere in the durable
+  // transcript) must stay an ordinary append — pointing edit_message_index at
+  // the previous turn would delete that turn's answer instead.
+  it("sends fresh when the failed attempt never persisted its row", async () => {
+    state.selectedSessionId = "s5";
+    state.lastUserMessageBySession = { s5: "never landed" };
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "stream_agent_activity") return new Promise(() => {});
+      if (command === "gateway_request" && String(args.path).includes("/history")) {
+        return gatewayBody({
+          history: [
+            { id: 1, role: "user", content: "earlier ask" },
+            { id: 2, role: "assistant", content: "answered" },
+          ],
+        });
+      }
+      return Promise.resolve("{}");
+    });
+    const { retryLastStream } = await import("../state/streaming.js");
+    const pending = retryLastStream();
+    await vi.waitFor(() => {
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "stream_agent_activity")).toBe(true);
+    });
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === "stream_agent_activity");
+    const sent = JSON.parse(call[1].body);
+    expect(sent.message).toBe("never landed");
+    expect(sent.edit_message_index).toBeUndefined();
+    pending.catch(() => {});
+  });
+
+  // A rejected continue nudge persists with `origin: "continue"`. Re-running it
+  // in place must carry that provenance, or the transcript turns the app's
+  // nudge into a You-bubble wearing the operator's voice.
+  it("keeps a retried continue nudge's provenance", async () => {
+    state.selectedSessionId = "s6";
+    state.lastUserMessageBySession = {};
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "stream_agent_activity") return new Promise(() => {});
+      if (command === "gateway_request" && String(args.path).includes("/history")) {
+        return gatewayBody({
+          history: [
+            {
+              id: 1,
+              role: "user",
+              content: "Continue from where you stopped, and finish the task.",
+              origin: "continue",
+            },
+          ],
+        });
+      }
+      return Promise.resolve("{}");
+    });
+    const { retryLastStream } = await import("../state/streaming.js");
+    const pending = retryLastStream();
+    await vi.waitFor(() => {
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "stream_agent_activity")).toBe(true);
+    });
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === "stream_agent_activity");
+    const sent = JSON.parse(call[1].body);
+    expect(sent.edit_message_index).toBe(0);
+    expect(sent.origin).toBe("continue");
+    pending.catch(() => {});
+  });
+});
+
+describe("retry-stream on the regenerate icon re-runs its prompt in place", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation((cmd) => {
+      if (cmd === "stream_agent_activity") return new Promise(() => {});
+      return Promise.resolve("{}");
+    });
+    state.streams = {};
+    state.sendingSessions = [];
+    state.lastUserMessageBySession = {};
+    state.sessions = [
+      { session_id: "s-regen-edit", title: "Regen edit", agent_id: "flash" },
+      { session_id: "s-regen-retry", title: "Regen retry", agent_id: "flash" },
+    ];
+    state.drafts = {};
+    state.attachments = [];
+    state.messageQueue = {};
+    state.editingMessageIndex = null;
+    state.error = null;
+    state.fleet = { selected_agent_id: null };
+  });
+
+  function sentBody() {
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === "stream_agent_activity");
+    return call ? JSON.parse(call[1].body) : null;
+  }
+
+  it("targets the clicked answer's user turn as an edit, not a new send", async () => {
+    state.selectedSessionId = "s-regen-edit";
+    state.history = [
+      { id: 1, role: "user", content: "prompt", timestamp: "2026-12-15T00:00:00Z" },
+      { id: 2, role: "assistant", content: "answer", timestamp: "2026-12-15T00:00:01Z" },
+    ];
+    state.historyOffset = 0;
+    state.historyTotal = 2;
+    const { clicks } = await import("../actions/sessions.js");
+    clicks["retry-stream"]({ target: { dataset: { messageIndex: "1" } } });
+    await vi.waitFor(() => expect(sentBody()).not.toBeNull());
+    expect(sentBody().message).toBe("prompt");
+    expect(sentBody().edit_message_index).toBe(0);
+  });
+
+  it("keeps the failed-run Retry path (no message index) an ordinary resend", async () => {
+    state.selectedSessionId = "s-regen-retry";
+    state.history = [];
+    state.historyOffset = 0;
+    state.historyTotal = 0;
+    state.lastUserMessageBySession = { "s-regen-retry": "captured prompt" };
+    const { clicks } = await import("../actions/sessions.js");
+    clicks["retry-stream"]({ target: { dataset: {} } });
+    await vi.waitFor(() => expect(sentBody()).not.toBeNull());
+    expect(sentBody().message).toBe("captured prompt");
+    expect(sentBody().edit_message_index).toBeUndefined();
+  });
 });
 
 describe("Session Settings recovery-profile mirror-back", () => {

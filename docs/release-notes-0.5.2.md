@@ -1,13 +1,15 @@
 # OxAgent 0.5.2
 
-Sixty-two commits since `v0.5.1`: instruction files became operator-owned, a model turn is now
+Since `v0.5.1`, instruction files became operator-owned, a model turn is now
 bounded by silence instead of wall clock, the paired-browser client finally streamed live,
 the benchmark lab gained three offline showcase suites and artifact viewing, and the
 desktop transcript was rebuilt around committed message ids.
 
 This version was re-cut after its first publication: Harmonic Wonderland no longer ships a
 supplied virtual-idol cast, so the installers, the source archive, and the mirror carry the
-smaller fixture tree and template revision 5.
+smaller fixture tree and template revision 5. The verification and commit list
+below describe the pre-cut snapshot, not the subsequent release cut, notices,
+macOS verification changes, fixture replacement and re-cut (#2358–#2362).
 
 ---
 
@@ -181,7 +183,7 @@ None outstanding. The two red gates of the previous audit are both closed on the
 commit: the yanked `serde 1.0.229` advisory is cleared by the `1.0.230` bump (#2357), and the
 three stale frontend tests are updated (#2356) so `npm test` is green.
 
-## Verification performed for this audit (commit `e30c92373`)
+## Verification performed for the pre-cut audit (commit `e30c92373`)
 
 - `bash scripts/check-deps.sh` — **passes**: workspace (491 crates), desktop shell (611
   crates), frontend `npm audit` 0 vulnerabilities.
@@ -210,7 +212,7 @@ signatures for in-app updates.
 
 ---
 
-## Full changelog (`v0.5.1..e30c92373`, 61 commits, newest first)
+## Pre-cut audit snapshot (`v0.5.1..e30c92373`, 61 commits, newest first)
 
 1. Move off the yanked serde 1.0.229 in both lockfiles (#2357)
 2. Update three stale frontend tests to the async panel and scope stamp (#2356)
@@ -273,4 +275,3 @@ signatures for in-app updates.
 59. benchmarks: keep an artifact viewable, and say when it cannot be (#2298)
 60. release: make plan a direct dependency of the desktop job (#2297)
 61. shared: refuse an artifact that imports a host the run cannot reach (#2296)
-62. benchmarks: author the musical lead instead of shipping Vita (#2361)

@@ -49,14 +49,16 @@ pub use claims::{Audience, IdTokenClaims, SignatureVerification, ISSUER};
 pub(crate) use credential_source::ChatGptCredentialSource;
 pub use flow::{
     begin, check_declined, exchange, token_response_has_plan_scope, validate_redirect_uri,
-    AuthorizationRequest, CallbackParams, PendingAuthorization, TokenResponse, AGENT_NAME_HINT,
-    AUTHORIZE_ENDPOINT, CALLBACK_PATH, DYNAMIC_CLIENT_ID, PLAN_SCOPE, RESOURCE, SCOPE,
-    TOKEN_ENDPOINT,
+    AuthorizationRequest, CallbackParams, ExchangeOutcome, PendingAuthorization, TokenResponse,
+    AGENT_NAME_HINT, AUTHORIZE_ENDPOINT, CALLBACK_PATH, DYNAMIC_CLIENT_ID, PLAN_SCOPE, RESOURCE,
+    SCOPE, TOKEN_ENDPOINT,
 };
 pub use listener::{bind_callback, wait_for_callback, BoundCallback, CALLBACK_WAIT_SECONDS};
 pub use pkce::PkceAttempt;
 pub use refresh::{is_unusable, merge_token, refresh, RefreshOutcome, UNUSABLE_REFRESH_CODES};
-pub use store::{CredentialRecord, CredentialStore, DEFAULT_REFRESH_SKEW_SECONDS};
+pub use store::{
+    CredentialRecord, CredentialStore, SavedRegistration, DEFAULT_REFRESH_SKEW_SECONDS,
+};
 
 /// A response body shortened for an error message.
 ///

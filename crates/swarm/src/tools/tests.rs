@@ -145,6 +145,29 @@ fn explicit_tasks_form_skips_the_batch_expansion() {
 }
 
 #[test]
+fn blank_prompt_template_is_absent_and_keeps_the_explicit_tasks_form() {
+    // Models pad unused optional string fields with "": a whitespace-only or
+    // empty prompt_template alongside explicit tasks must read as absent,
+    // never as a form-misuse error.
+    for blank in ["", "   "] {
+        let args = SwarmSpawnArgs {
+            base_ref: None,
+            tasks: vec![spawn_task("Audit the config loader for unknown keys.")],
+            prompt_template: Some(blank.to_string()),
+            items: vec![],
+            resume: Vec::new(),
+            access: None,
+            wave_index: 1,
+            background: false,
+        };
+        assert!(
+            expand_template_batch(&args).unwrap().is_none(),
+            "blank template {blank:?} falls through to the explicit tasks list"
+        );
+    }
+}
+
+#[test]
 fn distinct_task_bodies_pass_and_a_single_task_needs_no_dedup() {
     let tasks = vec![
         spawn_task("Audit the config loader for unknown keys."),
@@ -1426,18 +1449,20 @@ fn grug_agent_is_registered_by_its_own_constructor() {
 #[derive(Debug)]
 struct StatusOrchestrator {
     ctx: SwarmRunContext,
-    in_flight: Mutex<usize>,
-    updates: Mutex<Vec<shared::swarm::BackgroundUpdate>>,
+    background: Arc<crate::background::BackgroundState>,
     roster: Mutex<Vec<shared::swarm::LiveChild>>,
     adopted: Mutex<Vec<shared::swarm::LiveChild>>,
 }
 
 impl StatusOrchestrator {
     fn new(in_flight: usize) -> Arc<Self> {
+        let background = Arc::new(crate::background::BackgroundState::new());
+        for _ in 0..in_flight {
+            background.register_child();
+        }
         Arc::new(Self {
             ctx: test_run_context(4),
-            in_flight: Mutex::new(in_flight),
-            updates: Mutex::new(Vec::new()),
+            background,
             roster: Mutex::new(Vec::new()),
             adopted: Mutex::new(Vec::new()),
         })
@@ -1452,12 +1477,8 @@ impl StatusOrchestrator {
     }
 
     fn push_finished(&self) {
-        self.updates
-            .lock()
-            .unwrap()
-            .push(shared::swarm::BackgroundUpdate::Finished {
-                result: Box::new(result(GrubRunStatus::Completed)),
-            });
+        self.background
+            .push_finished(result(GrubRunStatus::Completed));
     }
 }
 
@@ -1470,8 +1491,7 @@ impl tools::SwarmOrchestrator for StatusOrchestrator {
     fn for_run(&self, ctx: SwarmRunContext) -> Arc<dyn tools::SwarmOrchestrator> {
         Arc::new(Self {
             ctx,
-            in_flight: Mutex::new(*self.in_flight.lock().unwrap()),
-            updates: Mutex::new(Vec::new()),
+            background: Arc::default(),
             roster: Mutex::new(Vec::new()),
             adopted: Mutex::new(Vec::new()),
         })
@@ -1489,11 +1509,15 @@ impl tools::SwarmOrchestrator for StatusOrchestrator {
     }
 
     fn background_in_flight(&self) -> usize {
-        *self.in_flight.lock().unwrap()
+        self.background.in_flight()
     }
 
     fn drain_background_updates(&self) -> Vec<shared::swarm::BackgroundUpdate> {
-        std::mem::take(&mut *self.updates.lock().unwrap())
+        self.background.drain()
+    }
+
+    async fn wait_background_updates(&self) -> Vec<shared::swarm::BackgroundUpdate> {
+        self.background.wait_updates().await
     }
 
     fn live_children(&self) -> Vec<shared::swarm::LiveChild> {
@@ -1520,7 +1544,7 @@ async fn status_reports_in_flight_and_consumes_what_it_shows() {
     // The pull side of a detached wave: an immediate report names the live
     // count and renders a finished child's digest. Draining is consuming —
     // the runner must not inject the same update again at the next boundary.
-    let orchestrator = StatusOrchestrator::new(2);
+    let orchestrator = StatusOrchestrator::new(3);
     orchestrator.push_finished();
     let ctx = context(Arc::clone(&orchestrator) as Arc<dyn tools::SwarmOrchestrator>);
     let first = SwarmStatusTool
@@ -1540,7 +1564,7 @@ async fn status_reports_in_flight_and_consumes_what_it_shows() {
         first.output
     );
     assert!(
-        orchestrator.updates.lock().unwrap().is_empty(),
+        orchestrator.background.drain().is_empty(),
         "the drain took the update with it"
     );
     let second = SwarmStatusTool
@@ -1573,24 +1597,22 @@ async fn status_says_nothing_is_running_once_the_wave_empties() {
 
 #[tokio::test]
 async fn status_waits_and_returns_as_soon_as_a_child_reports() {
-    // The "nap and recheck" case: nothing has reported when the call starts,
-    // so it blocks — and returns the moment a child lands instead of burning
-    // the whole wait.
     let orchestrator = StatusOrchestrator::new(1);
     let reporter = Arc::clone(&orchestrator);
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         reporter.push_finished();
-        *reporter.in_flight.lock().unwrap() = 0;
     });
-    let output = SwarmStatusTool
-        .execute(
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        SwarmStatusTool.execute(
             context(Arc::clone(&orchestrator) as Arc<dyn tools::SwarmOrchestrator>),
             serde_json::json!({"wait_seconds": 30}),
-        )
-        .await
-        .expect("the wait reports")
-        .output;
+        ),
+    )
+    .await
+    .expect("a completion wakes the waiter before a two-second polling tick")
+    .expect("the wait reports")
+    .output;
     assert!(
         output.contains("returned as soon as something reported"),
         "{output}"
@@ -1818,6 +1840,7 @@ struct SteeringOrchestrator {
     ctx: SwarmRunContext,
     landed: usize,
     cancelled: usize,
+    rejections: Vec<String>,
     notes: Mutex<Vec<(Option<usize>, String)>>,
     stops: Mutex<Vec<Option<usize>>>,
 }
@@ -1828,6 +1851,20 @@ impl SteeringOrchestrator {
             ctx: test_run_context(2),
             landed,
             cancelled,
+            rejections: Vec::new(),
+            notes: Mutex::new(Vec::new()),
+            stops: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// A live board that refused the note — the cap-rejection shape.
+    fn refusing(reason: &str) -> Arc<Self> {
+        let orchestrator = Self::new(0, 0);
+        Arc::new(Self {
+            ctx: orchestrator.ctx.clone(),
+            landed: 0,
+            cancelled: 0,
+            rejections: vec![reason.to_string()],
             notes: Mutex::new(Vec::new()),
             stops: Mutex::new(Vec::new()),
         })
@@ -1845,6 +1882,7 @@ impl tools::SwarmOrchestrator for SteeringOrchestrator {
             ctx,
             landed: self.landed,
             cancelled: self.cancelled,
+            rejections: self.rejections.clone(),
             notes: Mutex::new(Vec::new()),
             stops: Mutex::new(Vec::new()),
         })
@@ -1871,12 +1909,19 @@ impl tools::SwarmOrchestrator for SteeringOrchestrator {
         })
     }
 
-    async fn steer_children(&self, child_index: Option<usize>, message: &str) -> usize {
+    async fn steer_children(
+        &self,
+        child_index: Option<usize>,
+        message: &str,
+    ) -> shared::swarm::SteerOutcome {
         self.notes
             .lock()
             .unwrap()
             .push((child_index, message.to_string()));
-        self.landed
+        shared::swarm::SteerOutcome {
+            landed: self.landed,
+            rejections: self.rejections.clone(),
+        }
     }
 
     fn cancel_children(&self, child_index: Option<usize>) -> usize {
@@ -1965,6 +2010,117 @@ async fn steer_reports_an_unreachable_note_instead_of_failing() {
             .contains("No live wave board accepted the steer"),
         "{}",
         result.output
+    );
+}
+
+#[tokio::test]
+async fn steer_names_a_refused_note_as_a_refusal_not_a_dead_wave() {
+    // A live board that refused the note must not read as "no live board":
+    // the planner's corrective steer is capped, the wave is alive, and the
+    // "wave has finished" text is what sent it off to stop a running wave.
+    let orchestrator = SteeringOrchestrator::refusing(
+        "swarm_channel: note exceeds the 4000-character cap — post the short \
+         version and point siblings at the file",
+    );
+    let error = SwarmSteerTool
+        .execute(
+            context(Arc::clone(&orchestrator) as Arc<dyn tools::SwarmOrchestrator>),
+            serde_json::json!({"child_index": 2, "message": "a very long corrective brief"}),
+        )
+        .await
+        .expect_err("a refused note is a tool error the planner must react to");
+    let text = error.to_string();
+    assert!(
+        text.contains("refused the note") && text.contains("4000-character cap"),
+        "the board's own reason must surface: {text}"
+    );
+    assert!(
+        !text.contains("No live wave board"),
+        "a refusal must not read as an absent wave: {text}"
+    );
+}
+
+#[tokio::test]
+async fn a_top_level_access_reaches_an_explicit_task_list() {
+    // The planner passed `access: "workspace_write"` beside an explicit
+    // `tasks` list. The field only applied to the batch form, so the wave
+    // silently inherited the session tier — asked for workspace_write, ran
+    // full_access (2027-01-01). It must land on every task that did not name
+    // its own tier, and a task's own tier must still win.
+    #[derive(Debug)]
+    struct AccessOrchestrator {
+        ctx: SwarmRunContext,
+        seen: Mutex<Vec<Vec<Option<SwarmTaskAccess>>>>,
+    }
+
+    #[async_trait]
+    impl tools::SwarmOrchestrator for AccessOrchestrator {
+        fn run_context(&self) -> SwarmRunContext {
+            self.ctx.clone()
+        }
+
+        fn for_run(&self, ctx: SwarmRunContext) -> Arc<dyn tools::SwarmOrchestrator> {
+            Arc::new(Self {
+                ctx,
+                seen: Mutex::new(Vec::new()),
+            })
+        }
+
+        async fn swarm_spawn(&self, request: SwarmSpawnRequest) -> Result<SwarmSpawnOutcome> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(request.tasks.iter().map(|task| task.access).collect());
+            let results = request
+                .tasks
+                .iter()
+                .map(|_| result(GrubRunStatus::Completed))
+                .collect();
+            Ok(SwarmSpawnOutcome::Completed { results })
+        }
+
+        async fn grug_agent(
+            &self,
+            _request: shared::swarm::GrugAgentRequest,
+        ) -> Result<shared::swarm::GrugAgentOutcome> {
+            Err(Error::Tool("mock does not run subagents".to_string()))
+        }
+
+        async fn apply_child(
+            &self,
+            _workspace: &std::path::Path,
+            _child_index: usize,
+        ) -> Result<shared::swarm::ApplyOutcome> {
+            Ok(shared::swarm::ApplyOutcome::Rejected {
+                reason: "mock".to_string(),
+            })
+        }
+    }
+
+    let orchestrator = Arc::new(AccessOrchestrator {
+        ctx: test_run_context(2),
+        seen: Mutex::new(Vec::new()),
+    });
+    SwarmSpawnTool
+        .execute(
+            context(Arc::clone(&orchestrator) as Arc<dyn tools::SwarmOrchestrator>),
+            serde_json::json!({
+                "access": "workspace_write",
+                "tasks": [
+                    {"task": "fix the loader"},
+                    {"task": "audit the writer", "access": "read_only"}
+                ]
+            }),
+        )
+        .await
+        .expect("both tasks are under the cap");
+    assert_eq!(
+        *orchestrator.seen.lock().unwrap(),
+        vec![vec![
+            Some(SwarmTaskAccess::WorkspaceWrite),
+            Some(SwarmTaskAccess::ReadOnly),
+        ]],
+        "the top-level tier reaches an access-less task; a task's own tier wins"
     );
 }
 
@@ -2106,6 +2262,30 @@ fn an_omitted_background_argument_resolves_to_the_seat_default() {
         explicit.access.unwrap_or(Access::ReadOnly),
         explicit.worktree
     )));
+}
+
+#[tokio::test]
+async fn status_reports_the_wave_worker_slots() {
+    // The planner can only plan a wave against the real per-wave cap if the
+    // status report names it — otherwise the cap surfaces only as a rejected
+    // spawn.
+    let orchestrator = StatusOrchestrator::new(0);
+    let output = SwarmStatusTool
+        .execute(
+            context(Arc::clone(&orchestrator) as Arc<dyn tools::SwarmOrchestrator>),
+            serde_json::json!({}),
+        )
+        .await
+        .expect("status reports")
+        .output;
+    assert!(
+        output.starts_with("Worker slots: 4 "),
+        "the report leads with the slot budget: {output}"
+    );
+    assert!(
+        output.contains("at most 4 task(s)/resume(s)"),
+        "the per-wave cap rides the same line: {output}"
+    );
 }
 
 #[tokio::test]

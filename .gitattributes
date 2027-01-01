@@ -1,0 +1,13 @@
+# Normalize text files to LF in the working tree on every platform. Without this,
+# Windows runners (core.autocrlf=true) check out CRLF, which leaks into raw string
+# literals and include_str! fixtures and breaks wire-budget and content tests.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.gif binary
+*.woff binary
+*.woff2 binary
+*.pdf binary
+*.sqlite3 binary

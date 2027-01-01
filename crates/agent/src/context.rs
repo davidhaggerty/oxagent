@@ -1388,10 +1388,12 @@ pub(crate) fn triggered_skills(
 }
 
 pub(crate) fn relative_display(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .to_string()
+    match path.strip_prefix(root) {
+        Ok(relative) => relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/"),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 /// An `io::Write` sink that discards the bytes and counts them. Pairs with

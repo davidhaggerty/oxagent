@@ -17,7 +17,7 @@
 
 import { describe, it, expect } from "vitest";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const srcRoot = join(import.meta.dirname, "..");
 
@@ -74,7 +74,7 @@ describe("third-party notices coverage", () => {
     const text = notices();
     const files = [];
     const walk = (dir) => {
-      if (/\/test$/.test(dir)) return; // harness excluded
+      if (basename(dir) === "test") return; // harness excluded
       for (const entry of readdirSync(dir)) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) walk(full);
@@ -82,7 +82,7 @@ describe("third-party notices coverage", () => {
           // House lib files DO import npm packages (lib/markdown.js → marked,
           // highlight.js) and ship in the bundle — only the vendored allowlist
           // Is excluded, not the whole lib directory.
-          if (dir.endsWith("/lib") && VENDORED_LIB[entry]) continue;
+          if (basename(dir) === "lib" && VENDORED_LIB[entry]) continue;
           files.push(full);
         }
       }

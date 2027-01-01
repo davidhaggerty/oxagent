@@ -464,6 +464,91 @@ mod tests {
         }
     }
 
+    async fn seed_retention_session(
+        runtime: &OxAgentRuntime,
+        id: &str,
+        flag: Option<serde_json::Value>,
+    ) {
+        let mut metadata = shared::types::SessionMetadata::new();
+        let workspace = &runtime.generation().config.agent.workspace;
+        shared::types::apply_project_root(&mut metadata, Some(workspace.to_str().unwrap()));
+        if let Some(value) = flag {
+            metadata
+                .metadata
+                .insert(shared::types::SESSION_ARCHIVED_KEY.into(), value);
+        }
+        runtime
+            .sessions()
+            .create_with_metadata(id.to_owned(), metadata)
+            .await
+            .unwrap();
+        let mut message = shared::types::Message::user("keep this transcript");
+        if id != "recent" {
+            message.timestamp -= chrono::Duration::days(100);
+        }
+        runtime
+            .store()
+            .append_message(&id.to_owned(), message)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn archived_retention_only_deletes_old_inactive_archives() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = runtime_in(&dir).await;
+        let cases = [
+            ("absent", None),
+            ("null", Some(json!(null))),
+            ("false", Some(json!(false))),
+            ("zero", Some(json!(0))),
+            ("empty", Some(json!(""))),
+            ("true", Some(json!(true))),
+            ("one", Some(json!(1))),
+            ("recent", Some(json!(true))),
+            ("running", Some(json!(true))),
+        ];
+        let roots = [
+            dir.path().join(".oxagent/spool"),
+            dir.path().join(shared::canvas::CANVAS_DIR_NAME),
+        ];
+        for (id, flag) in &cases {
+            seed_retention_session(&runtime, id, flag.clone()).await;
+            for root in &roots {
+                std::fs::create_dir_all(root.join(id)).unwrap();
+                std::fs::write(root.join(id).join("artifact"), b"saved").unwrap();
+            }
+        }
+        let mut run = run_record("live", "running", Utc::now() - chrono::Duration::days(100));
+        run.status = "running".into();
+        run.finished_at = None;
+        runtime.store().record_agent_run(run).await.unwrap();
+        let report = runtime
+            .run_retention_sweep(SweepOptions {
+                days_override: Some(30),
+                vacuum: false,
+            })
+            .await
+            .unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.archived_sessions_deleted, 2);
+        for (id, _) in cases {
+            let keep = !matches!(id, "true" | "one");
+            assert_eq!(
+                runtime.sessions().exists(&id.to_owned()).await,
+                keep,
+                "{id}"
+            );
+            for root in &roots {
+                assert_eq!(
+                    root.join(id).join("artifact").exists(),
+                    keep,
+                    "{id}: {root:?}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn retention_sweep_ages_out_old_diagnostics_and_backups_and_keeps_the_newest_backup() {
         let dir = tempfile::tempdir().unwrap();

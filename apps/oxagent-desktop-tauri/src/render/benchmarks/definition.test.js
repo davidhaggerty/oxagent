@@ -233,16 +233,17 @@ describe("definitionCardActions — one primary + kebab (matches run cards)", ()
     expect(menu.querySelector('[data-action="delete-benchmark-runs"]')).toBeNull();
   });
 
-  it("offers Edit a copy (not Edit) when the definition is locked", () => {
+  it("offers Edit fields as copy (not Edit) when the definition is locked", () => {
     // A locked definition has runs and can't be edited in place: the kebab shows
-    // "Edit a copy…" instead of an Edit that would fail on save.
+    // "Edit fields as copy…" instead of an Edit that would fail on save.
     state.cardMenu = "def:locked";
     const node = parse(definitionCardActions({ benchmark_id: "locked" }, true));
     const menu = node.querySelector(".overflow-menu[data-menu]");
     expect(menu.querySelector('[data-action="edit-benchmark"]')).toBeNull();
     const editCopy = menu.querySelector('[data-action="duplicate-benchmark"][data-benchmark="locked"]');
     expect(editCopy).not.toBeNull();
-    expect(editCopy.textContent).toContain("Edit a copy");
+    expect(editCopy.textContent).toContain("Edit fields as copy");
+    expect(menu.querySelector('[data-action="refine-benchmark-in-chat"][data-benchmark="locked"]')).not.toBeNull();
     const deleteRuns = menu.querySelector('button.danger[data-action="delete-benchmark-runs"][data-benchmark="locked"]');
     expect(deleteRuns).not.toBeNull();
     expect(deleteRuns.textContent).toContain("Delete runs");
@@ -298,10 +299,11 @@ describe("right-click context menu — definition cards", () => {
     return document.querySelector("#chatWorkspace");
   }
 
-  it("renders View / Edit-a-copy / Duplicate / Run / Delete for a definition that has runs (locked)", () => {
+  it("renders View / Refine in chat / Edit-fields-as-copy / Duplicate / Run / Delete for a definition that has runs (locked)", () => {
     // oxmark-14 has a run in this fixture, so it's immutable: Edit becomes
-    // "Edit a copy" so the affordance never promises an in-place save the
-    // backend would reject. The card kebab and the right-click menu must agree.
+    // "Edit fields as copy" so the affordance never promises an in-place save
+    // the backend would reject, and Refine in chat sits beside it. The card
+    // kebab and the right-click menu must agree.
     const root = mountPanel();
     const card = root.querySelector('[data-context="benchmark-definition"][data-benchmark="oxmark-14"]');
     expect(card).not.toBeNull();
@@ -309,18 +311,19 @@ describe("right-click context menu — definition cards", () => {
     const menu = document.querySelector("#threadContextMenu");
     expect(menu).not.toBeNull();
     const actions = [...menu.querySelectorAll("button")].map((b) => b.dataset.action);
-    expect(actions).toEqual(["view-benchmark-definition", "duplicate-benchmark", "duplicate-benchmark", "run-benchmark", "delete-benchmark-runs", "delete-benchmark-def"]);
-    // The first duplicate is "Edit a copy…", the second is "Duplicate".
+    expect(actions).toEqual(["view-benchmark-definition", "refine-benchmark-in-chat", "duplicate-benchmark", "duplicate-benchmark", "run-benchmark", "delete-benchmark-runs", "delete-benchmark-def"]);
+    // The first duplicate is "Edit fields as copy…", the second is "Duplicate".
     const labels = [...menu.querySelectorAll("button")].map((b) => b.textContent.trim());
-    expect(labels[1]).toBe("Edit a copy…");
-    expect(labels[2]).toBe("Duplicate");
+    expect(labels[1]).toBe("Refine in chat…");
+    expect(labels[2]).toBe("Edit fields as copy…");
+    expect(labels[3]).toBe("Duplicate");
     // A locked suite also carries its unlock: delete the run history, then edit.
-    expect(labels[4]).toBe("Delete runs…");
+    expect(labels[5]).toBe("Delete runs…");
   });
 
-  it("renders Edit… (not Edit a copy) for a definition with no runs", () => {
+  it("renders Edit fields… (not Edit fields as copy) for a definition with no runs", () => {
     // A fresh definition with no runs is editable in place: the menu offers
-    // "Edit…" directly. (seed: extra benchmark + empty runs window)
+    // "Edit fields…" directly. (seed: extra benchmark + empty runs window)
     state.benchmarkResults = {
       benchmarks: [
         { benchmark_id: "oxmark-14", name: "OxMark 14", tasks: [] },
@@ -333,8 +336,8 @@ describe("right-click context menu — definition cards", () => {
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 50, clientY: 50 }));
     const menu = document.querySelector("#threadContextMenu");
     const labels = [...menu.querySelectorAll("button")].map((b) => b.textContent.trim());
-    expect(labels).toContain("Edit…");
-    expect(labels).not.toContain("Edit a copy…");
+    expect(labels).toContain("Edit fields…");
+    expect(labels).not.toContain("Edit fields as copy…");
   });
 });
 

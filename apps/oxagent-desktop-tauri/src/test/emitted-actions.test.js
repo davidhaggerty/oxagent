@@ -25,9 +25,11 @@
 
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 
 const srcRoot = join(import.meta.dirname, "..");
+const relPath = (path) => relative(srcRoot, path).split(sep).join("/");
+const isLibDir = (dir) => basename(dir) === "lib";
 
 // The same domain modules actions.js composes its registry from (actions.js
 // import block). Kept literal — adding a domain module to actions.js without
@@ -81,7 +83,7 @@ const SPECIAL_CONSUMERS = new Set([
 function corpusFiles() {
   const files = [];
   const walk = (dir) => {
-    if (/\/lib$/.test(dir)) return; // vendored
+    if (isLibDir(dir)) return; // vendored
     for (const entry of readdirSync(dir)) {
       const full = join(dir, entry);
       if (statSync(full).isDirectory()) walk(full);
@@ -105,7 +107,7 @@ function emittedNames(files) {
   const emitted = new Map(); // name -> [rel]
   for (const path of files) {
     const src = stripComments(readFileSync(path, "utf8"));
-    const rel = path.split("/src/")[1] ?? path;
+    const rel = relPath(path);
     for (const m of src.matchAll(/data-(?:action|form)="([a-z][a-z0-9-]+)"/g)) {
       (emitted.get(m[1]) ?? emitted.set(m[1], []).get(m[1])).push(rel);
     }
@@ -169,7 +171,7 @@ describe("data-attribute pairing census", () => {
     const emitted = new Map(); // name -> [rel]
     for (const path of files) {
       const src = stripComments(readFileSync(path, "utf8"));
-      const rel = path.split("/src/")[1] ?? path;
+      const rel = relPath(path);
       for (const m of src.matchAll(/data-([a-z][a-z0-9-]+)\s*=/g)) {
         (emitted.get(m[1]) ?? emitted.set(m[1], new Set()).get(m[1])).add(rel);
       }

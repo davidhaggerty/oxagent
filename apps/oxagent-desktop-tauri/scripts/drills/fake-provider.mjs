@@ -231,64 +231,6 @@ const server = createServer((req, res) => {
       return;
     }
     const toolCall = lastUser.includes("approval") && lastRole === "user";
-    // Benchmark-draft mode (`draft please`): the mini composer's one-shot
-    // authoring-draft call gets a canned scaffold-shaped benchmark JSON —
-    // the benchmark-authoring drill's success-path fixture.
-    if (lastUser.includes("draft please")) {
-      const draft = {
-        name: "Canned Draft Suite",
-        description: "Fixture draft from the fake provider.",
-        tasks: [
-          {
-            name: "canned_task",
-            prompt: "Reply with exactly: CANNED",
-            scoring_rule: "expected_contains",
-            expected_text: "CANNED",
-          },
-          {
-            name: "canned_verify",
-            prompt: "Run the checks.",
-            allowed_tools: ["process_exec"],
-            verification_commands: ["uv run pytest -q"],
-            scoring_rule: "requires_verification",
-            command_policy: [{ executable: "uv", args_prefix: ["run"], workspace_access: "read_write", timeout_seconds: 300 }],
-          },
-        ],
-      };
-      const draftContent = JSON.stringify(draft);
-      // The draft route calls the provider the streaming way, so the fixture
-      // must answer in the shape the REQUEST asked for: a plain body for a
-      // plain call, SSE chunks for a streamed one. Answering a streamed call
-      // with a plain body left the client with no content, and the route
-      // reported "the model returned no JSON object" — the authoring drill's
-      // mini-composer step has been red on main since the call became
-      // streaming.
-      if (stream) {
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache",
-          Connection: "keep-alive",
-        });
-        const chunk = (payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
-        const base = { id: "chatcmpl-fake-draft", object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: parsed.model || "local-test" };
-        chunk({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: draftContent }, finish_reason: null }] });
-        chunk({ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
-        chunk({ ...base, choices: [], usage: { prompt_tokens: 96, completion_tokens: 160, total_tokens: 256 } });
-        res.write("data: [DONE]\n\n");
-        res.end();
-        return;
-      }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({
-        id: "chatcmpl-fake-draft",
-        object: "chat.completion",
-        created: Math.floor(Date.now() / 1000),
-        model: parsed.model || "local-test",
-        choices: [{ index: 0, message: { role: "assistant", content: draftContent }, finish_reason: "stop" }],
-        usage: { prompt_tokens: 96, completion_tokens: 160, total_tokens: 256 },
-      }));
-      return;
-    }
     // Syntax-census mode: a prose answer whose body carries fenced Swift and
     // JavaScript blocks — the syntax-highlighting drill's transcript fixture
     // (keyword/string/comment/interpolation tokens in both languages). One

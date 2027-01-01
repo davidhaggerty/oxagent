@@ -568,6 +568,85 @@ async fn concurrent_chat_bindings_isolate_sessions_and_generations() {
     );
 }
 
+/// A cancel that lands while a tool call is in flight must end the run as
+/// CANCELLED. The tool race abandons the tool and reports the cancel as an
+/// error for the caller to finalize; propagating that error out of the run
+/// skips every terminal site, so the active-run guard's drop writes the
+/// durable row as `interrupted (await-point drop)` and a swarm child stopped
+/// by `swarm_steer stop` lands `failed`, not `cancelled`.
+#[tokio::test]
+async fn a_cancel_during_a_tool_call_lands_as_a_cancelled_run() {
+    let workspace = tempdir().unwrap();
+    let config = test_config(workspace.path());
+    let memory = wave_session("cancel-tool-session", workspace.path()).await;
+    let catalog = tools::ToolCatalogBuilder::new()
+        .register(sleepy(
+            "slow_read",
+            30_000,
+            tools::ToolConcurrency::Serial,
+            false,
+        ))
+        .build();
+    let llm = Arc::new(ScriptedProvider::new(vec![
+        tool_response("", vec![tool_call("call-1", "slow_read", json!({}))]),
+        text_response("the cancelled run must never reach a second turn"),
+    ]));
+    let agent = Agent::new_with_catalog(Arc::new(config), llm, Arc::clone(&memory), catalog, None)
+        .await
+        .unwrap();
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let bindings = RunBindings {
+        run_id: "run-cancel-tool".to_string(),
+        generation_id: 1,
+        cancellation: cancellation.clone(),
+        pause: None,
+        approval_broker: None,
+        swarm: None,
+        consult: None,
+        router_probe: None,
+        benchmark: None,
+        benchmark_control: None,
+        wave_channel: None,
+        approved_command_prefixes: Vec::new(),
+        approval_policy_override: None,
+        sandbox_read_only: false,
+    };
+    let canceller = cancellation.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        canceller.cancel();
+    });
+    let answer = agent
+        .process_message_with_bindings(
+            "cancel-tool-session".to_string(),
+            "run the slow tool",
+            "cli",
+            None,
+            bindings,
+            None,
+        )
+        .await
+        .expect("a cancelled run is not an error");
+    assert!(
+        answer.content.contains("Cancelled during tool execution"),
+        "the cancelling tool's error must finalize as the cancel it is: {}",
+        answer.content
+    );
+    let runs = memory
+        .list_agent_runs(&"cancel-tool-session".to_string(), 5, false)
+        .await
+        .unwrap();
+    let run = runs
+        .iter()
+        .find(|run| run.run_id == "run-cancel-tool")
+        .expect("the cancelled run is persisted");
+    assert_eq!(
+        run.status, "canceled",
+        "the durable row must read canceled, not interrupted: {:?}",
+        run.error
+    );
+}
+
 /// The consult preamble is injected into the system prompt only when the
 /// `consult` tool is registered — i.e. when the Small Brain can actually
 /// reach up. A bare agent (no consult tool) must NOT get the preamble, and
@@ -955,18 +1034,55 @@ async fn tool_failure_recovers_with_a_recovery_turn() {
     assert_eq!(response.content, "Recovered after tool failure");
 }
 
+static HOOK_LOG_BUFFER: std::sync::OnceLock<std::sync::Arc<std::sync::Mutex<Vec<u8>>>> =
+    std::sync::OnceLock::new();
+
+#[derive(Clone)]
+struct HookLogWriter;
+
+impl std::io::Write for HookLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        HOOK_LOG_BUFFER
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn init_hook_log_capture() {
+    HOOK_LOG_BUFFER.get_or_init(|| std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(|| HookLogWriter)
+        .finish();
+    let _ = tracing::subscriber::set_global_default(subscriber);
+}
+
 /// Post-run hook: the configured `[agent.loop]
 /// post_run_hook` command fires once per terminal run, sandboxed, with the
 /// run's metadata in the environment. The hook writes into the workspace
 /// (ReadWrite sandbox access), so the assertion reads the file back.
 #[tokio::test]
 async fn post_run_hook_fires_with_run_metadata_after_completion() {
+    init_hook_log_capture();
     let dir = tempdir().unwrap();
     let mut config = test_config(dir.path());
-    config.agent.loop_config.post_run_hook = Some(
-        "echo \"$OXAGENT_HOOK_STATUS|$OXAGENT_HOOK_TOTAL_TOKENS|$OXAGENT_HOOK_RUN_ID|$OXAGENT_HOOK_SESSION_ID\" > \"$OXAGENT_HOOK_WORKSPACE/hook.out\""
-            .to_string(),
-    );
+    let hook = if cfg!(windows) {
+        "echo %OXAGENT_HOOK_STATUS%^|%OXAGENT_HOOK_TOTAL_TOKENS%^|%OXAGENT_HOOK_RUN_ID%^|%OXAGENT_HOOK_SESSION_ID% > hook.out"
+    } else {
+        // Write relative to the sandbox cwd (the workspace); let stderr
+        // flow back through the captured output that `post_run` warns with.
+        r#"echo "$OXAGENT_HOOK_STATUS|$OXAGENT_HOOK_TOTAL_TOKENS|$OXAGENT_HOOK_RUN_ID|$OXAGENT_HOOK_SESSION_ID" > hook.out || { pwd >&2; ls -ld . >&2; exit 1; }"#
+    };
+    config.agent.loop_config.post_run_hook = Some(hook.to_string());
     let llm = Arc::new(ScriptedProvider::new(vec![text_response_with_usage(
         "done", 5, 3, 8,
     )]));
@@ -979,8 +1095,19 @@ async fn post_run_hook_fires_with_run_metadata_after_completion() {
 
     // The hook wrote status + token total + ids into the workspace.
     let hook_out = dir.path().join("hook.out");
-    let contents = std::fs::read_to_string(&hook_out)
-        .unwrap_or_else(|_| panic!("hook output missing at {}", hook_out.display()));
+    let contents = std::fs::read_to_string(&hook_out).unwrap_or_else(|error| {
+        let logs =
+            String::from_utf8_lossy(&HOOK_LOG_BUFFER.get().unwrap().lock().unwrap()).into_owned();
+        let hook_logs: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("Post-run hook"))
+            .collect();
+        panic!(
+            "hook output missing at {} ({error}); hook logs: {}",
+            hook_out.display(),
+            hook_logs.join(" | ")
+        )
+    });
     assert!(
         contents.contains("completed"),
         "terminal status in hook env: {contents}"
@@ -4650,9 +4777,10 @@ async fn independent_read_calls_run_as_one_wave_and_keep_call_order() {
 
 #[tokio::test]
 async fn a_serial_or_mutating_sibling_forces_the_ordered_walk() {
-    // All-or-nothing: one call that is not a pure read sends the whole response
-    // back to the ordered walk, so no read can observe a write half-done and no
-    // second approval can float beside the operator's real decision.
+    // Per-batch all-or-nothing: one call that is not a pure read is its own
+    // ordered batch (it never joins the read wave), so no read can observe a
+    // write half-done and no second approval can float beside the operator's
+    // real decision.
     for (label, sibling, sibling_tool) in [
         (
             "a serial tool",
@@ -4725,10 +4853,10 @@ async fn the_wave_width_is_a_batch_property_and_stays_capped() {
     let config = test_config(workspace.path());
     let memory = wave_session("wave-width-session", workspace.path()).await;
     let catalog = tools::ToolCatalogBuilder::new()
-        .register(sleepy("r1", 0, tools::ToolConcurrency::Parallel, false))
-        .register(sleepy("r2", 0, tools::ToolConcurrency::Parallel, false))
-        .register(sleepy("r3", 0, tools::ToolConcurrency::Parallel, false))
-        .register(sleepy("r4", 0, tools::ToolConcurrency::Parallel, false))
+        .register(sleepy("r1", 80, tools::ToolConcurrency::Parallel, false))
+        .register(sleepy("r2", 80, tools::ToolConcurrency::Parallel, false))
+        .register(sleepy("r3", 80, tools::ToolConcurrency::Parallel, false))
+        .register(sleepy("r4", 80, tools::ToolConcurrency::Parallel, false))
         .register(sleepy("r5", 0, tools::ToolConcurrency::Parallel, false))
         .register(sleepy("w1", 0, tools::ToolConcurrency::Serial, true))
         .build();
@@ -4742,6 +4870,40 @@ async fn the_wave_width_is_a_batch_property_and_stays_capped() {
     .await
     .unwrap();
 
+    let names = ["r1", "r2", "w1", "r3", "r4"];
+    let calls = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| tool_call(format!("mixed-{i}"), name, json!({})))
+        .collect();
+    let rows = agent
+        .execute_tool_calls_ordered(
+            &"wave-width-session".to_string(),
+            "cli",
+            None,
+            calls,
+            &names.map(str::to_owned).into_iter().collect(),
+            &crate::activity::ActivityEmitter::none(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.0.name.as_str())
+            .collect::<Vec<_>>(),
+        names
+    );
+    for pair in [0, 3] {
+        assert!(rows[pair + 1].2.started_at < rows[pair].2.finished_at);
+    }
+    for read in [0, 1] {
+        assert!(rows[read].2.finished_at <= rows[2].2.started_at);
+    }
+    for read in [3, 4] {
+        assert!(rows[read].2.started_at >= rows[2].2.finished_at);
+    }
     let batch = |names: &[&str]| -> Vec<(usize, ToolCall)> {
         names
             .iter()
@@ -4774,8 +4936,8 @@ async fn a_configured_width_of_one_disables_the_wave() {
     config.agent.loop_config.parallel_tool_call_width = 1;
     let memory = wave_session("wave-width-one-session", workspace.path()).await;
     let catalog = tools::ToolCatalogBuilder::new()
-        .register(sleepy("r1", 0, tools::ToolConcurrency::Parallel, false))
-        .register(sleepy("r2", 0, tools::ToolConcurrency::Parallel, false))
+        .register(sleepy("r1", 80, tools::ToolConcurrency::Parallel, false))
+        .register(sleepy("r2", 80, tools::ToolConcurrency::Parallel, false))
         .build();
     let agent = Agent::new_with_catalog(
         Arc::new(config),
@@ -6545,6 +6707,69 @@ async fn test_process_message_with_attachments_uses_multimodal_current_turn() {
 
     let stored = memory.get_history(&"session".to_string()).await.to_vec();
     assert_eq!(stored.first().unwrap().attachments.len(), 1);
+}
+
+#[tokio::test]
+async fn audio_refusal_keeps_images_and_prevents_repeated_audio_uploads() {
+    let dir = tempdir().unwrap();
+    let mut config = test_config(dir.path());
+    config.agent.inline_images = true;
+    config.agent.inline_audio = true;
+    let attachments = [
+        (AttachmentKind::Image, "plot.png"),
+        (AttachmentKind::Audio, "hit.wav"),
+    ]
+    .map(|(kind, name)| {
+        std::fs::write(dir.path().join(name), b"test").unwrap();
+        MessageAttachment {
+            kind,
+            name: name.into(),
+            path: name.into(),
+            mime_type: None,
+            text_excerpt: None,
+        }
+    });
+    let llm = Arc::new(ScriptedProvider::new(vec![
+        tool_response("", vec![tool_call("again", "listen_audio", serde_json::json!({"path":"hit.wav"}))]),
+        text_response("From the plot only."),
+    ]).with_errors(vec![Error::Llm(
+        "422 Unprocessable Entity: messages[5].content[1]: unknown variant `input_audio`, expected one of `text`, `image_url`, `file`".into(),
+    )]));
+    let memory = persistent_store(dir.path()).await;
+    let agent = Agent::new(Arc::new(config), llm.clone(), memory.clone())
+        .await
+        .unwrap();
+    agent
+        .process_message_with_attachments(
+            "mixed".into(),
+            "Compare the two.",
+            &attachments,
+            "cli",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let seen = llm.messages().await;
+    assert_eq!(seen.len(), 3);
+    for (index, request) in seen.iter().enumerate() {
+        assert!(request.iter().any(|message| message.content.has_images()));
+        let has_audio = request.iter().any(|message| matches!(
+            &message.content, llm_providers::MessageContent::MultiModal(parts)
+            if parts.iter().any(|part| matches!(part, llm_providers::ContentPart::InputAudio { .. }))
+        ));
+        assert_eq!(has_audio, index == 0);
+        if index > 0 {
+            assert!(request
+                .iter()
+                .any(|message| message.content.text_content().contains("Audio unavailable")));
+        }
+    }
+    let notes = memory
+        .read_agent_run_events_by_name("oxloop.media.audio_removed_retry".into(), 10)
+        .await
+        .unwrap();
+    assert_eq!(notes.len(), 1);
 }
 
 #[tokio::test]
@@ -9343,17 +9568,7 @@ async fn process_job_notices_drain_once_and_delivered_ones_stay_hidden() {
     let agent = Agent::new(Arc::new(config), llm, memory).await.unwrap();
     let session_id: SessionId = "process-notice-session".to_string();
     let registry = agent.session_process_jobs(&session_id).await;
-    let spawn_group_leader = |secs: &str| {
-        let mut command = std::process::Command::new("/bin/sleep");
-        command.arg(secs);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        command.spawn().unwrap()
-    };
-    let register_job = |id: String, secs: &str| {
+    let register_job = |id: String, secs: u64| {
         let spool_path = format!(".oxagent/spool/process-notice-session/{id}.txt");
         let record = tools::ProcessJobRecord {
             id,
@@ -9372,7 +9587,7 @@ async fn process_job_notices_drain_once_and_delivered_ones_stay_hidden() {
             .register(
                 record,
                 16,
-                spawn_group_leader(secs),
+                shared::test_artifacts::spawn_sleeper(secs).unwrap(),
                 tempfile::TempDir::new().unwrap(),
                 std::time::Instant::now() + std::time::Duration::from_secs(60),
             )
@@ -9384,7 +9599,7 @@ async fn process_job_notices_drain_once_and_delivered_ones_stay_hidden() {
     // job to reach a terminal state — the watcher sets the state and queues the
     // notice in the same step, so the state is the event.
     let exiting_id = tools::new_job_id();
-    register_job(exiting_id.clone(), "0");
+    register_job(exiting_id.clone(), 0);
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let notes = loop {
         let notes = agent.drain_process_job_notices(&session_id, Some(3)).await;
@@ -9414,7 +9629,7 @@ async fn process_job_notices_drain_once_and_delivered_ones_stay_hidden() {
     // A job the model killed itself was delivered inline (`kill` marks the
     // notice delivered): the boundary drain must not repeat it.
     let killed_id = tools::new_job_id();
-    register_job(killed_id.clone(), "30");
+    register_job(killed_id.clone(), 30);
     // Let the watcher start polling before the kill (the flag is checked
     // per poll; a kill that lands first is observed on the first one).
     tokio::time::sleep(Duration::from_millis(150)).await; // negative-wait: the watcher's first poll has no observable event, and this delay is what puts the watcher and the kill in the same window
@@ -9443,13 +9658,6 @@ async fn shutdown_drain_kills_live_jobs_inside_the_grace() {
     let agent = Agent::new(Arc::new(config), llm, memory).await.unwrap();
     let session_id: SessionId = "shutdown-drain-session".to_string();
     let registry = agent.session_process_jobs(&session_id).await;
-    let mut command = std::process::Command::new("/bin/sleep");
-    command.arg("30");
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
     let record = tools::ProcessJobRecord {
         id: tools::new_job_id(),
         session_id: session_id.clone(),
@@ -9467,7 +9675,7 @@ async fn shutdown_drain_kills_live_jobs_inside_the_grace() {
         .register(
             record,
             16,
-            command.spawn().unwrap(),
+            shared::test_artifacts::spawn_sleeper(30).unwrap(),
             tempfile::TempDir::new().unwrap(),
             std::time::Instant::now() + std::time::Duration::from_secs(60),
         )
@@ -9534,6 +9742,101 @@ fn budget_checkpoints_fire_once_each_and_quote_the_runway() {
         budget_checkpoint_note(&IterationBudget::new(0), &mut BudgetNotes::default()).is_none(),
         "an uncapped run has no ceiling to warn about"
     );
+}
+
+/// A protocol-valid wire transcript answers every assistant `tool_calls`
+/// entry with one `tool` message per id before any other role — the shape
+/// strict OpenAI-compatible providers enforce.
+fn wire_tool_groups_are_balanced(messages: &[ChatMessage]) -> bool {
+    let mut owed: Option<Vec<&str>> = None;
+    for message in messages {
+        if message.role == "tool" {
+            let Some(id) = message.tool_call_id.as_deref() else {
+                return false;
+            };
+            let Some(open) = owed.as_mut() else {
+                return false;
+            };
+            if !open.contains(&id) {
+                return false;
+            }
+            open.retain(|candidate| *candidate != id);
+            continue;
+        }
+        if owed.take().is_some_and(|open| !open.is_empty()) {
+            return false;
+        }
+        if message.role == "assistant" {
+            owed = message
+                .tool_calls
+                .as_deref()
+                .filter(|calls| !calls.is_empty())
+                .map(|calls| calls.iter().map(|call| call.id.as_str()).collect());
+        }
+    }
+    owed.is_none_or(|open| open.is_empty())
+}
+
+/// The budget checkpoint note is a mid-run wire append. A run that crosses the
+/// checkpoint threshold after a tool iteration must still send every assistant
+/// `tool_calls` entry answered by its tool results: a note placed inside the
+/// open group made strict OpenAI-compatible providers reject the whole request
+/// with a 400 ("An assistant message with 'tool_calls' must be followed by tool
+/// messages responding to each 'tool_call_id'").
+#[tokio::test]
+async fn budget_checkpoint_note_never_splits_a_tool_call_group() {
+    let dir = tempdir().unwrap();
+    let mut config = test_config(dir.path());
+    // A 15-turn cap puts the final-turns note on iteration 5 (9 turns left),
+    // after five tool iterations — the mid-history shape that broke.
+    config.agent.loop_config.max_turns = 15;
+    std::fs::write(dir.path().join("notes.txt"), "notes").unwrap();
+
+    let mut responses = Vec::new();
+    for index in 0..5 {
+        responses.push(ChatResponse {
+            content: format!("Inspecting {index}"),
+            reasoning_content: None,
+            tool_calls: Some(vec![tool_call(
+                format!("read-{index}"),
+                "read",
+                json!({"path": "notes.txt"}),
+            )]),
+            finish_reason: Some("tool_calls".to_string()),
+            usage: TokenUsage::default(),
+        });
+    }
+    responses.push(text_response("Done."));
+    let llm = Arc::new(ScriptedProvider::new(responses));
+    let memory = persistent_store(dir.path()).await;
+    let agent = Agent::new(Arc::new(config), llm.clone(), memory)
+        .await
+        .unwrap();
+
+    let response = run_turn(&agent, "session", "check the notes")
+        .await
+        .unwrap();
+    assert_eq!(response.content, "Done.");
+
+    let requests = llm.messages().await;
+    assert_eq!(requests.len(), 6, "one provider request per iteration");
+    let last = requests.last().unwrap();
+    assert!(
+        last.iter().any(|message| {
+            message.role == "system"
+                && message
+                    .content
+                    .text_content()
+                    .contains("Budget checkpoint:")
+        }),
+        "the budget note must reach the final request"
+    );
+    for (index, request) in requests.iter().enumerate() {
+        assert!(
+            wire_tool_groups_are_balanced(request),
+            "request {index} is not protocol-valid: {request:?}"
+        );
+    }
 }
 
 #[test]

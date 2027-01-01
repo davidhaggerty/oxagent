@@ -438,7 +438,7 @@ impl ToolContract {
 /// A tool description is measured INTO the core wire surface (the budget
 /// guard sums `{name, description, parameters}` per tool), so changing one is
 /// a tool-surface change and the contract moves with it.
-pub const WORKSPACE_TOOL_SURFACE_VERSION: &str = "workspace.v64";
+pub const WORKSPACE_TOOL_SURFACE_VERSION: &str = "workspace.v65";
 
 /// Ceiling on how many independent read-only tool calls one model response may
 /// run at once. `[agent.loop] parallel_tool_call_width` clamps into
@@ -2236,9 +2236,9 @@ impl GrugSurface {
 /// value (the per-session setter merges); at run start, an absent axis falls
 /// through the cascade (roster members default to all configured Small
 /// Brains, thinking levels to each profile's configured effort,
-/// `direct_writes` to `false`). `worker_reasoning` is a `BTreeMap` so the
-/// stored key — and with it the run-start resolution — serializes
-/// deterministically.
+/// `direct_writes` to `false`, `worker_count` to `[swarm] default_workers`).
+/// `worker_reasoning` is a `BTreeMap` so the stored key — and with it the
+/// run-start resolution — serializes deterministically.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GrugRoster {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2256,6 +2256,13 @@ pub struct GrugRoster {
     /// under a prompt-approval session stays inert.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_access_children: Option<bool>,
+    /// Worker slots this session's delegated waves may run at once. Unset
+    /// falls back to `[swarm] default_workers`; every delegation path
+    /// (`for_chat_run` and the launch route) clamps it to `[swarm]
+    /// max_workers`. This is the per-session dial the UI's worker-slot
+    /// stepper persists so the knob matches what a chat-path wave does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_count: Option<u32>,
 }
 
 impl GrugRoster {
@@ -2268,6 +2275,7 @@ impl GrugRoster {
             && self.worker_reasoning.is_none()
             && self.direct_writes.is_none()
             && self.full_access_children.is_none()
+            && self.worker_count.is_none()
     }
 
     /// The resolved Subagents surface: the stored string parsed, `Auto` when

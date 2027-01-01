@@ -276,9 +276,9 @@ impl<E> SseEventCoalescer<E> for NoCoalesce<E> {
 }
 
 /// How long a held delta waits for more before it must cross the IPC bridge.
-/// ~one video frame: bursts merge, a lone delta's latency stays invisible
-/// next to the frontend's own ≥80 ms parse / 100 ms render floors.
-const DELTA_COALESCE_WINDOW: Duration = Duration::from_millis(32);
+/// Half a 30fps frame: bursts merge, and the shell never becomes the ceiling
+/// below the frontend's own 32 ms (30 fps) paint floor.
+const DELTA_COALESCE_WINDOW: Duration = Duration::from_millis(16);
 
 /// Fold cap: past this much held delta text, flush and start a fresh window —
 /// no merged event grows unboundedly on a degenerate firehose.

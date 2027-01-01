@@ -155,7 +155,7 @@ describe("the leaderboard in the Lab panel", () => {
     // nothing.
     state.benchmarkResults.runs = [
       run(1, { model: "deepseek-flash", score: 0.9 }),
-      run(2, { model: "claude-4", score: 0.4 }),
+      run(2, { model: "glm-4", score: 0.4 }),
     ];
     state.labSearch = "deepseek";
     const node = parse(benchmarkPanel());

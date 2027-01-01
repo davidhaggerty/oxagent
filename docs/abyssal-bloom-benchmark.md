@@ -4,7 +4,7 @@ A public OxMark template for building an interactive, fully procedural underwate
 
 | Contract | Value |
 |---|---|
-| Template / version | `abyssal-bloom` / 1 |
+| Template / version | `abyssal-bloom` / 2 |
 | Task | `abyssal-bloom:bioluminescent_ecosystem` |
 | Deliverable | `abyssal-bloom.html` at the workspace root, plus any local dependencies |
 | Budget | 280 iterations; 5,400 seconds |

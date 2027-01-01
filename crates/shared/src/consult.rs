@@ -253,7 +253,7 @@ pub struct ConsultRunSummary {
     /// provider reports no breakdown.
     #[serde(default)]
     pub cached_input_tokens: usize,
-    /// Provider-reported cache-write tokens (Messages-wire providers), when the
+    /// Provider-reported cache-write tokens, when the
     /// provider reports a breakdown.
     #[serde(default)]
     pub cache_write_tokens: usize,

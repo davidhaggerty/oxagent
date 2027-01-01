@@ -130,6 +130,13 @@ impl Error {
         matches!(self, Error::Llm(msg) if is_media_content_refusal_text(msg))
     }
 
+    /// The endpoint's content schema rejected the `input_audio` part itself.
+    /// This is narrower than a malformed clip: the variant is unknown, so
+    /// only audio is dropped and images can stay for vision-capable models.
+    pub fn is_audio_content_refusal(&self) -> bool {
+        matches!(self, Error::Llm(msg) if is_audio_content_refusal_text(msg))
+    }
+
     /// The provider refused the request on a **usage window** (quota), not a
     /// momentary rate limit: the body says the account's limit is reached and
     /// usually names a reset far enough out that the default breaker TTL is
@@ -248,7 +255,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 ///
 /// Markers cover the OpenAI-style message ("This model's maximum context
 /// length is …"), the `context_length_…` error codes, and the
-/// Gemini/Anthropic phrasings. A generic 400 body matches none of them, which
+/// other provider phrasings. A generic 400 body matches none of them, which
 /// is what keeps a non-size failure from counting as one.
 pub fn is_context_overflow_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
@@ -259,6 +266,16 @@ pub fn is_context_overflow_text(text: &str) -> bool {
         || lower.contains("too many tokens")
         || lower.contains("input is too long")
         || lower.contains("prompt is too long")
+}
+
+/// True when provider body text says this endpoint's content schema has no
+/// `input_audio` variant. Deliberately narrower than "audio" errors: bad clip
+/// data or format is a tool/input bug, not evidence the endpoint cannot hear.
+pub fn is_audio_content_refusal_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    (lower.contains("unknown variant `input_audio`")
+        || lower.contains("unknown variant \"input_audio\""))
+        && lower.contains("expected one of")
 }
 
 /// True when provider body text says a *content part's type* is wrong for this
@@ -500,6 +517,20 @@ mod tests {
         assert!(
             !Error::Llm("HTTP error: 500: Upstream request failed".to_string()).is_quota_limit()
         );
+    }
+
+    #[test]
+    fn unknown_audio_variant_is_a_media_refusal_not_a_bad_clip() {
+        let refusal = "422 Unprocessable Entity: messages[5].content[1]: unknown variant `input_audio`, expected one of `text`, `image_url`, `file`";
+        assert!(Error::Llm(refusal.into()).is_audio_content_refusal());
+        assert!(!is_media_content_refusal_text(refusal));
+        for unrelated in [
+            "422 Unprocessable Entity: invalid input_audio.data",
+            "unknown variant `video`, expected one of `text`, `input_audio`",
+            "unknown variant `input_audio_format`",
+        ] {
+            assert!(!is_audio_content_refusal_text(unrelated));
+        }
     }
 
     #[test]

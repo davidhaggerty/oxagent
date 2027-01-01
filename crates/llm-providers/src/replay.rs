@@ -796,10 +796,10 @@ mod tests {
 
     #[test]
     fn a_scenario_name_becomes_a_safe_file_name() {
-        let path = cassette_path(Path::new("/tmp/cassettes"), "claude/sonnet 4");
+        let path = cassette_path(Path::new("/tmp/cassettes"), "org/model 4");
         assert_eq!(
             path.file_name().and_then(|name| name.to_str()),
-            Some("claude-sonnet-4.jsonl")
+            Some("org-model-4.jsonl")
         );
     }
 
@@ -819,7 +819,7 @@ mod tests {
         let directory = root.path().join("nested/cassettes");
         let messages = vec![message("user", "say hi")];
         let wrapped = record_into(
-            "claude/sonnet 4",
+            "org/model 4",
             scripted(vec![answer("hi", vec![])]),
             &directory,
         )
@@ -827,9 +827,9 @@ mod tests {
 
         wrapped.chat(&messages, &[]).await.unwrap();
 
-        let path = directory.join("claude-sonnet-4.jsonl");
+        let path = directory.join("org-model-4.jsonl");
         let cassette =
-            Cassette::parse("claude/sonnet 4", &std::fs::read_to_string(&path).unwrap()).unwrap();
+            Cassette::parse("org/model 4", &std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(cassette.records.len(), 1);
         assert_eq!(cassette.records[0].response, "hi");
     }

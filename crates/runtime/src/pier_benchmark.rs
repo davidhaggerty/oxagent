@@ -97,17 +97,52 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
-    if !metadata.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o111 != 0
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        true
+        // CreateProcess runs PATHEXT binaries directly, never extensionless
+        // scripts or documents such as `.txt`.
+        metadata.is_file()
+            && path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(is_windows_executable_extension)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        metadata.is_file()
+    }
+}
+
+#[cfg(windows)]
+fn is_windows_executable_extension(extension: &str) -> bool {
+    ["exe", "com", "bat", "cmd"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+}
+
+/// Candidate paths to probe for `name` inside `dir`: on Windows a bare name
+/// (`uv`) resolves to its PATHEXT binary (`uv.exe`) before the literal name.
+fn tool_candidates(dir: &Path, name: &str) -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        if Path::new(name).extension().is_some() {
+            return vec![dir.join(name)];
+        }
+        let mut candidates: Vec<PathBuf> = ["exe", "com", "bat", "cmd"]
+            .iter()
+            .map(|extension| dir.join(format!("{name}.{extension}")))
+            .collect();
+        candidates.push(dir.join(name));
+        candidates
+    }
+    #[cfg(not(windows))]
+    {
+        vec![dir.join(name)]
     }
 }
 
@@ -126,11 +161,12 @@ fn resolve_tool_in(
     dirs.extend(pier_tool_homes(home));
     let mut probed: Vec<String> = Vec::new();
     for dir in &dirs {
-        let candidate = dir.join(name);
-        if is_executable_file(&candidate) {
-            return Ok(candidate);
+        for candidate in tool_candidates(dir, name) {
+            if is_executable_file(&candidate) {
+                return Ok(candidate);
+            }
+            probed.push(candidate.display().to_string());
         }
-        probed.push(candidate.display().to_string());
     }
     Err(Error::Gateway(format!(
         "cannot find `{name}` on PATH or in the well-known tool homes; probed: {}",
@@ -1059,8 +1095,17 @@ mod tests {
                     || key == "USER"
                     || key == "LOGNAME"
                     || key == "USERNAME"
-                    || key.contains("PROXY")
-                    || key.contains("CERT_")
+                    || matches!(
+                        key.as_str(),
+                        "HTTP_PROXY"
+                            | "HTTPS_PROXY"
+                            | "NO_PROXY"
+                            | "http_proxy"
+                            | "https_proxy"
+                            | "no_proxy"
+                            | "SSL_CERT_FILE"
+                            | "SSL_CERT_DIR"
+                    )
                     || key.starts_with("UV_")
             }),
             "an unlisted variable reached the harness child: {:?}",
@@ -1321,22 +1366,31 @@ mod tests {
         }));
     }
 
+    fn launcher_path(entries: &[&str]) -> std::ffi::OsString {
+        std::env::join_paths(entries.iter().map(Path::new)).unwrap()
+    }
+
+    fn executable_tool_name(stem: &str) -> String {
+        #[cfg(windows)]
+        {
+            format!("{stem}.exe")
+        }
+        #[cfg(not(windows))]
+        {
+            stem.to_string()
+        }
+    }
+
     /// The macOS GUI-launcher PATH, verbatim, must come first and must not
     /// be duplicated by the appended tool homes.
     #[test]
     fn pier_child_path_appends_tool_homes_after_the_launcher_entries() {
-        let path = pier_child_path(
-            Some(std::ffi::OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")),
-            Some(Path::new("/Users/op")),
-        );
-        let entries: Vec<String> = path
-            .to_string_lossy()
-            .split(':')
-            .map(str::to_string)
-            .collect();
+        let launcher = launcher_path(&["/usr/bin", "/bin", "/usr/sbin", "/sbin"]);
+        let path = pier_child_path(Some(launcher.as_os_str()), Some(Path::new("/Users/op")));
+        let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
         assert_eq!(
-            entries.first().map(String::as_str),
-            Some("/usr/bin"),
+            entries.first(),
+            Some(&PathBuf::from("/usr/bin")),
             "launcher PATH keeps priority: {entries:?}"
         );
         for home in [
@@ -1344,12 +1398,20 @@ mod tests {
             "/usr/local/bin",
             "/Users/op/.local/bin",
         ] {
-            assert!(entries.iter().any(|entry| entry == home), "{entries:?}");
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.as_path() == Path::new(home)),
+                "{entries:?}"
+            );
         }
         // A stripped launcher PATH plus the homes must not produce a second
         // copy of a standard dir.
         assert_eq!(
-            entries.iter().filter(|entry| *entry == "/usr/bin").count(),
+            entries
+                .iter()
+                .filter(|entry| entry.as_path() == Path::new("/usr/bin"))
+                .count(),
             1,
             "{entries:?}"
         );
@@ -1357,15 +1419,21 @@ mod tests {
 
     #[test]
     fn pier_child_path_keeps_the_operators_own_dirs_first() {
-        let path = pier_child_path(Some(std::ffi::OsStr::new("/custom/tools:/usr/bin")), None);
-        let entries: Vec<String> = path
-            .to_string_lossy()
-            .split(':')
-            .map(str::to_string)
-            .collect();
-        assert_eq!(entries.first().map(String::as_str), Some("/custom/tools"));
+        let launcher = launcher_path(&["/custom/tools", "/usr/bin"]);
+        let path = pier_child_path(Some(launcher.as_os_str()), None);
+        let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(
+            entries.first(),
+            Some(&PathBuf::from("/custom/tools")),
+            "{entries:?}"
+        );
         // No configured home means no ~/.local/bin entry.
-        assert!(!entries.iter().any(|entry| entry.contains(".local")));
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.to_string_lossy().contains(".local")),
+            "{entries:?}"
+        );
     }
 
     fn write_executable(path: &Path) {
@@ -1378,46 +1446,61 @@ mod tests {
         }
     }
 
+    fn write_non_executable(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"not executable").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+    }
+
     #[test]
     fn resolve_tool_finds_a_tool_in_the_home_install_home() {
         let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join(".local/bin/oxmark-fixture-tool");
+        let file_name = executable_tool_name("oxmark-fixture-tool");
+        let tool = dir.path().join(".local/bin").join(&file_name);
         write_executable(&tool);
-        let resolved = resolve_tool_in(
-            Some(std::ffi::OsStr::new("/usr/bin:/bin")),
-            Some(dir.path()),
-            // A synthetic name: a real name (`uv`) would race the host's own
-            // installs in the well-known homes.
-            "oxmark-fixture-tool",
-        )
-        .unwrap();
-        assert_eq!(resolved, tool);
+        let launcher = launcher_path(&["/usr/bin", "/bin"]);
+        // A synthetic name: a real name (`uv`) would race the host's own
+        // installs in the well-known homes. Bare-name lookup finds `uv.exe`
+        // on Windows as well as an extensionless binary on Unix.
+        for query in ["oxmark-fixture-tool", file_name.as_str()] {
+            let resolved =
+                resolve_tool_in(Some(launcher.as_os_str()), Some(dir.path()), query).unwrap();
+            assert_eq!(resolved, tool);
+        }
     }
 
     #[test]
     fn resolve_tool_prefers_the_path_over_the_homes() {
         let on_path = tempfile::tempdir().unwrap();
         let in_home = tempfile::tempdir().unwrap();
-        write_executable(&on_path.path().join("uv"));
-        write_executable(&in_home.path().join(".local/bin/uv"));
-        let resolved =
-            resolve_tool_in(Some(on_path.path().as_os_str()), Some(in_home.path()), "uv").unwrap();
-        assert_eq!(resolved, on_path.path().join("uv"));
+        let file_name = executable_tool_name("oxmark-prefer-fixture-tool");
+        write_executable(&on_path.path().join(&file_name));
+        write_executable(&in_home.path().join(".local/bin").join(&file_name));
+        let launcher = on_path.path().as_os_str();
+        for query in ["oxmark-prefer-fixture-tool", file_name.as_str()] {
+            let resolved = resolve_tool_in(Some(launcher), Some(in_home.path()), query).unwrap();
+            assert_eq!(resolved, on_path.path().join(&file_name));
+        }
     }
 
     #[test]
     fn resolve_tool_ignores_non_executable_candidates() {
         let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join(".local/bin/oxmark-fixture-tool");
-        std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
-        std::fs::write(&tool, b"not executable").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
-        }
+        let bin_dir = dir.path().join(".local/bin");
+        let tool = bin_dir.join("oxmark-fixture-tool");
+        write_non_executable(&tool);
+        let text_tool = bin_dir.join("oxmark-fixture-tool.txt");
+        write_non_executable(&text_tool);
+        assert!(!is_executable_file(&tool));
+        assert!(!is_executable_file(&text_tool));
+
+        let launcher = launcher_path(&["/usr/bin", "/bin"]);
         let error = resolve_tool_in(
-            Some(std::ffi::OsStr::new("/usr/bin:/bin")),
+            Some(launcher.as_os_str()),
             Some(dir.path()),
             "oxmark-fixture-tool",
         )
@@ -1428,17 +1511,26 @@ mod tests {
             "{error}"
         );
         assert!(
-            error.contains(".local/bin/oxmark-fixture-tool"),
+            error
+                .replace('\\', "/")
+                .contains(".local/bin/oxmark-fixture-tool"),
             "the probe list names every candidate: {error}"
         );
+        assert!(resolve_tool_in(
+            Some(launcher.as_os_str()),
+            Some(dir.path()),
+            "oxmark-fixture-tool.txt",
+        )
+        .is_err());
     }
 
     #[test]
     fn harness_child_env_synthesizes_path_for_a_stripped_launcher() {
         let mut command = tokio::process::Command::new("pier");
+        let launcher = launcher_path(&["/usr/bin", "/bin"]);
         apply_harness_child_env_with(
             &mut command,
-            Some(std::ffi::OsStr::new("/usr/bin:/bin")),
+            Some(launcher.as_os_str()),
             Some(Path::new("/Users/op")),
         );
         let std_command = command.as_std();
@@ -1446,11 +1538,16 @@ mod tests {
             .get_envs()
             .find(|(key, _)| *key == "PATH")
             .and_then(|(_, value)| value)
-            .unwrap()
-            .to_string_lossy()
-            .to_string();
-        assert!(path.starts_with("/usr/bin:/bin:"), "{path}");
-        assert!(path.contains("/Users/op/.local/bin"), "{path}");
+            .unwrap();
+        let entries: Vec<PathBuf> = std::env::split_paths(path).collect();
+        assert_eq!(
+            entries.first(),
+            Some(&PathBuf::from("/usr/bin")),
+            "{entries:?}"
+        );
+        assert_eq!(entries.get(1), Some(&PathBuf::from("/bin")), "{entries:?}");
+        let local_bin = Path::new("/Users/op").join(".local").join("bin");
+        assert!(entries.contains(&local_bin), "{entries:?}");
     }
 
     fn target_with_pin(pin: Option<&str>) -> PierTargetConfig {

@@ -78,7 +78,7 @@ time = { version = "0.3", features = ["std"] }
 # Delivery rides the workspace reqwest (rustls — no OpenSSL, so the static
 # musl container artifact stays static). A browser push endpoint is only
 # contacted after its owner explicitly subscribed to notifications.
-p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
+p256 = { version = "0.14", features = ["ecdsa", "ecdh", "getrandom"] }
 aes-gcm = "0.10"
 hkdf = "0.12"
 reqwest = { workspace = true }

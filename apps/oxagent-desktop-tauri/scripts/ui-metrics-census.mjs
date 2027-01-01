@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // ui-metrics census — the loop's measuring instrument for the desktop
 // stylesheet's size-and-spacing coherence.
 //
@@ -33,6 +32,18 @@ const RADIUS_PROPS = new Set(["border-radius"]);
 // its height is a control height and answers to --control-*. Regions that merely
 // have a min-height (the composer textarea, benchmark card buttons, progress
 // bars) are deliberately absent — they are sized by the region that owns them.
+//
+// Named exceptions: these DERIVED clickable-height rules are deliberately NOT
+// watched, because each answers to a geometry other than a control row. Their
+// exact heights are documented as `height: <value>` in
+// src/test/ui-metrics.test.js, where an unwatched rule must be justified and
+// any drift in its value fails the build:
+//   .activity-rail-item — 36px rail hit target, above --control-lg.
+//   .spark-bar — `calc(var(--h, 0%))` data-driven meter, not a control height.
+//   .terminal-chrome-actions .icon / button — 24px dense terminal chrome.
+//   .panel-tab-close — 18px tiny tab-strip close affordance.
+// `.jump-latest` used to be excepted too, but it is a real --control-md
+// button (circular only in radius), so it joins the watched family below.
 export const CONTROL_SELECTORS = [
   "button",
   ".overflow-menu button",
@@ -72,7 +83,9 @@ export const CONTROL_SELECTORS = [
   ".explorer-entry-btn",
   ".code-theme-chip",
   ".panel-tab-add",
+  ".jump-latest",
   ".leaderboard-scope button",
+  ".analytics-run-link",
 ];
 
 const LITERAL = /-?[\d.]+(?:px|rem)\b/g;

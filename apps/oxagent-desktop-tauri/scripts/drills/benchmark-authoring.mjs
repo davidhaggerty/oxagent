@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Drill: benchmark authoring journey (workflow-coverage lens). The "Create a
-// Benchmark Suite" modal is the only authoring surface for user-defined
-// suites and had no browser drill: task add/move/remove, the empty-prompt
-// validation error state, Save Draft (persist + close + list refresh), and
-// Save & Run (Auto) (create + launch + queue UI + terminal run). Every check
-// asserts an outcome the user can see; definitions the drill creates are
-// deleted on exit (cascading their runs).
+// Drill: benchmark authoring journey (workflow-coverage lens). New Benchmark
+// is the chat-first entry; the "Create a Benchmark Suite" modal is the fields
+// editor behind Build by hand / Edit fields. This drill covers the editor's
+// task add/move/remove, the empty-prompt validation error state, Save Draft
+// (persist + close + list refresh), Save & Run (Auto) (create + launch + queue
+// UI + terminal run), and the editor's Describe-in-chat handoff into a
+// benchmark-mode thread. Every check asserts an outcome the user can see;
+// definitions the drill creates are deleted on exit (cascading their runs).
 //
 // Usage:
 //   npm run drill:benchmark-authoring
@@ -38,7 +39,9 @@ async function cleanup() {
 const openAuthoring = async (page) => {
   await page.locator('[data-action="center-tab"][data-tab="benchmarks"]').click();
   await page.waitForTimeout(900);
-  await page.locator('[data-action="new-benchmark"]').first().click();
+  // New Benchmark is the chat-first CTA; the editor modal opens from the
+  // header's quiet "Build by hand…" (new-benchmark-form) beside it.
+  await page.locator('[data-action="new-benchmark-form"]').first().click();
   await page.waitForSelector("#modal[open]", { timeout: 10000 });
   await page.waitForTimeout(600);
 };
@@ -409,32 +412,46 @@ const main = async () => {
       JSON.stringify(savedTask?.verification_commands),
     );
 
-    // ── 5b. Mini composer: the prose description drafts a suite into the
-    // task rows for review (fake provider's `draft please` fixture mode).
+    // ── 5b. The editor's chat handoff: the description rides into a new
+    // benchmark-mode thread (the modal has no AI draft of its own anymore).
     await openAuthoring(page);
-    const composer = await page.evaluate(() => ({
+    const handoff = await page.evaluate(() => ({
       textarea: !!document.querySelector('#modal [name="draft-description"]'),
-      button: !!document.querySelector('#modal [data-action="draft-benchmark"]'),
+      button: !!document.querySelector('#modal [data-action="describe-benchmark-in-chat"]'),
     }));
-    check("mini composer renders in the authoring modal", composer.textarea && composer.button, JSON.stringify(composer));
-    await page.locator('#modal [name="draft-description"]').fill("A quick canned suite. draft please");
-    await page.locator('#modal [data-action="draft-benchmark"]').click();
+    check("the chat handoff renders in the authoring modal", handoff.textarea && handoff.button, JSON.stringify(handoff));
+    const handoffDescription = "A quick canned suite.";
+    await page.locator('#modal [name="draft-description"]').fill(handoffDescription);
+    await page.locator('#modal [data-action="describe-benchmark-in-chat"]').click();
     await page.waitForTimeout(1500);
-    const drafted = await page.evaluate(() => ({
-      prompts: [...document.querySelectorAll('#modal [name="task-prompt"]')].map((el) => el.value),
-      status: document.querySelector('#modal [data-draft-status]')?.textContent || "",
+    const handedOff = await page.evaluate(() => ({
+      modalOpen: document.querySelector("#modal")?.hasAttribute("open"),
+      draft: document.querySelector('textarea[data-input="draft"]')?.value || "",
+      selected: localStorage.getItem("oxagent.selectedSession") || "",
     }));
     check(
-      "the mini composer drafts the suite into the task rows",
-      drafted.prompts.some((p) => p.includes("Reply with exactly: CANNED")) && /draft applied/i.test(drafted.status),
-      JSON.stringify(drafted),
+      "Describe in chat closes the modal and opens a thread carrying the description",
+      handedOff.modalOpen === false && handedOff.draft === handoffDescription && !!handedOff.selected,
+      JSON.stringify(handedOff),
     );
-    // Closing with an applied draft trips the unsaved-changes guard — a
-    // native window.confirm the drill accepts explicitly (Playwright's
-    // default dialog handling dismisses, which would leave the modal open).
-    page.once("dialog", (dialog) => dialog.accept());
-    await page.locator('#modal [data-action="close-modal"]').last().click();
-    await page.waitForTimeout(600);
+    // The new thread is armed server-side: the benchmark-engineer prompt
+    // override plus the domain-tool table (benchmark_control admitted) — no
+    // slash command typed.
+    const promptBody = handedOff.selected
+      ? await (await api(`/api/v1/sessions/${handedOff.selected}/system-prompt`)).json()
+      : {};
+    const toolsBody = handedOff.selected
+      ? await (await api(`/api/v1/sessions/${handedOff.selected}/domain-tools`)).json()
+      : {};
+    check(
+      "the handoff thread is armed with the benchmark-engineer prompt and domain tools",
+      /benchmark engineer/i.test(String(promptBody.system_prompt || ""))
+        && Array.isArray(toolsBody.domain_tools) && toolsBody.domain_tools.includes("benchmark_control"),
+      JSON.stringify({ system_prompt: String(promptBody.system_prompt || "").slice(0, 60), domain_tools: toolsBody.domain_tools }),
+    );
+    if (handedOff.selected) {
+      await api(`/api/v1/sessions/${encodeURIComponent(handedOff.selected)}`, { method: "DELETE" }).catch(() => null);
+    }
 
     // ── 6. Save & Run (Auto): create + launch in one action.
     await openAuthoring(page);

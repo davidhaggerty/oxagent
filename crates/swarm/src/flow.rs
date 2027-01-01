@@ -45,13 +45,13 @@ pub(crate) struct FlowTuning {
 /// costs nothing until a shrink lands below it. Each run keeps its own
 /// per-launch width gate and acquires HERE in addition (process-first, then
 /// launch — the same order at every site, so the two semaphores cannot
-/// deadlock). First construction wins: the tuning is process-frozen, the
-/// same spirit as the launch-frozen swarm keys. Benchmark cells and CLI
+/// deadlock). Timing is process-frozen; a newer gateway generation can resize
+/// the shared gate without resetting backoff. Benchmark cells and CLI
 /// runs stay hermetic (per-launch only) — a scored surface can never couple
 /// to whatever else the process is doing.
-pub(crate) fn process_flow(config: &config::SwarmConfig) -> Arc<SwarmFlow> {
+pub(crate) fn process_flow(config: &config::SwarmConfig, generation: u64) -> Arc<SwarmFlow> {
     static PROCESS_FLOW: OnceLock<Arc<SwarmFlow>> = OnceLock::new();
-    PROCESS_FLOW
+    let flow = PROCESS_FLOW
         .get_or_init(|| {
             SwarmFlow::new(
                 config.max_workers as usize,
@@ -61,7 +61,9 @@ pub(crate) fn process_flow(config: &config::SwarmConfig) -> Arc<SwarmFlow> {
                 },
             )
         })
-        .clone()
+        .clone();
+    flow.resize(generation, config.max_workers as usize);
+    flow
 }
 
 /// Counters surfaced at wave drain for the §5 measurement (AIMD events).
@@ -75,6 +77,9 @@ pub(crate) struct FlowStats {
 }
 
 struct FlowState {
+    generation: u64,
+    max: usize,
+    capacity: usize,
     /// Target width, always in `[1, max]`. Enforced by holding
     /// `max - width` reserve permits; the length of `reserves` can lag the
     /// target while every permit is in flight (a shrink then lands as
@@ -92,7 +97,6 @@ struct FlowState {
 /// The per-launch AIMD capacity controller. Shared by every child of every
 /// wave of one launch (the same lifetime the concurrency semaphore had).
 pub(crate) struct SwarmFlow {
-    max: usize,
     tuning: FlowTuning,
     semaphore: Arc<Semaphore>,
     state: Mutex<FlowState>,
@@ -102,10 +106,12 @@ impl SwarmFlow {
     /// Build a controller over `max` slots at full width.
     pub(crate) fn new(max: usize, tuning: FlowTuning) -> Arc<Self> {
         Arc::new(Self {
-            max: max.max(1),
             tuning,
             semaphore: Arc::new(Semaphore::new(max.max(1))),
             state: Mutex::new(FlowState {
+                generation: 0,
+                max: max.max(1),
+                capacity: max.max(1),
                 width: max.max(1),
                 reserves: Vec::new(),
                 last_shrink: None,
@@ -118,11 +124,31 @@ impl SwarmFlow {
         })
     }
 
+    fn resize(&self, generation: u64, max: usize) {
+        let mut state = self.lock();
+        if generation <= state.generation {
+            return;
+        }
+        state.generation = generation;
+        let max = max.max(1);
+        if max > state.capacity {
+            self.semaphore.add_permits(max - state.capacity);
+            state.capacity = max;
+        }
+        state.width = if state.width == state.max {
+            max
+        } else {
+            state.width.min(max)
+        };
+        state.max = max;
+        self.rebalance_locked(&mut state);
+    }
+
     pub(crate) fn stats(&self) -> FlowStats {
         let state = self.lock();
         FlowStats {
             width: state.width,
-            max: self.max,
+            max: state.max,
             shrinks: state.shrinks,
             grows: state.grows,
             requeues: state.requeues,
@@ -144,7 +170,7 @@ impl SwarmFlow {
             state.shrinks += 1;
             tracing::info!(
                 width = state.width,
-                max = self.max,
+                max = state.max,
                 "swarm flow: rate-limited child death; width shrunk"
             );
         }
@@ -163,7 +189,7 @@ impl SwarmFlow {
     /// and a full interval between consecutive grows.
     pub(crate) fn advance(&self, now: Instant) {
         let mut state = self.lock();
-        if state.width < self.max {
+        if state.width < state.max {
             let quiet_for = |stamp: Option<Instant>| {
                 stamp.is_none_or(|at| now.duration_since(at) >= self.tuning.quiet_grow)
             };
@@ -173,7 +199,7 @@ impl SwarmFlow {
                 state.grows += 1;
                 tracing::info!(
                     width = state.width,
-                    max = self.max,
+                    max = state.max,
                     "swarm flow: quiet interval elapsed; width grows"
                 );
             }
@@ -209,7 +235,7 @@ impl SwarmFlow {
     }
 
     fn rebalance_locked(&self, state: &mut FlowState) {
-        let want = self.max - state.width;
+        let want = state.capacity - state.width;
         // Truncating drops the surplus reserves — each drop returns its
         // permit, growing the available capacity.
         state.reserves.truncate(want);
@@ -382,13 +408,26 @@ mod tests {
     }
 
     #[test]
+    fn resize_obeys_generation_and_preserves_backoff() {
+        let flow = SwarmFlow::new(64, TUNING);
+        flow.resize(2, 1500);
+        flow.resize(1, 64);
+        assert_eq!(flow.semaphore.available_permits(), 1500);
+        flow.on_rate_limited(Instant::now());
+        flow.resize(3, 2048);
+        assert_eq!(flow.semaphore.available_permits(), 750);
+        flow.resize(4, 32);
+        assert_eq!(flow.semaphore.available_permits(), 32);
+    }
+
+    #[test]
     fn process_flow_is_one_shared_instance() {
         // The chat-fleet contract: every opting-in launch in the process
         // acquires the SAME controller, so a shrink anywhere is felt
         // everywhere. Registry identity is the whole mechanism.
         let config = config::SwarmConfig::default();
-        let a = process_flow(&config);
-        let b = process_flow(&config);
+        let a = process_flow(&config, 0);
+        let b = process_flow(&config, 0);
         assert!(
             Arc::ptr_eq(&a, &b),
             "process_flow must return the shared instance"

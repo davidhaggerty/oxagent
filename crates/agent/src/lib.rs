@@ -85,8 +85,8 @@ mod fleet;
 mod resolve;
 mod routing;
 pub use fleet::{
-    apply_selected_agent, selected_agent, selected_project_root, AgentPool, FleetAgentStatus,
-    AUTO_AGENT_ID, SESSION_AGENT_KEY,
+    apply_selected_agent, selected_agent, selected_project_root, AgentPool, AgentSeat,
+    FleetAgentStatus, AUTO_AGENT_ID, SESSION_AGENT_KEY,
 };
 
 mod context;

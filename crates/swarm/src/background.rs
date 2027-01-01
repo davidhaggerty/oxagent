@@ -7,19 +7,24 @@
 //! creates its session (the earliest the session id exists), `Finished` when
 //! it reaches a terminal state — and the runner drains the stream at
 //! tool-iteration boundaries, injecting the updates as system notes so the
-//! planner keeps planning while wave N executes. The in-flight count gates
-//! finalization: the runner waits (bounded) for it to reach zero before a
-//! final answer terminalizes the run.
+//! planner keeps planning while wave N executes. When idle the planner
+//! can wait for the next result without polling.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use shared::swarm::BackgroundUpdate;
+use tokio::sync::Notify;
+
+#[derive(Debug, Default)]
+struct Stream {
+    in_flight: usize,
+    updates: Vec<BackgroundUpdate>,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct BackgroundState {
-    in_flight: AtomicUsize,
-    updates: Mutex<Vec<BackgroundUpdate>>,
+    stream: Mutex<Stream>,
+    wake: Notify,
 }
 
 impl BackgroundState {
@@ -27,56 +32,60 @@ impl BackgroundState {
         Self::default()
     }
 
-    /// Record the wave's width — called once per launched wave with the
-    /// number of children actually scheduled (ramp/cancel exclusions never
-    /// enter the count, so the count can only reach zero).
-    pub(crate) fn launch(&self, scheduled: usize) {
-        self.in_flight.fetch_add(scheduled, Ordering::SeqCst);
+    fn stream(&self) -> MutexGuard<'_, Stream> {
+        // A panic in one child must not poison the rest of the wave.
+        self.stream
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
-    /// Push a `Started` event — the detached run just created its session.
+    /// Count each detached child before passing the stream to its task.
+    pub(crate) fn register_child(self: &Arc<Self>) -> Arc<Self> {
+        self.stream().in_flight += 1;
+        Arc::clone(self)
+    }
+
     pub(crate) fn push_started(&self, child_index: usize, specialist: &str, session_id: &str) {
-        self.push(BackgroundUpdate::Started {
+        self.stream().updates.push(BackgroundUpdate::Started {
             child_index,
             specialist: specialist.to_string(),
             session_id: session_id.to_string(),
         });
+        self.wake.notify_waiters();
     }
 
-    /// Push a `Finished` event and release the child's in-flight slot.
-    /// Exactly one `Finished` is pushed per scheduled child (the wave's
-    /// wrapper task owns the accounting), so zero is reachable.
+    /// Publish the result and release its slot as one state change.
     pub(crate) fn push_finished(&self, result: shared::swarm::GrubRunResult) {
-        self.push(BackgroundUpdate::Finished {
+        let mut stream = self.stream();
+        stream.updates.push(BackgroundUpdate::Finished {
             result: Box::new(result),
         });
-        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        stream.in_flight -= 1;
+        drop(stream);
+        self.wake.notify_waiters();
     }
 
-    fn push(&self, update: BackgroundUpdate) {
-        // A poisoned lock means a sibling panicked while holding it; the
-        // stream is diagnostics-adjacent, so panicking here would turn one
-        // child's failure into the wave's. Take the lock's place if poisoned.
-        let mut updates = match self.updates.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        updates.push(update);
-    }
-
-    /// The count the runner's finalization gate reads.
     pub(crate) fn in_flight(&self) -> usize {
-        self.in_flight.load(Ordering::SeqCst)
+        self.stream().in_flight
     }
 
-    /// Take every recorded update, oldest first. Draining consumes them —
-    /// each update is injected exactly once, the wave-note cursor contract.
     pub(crate) fn drain(&self) -> Vec<BackgroundUpdate> {
-        let mut updates = match self.updates.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        std::mem::take(&mut *updates)
+        std::mem::take(&mut self.stream().updates)
+    }
+
+    pub(crate) async fn wait_updates(&self) -> Vec<BackgroundUpdate> {
+        loop {
+            // notify_waiters reaches futures created before publication, even
+            // before their first poll. Recheck in case another reader drained.
+            let notified = self.wake.notified();
+            {
+                let mut stream = self.stream();
+                if stream.in_flight == 0 || !stream.updates.is_empty() {
+                    return std::mem::take(&mut stream.updates);
+                }
+            }
+            notified.await;
+        }
     }
 }
 
@@ -112,9 +121,11 @@ mod tests {
         // when every scheduled child pushed its Finished — started-but-
         // unfinished children hold it above zero, unscheduled children
         // (mid-ramp cancel) never enter it.
-        let state = BackgroundState::new();
+        let state = Arc::new(BackgroundState::new());
         assert_eq!(state.in_flight(), 0);
-        state.launch(3);
+        for _ in 0..3 {
+            state.register_child();
+        }
         assert_eq!(state.in_flight(), 3);
         state.push_started(1, "grug-a", "session-1");
         assert_eq!(state.in_flight(), 3, "Started does not release the slot");
@@ -127,8 +138,8 @@ mod tests {
 
     #[test]
     fn drain_returns_updates_oldest_first_and_consumes_them() {
-        let state = BackgroundState::new();
-        state.launch(1);
+        let state = Arc::new(BackgroundState::new());
+        state.register_child();
         state.push_started(1, "grug-a", "session-1");
         state.push_finished(result("session-1"));
 
@@ -144,5 +155,46 @@ mod tests {
         );
         // Draining consumes: the next boundary injects nothing new.
         assert!(state.drain().is_empty());
+    }
+
+    #[tokio::test]
+    async fn wait_updates_wakes_competing_readers_and_delivers_the_last_result_once() {
+        let state = Arc::new(BackgroundState::new());
+        state.register_child();
+        let readers = async { tokio::join!(state.wait_updates(), state.wait_updates()) };
+        tokio::pin!(readers);
+        tokio::select! {
+            biased;
+            _ = &mut readers => panic!("live readers should park"),
+            _ = std::future::ready(()) => state.push_finished(result("last")),
+        }
+        let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(1), readers)
+            .await
+            .expect("all readers wake on idle");
+        assert_eq!(first.len() + second.len(), 1);
+        assert_eq!(state.in_flight(), 0);
+        assert!(state.drain().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_wait_leaves_future_updates_for_the_next_reader() {
+        let state = Arc::new(BackgroundState::new());
+        state.register_child();
+        tokio::select! {
+            biased;
+            _ = state.wait_updates() => panic!("no child reported yet"),
+            _ = std::future::ready(()) => {},
+        }
+        state.push_started(1, "grug", "first");
+        assert!(matches!(
+            state.wait_updates().await.as_slice(),
+            [BackgroundUpdate::Started { .. }]
+        ));
+        state.push_finished(result("first"));
+        assert!(matches!(
+            state.wait_updates().await.as_slice(),
+            [BackgroundUpdate::Finished { .. }]
+        ));
+        assert!(state.wait_updates().await.is_empty());
     }
 }

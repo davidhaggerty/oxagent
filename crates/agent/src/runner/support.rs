@@ -51,6 +51,25 @@ pub(crate) fn tool_result_screenshot_message(
     Some(ChatMessage::multimodal("user", parts))
 }
 
+/// Whether any tool result carries a non-empty audio payload. Checked before
+/// a refused endpoint would re-upload a later `listen_audio` clip.
+pub(crate) fn tool_results_have_audio(tool_results: &[shared::types::ToolResult]) -> bool {
+    tool_results.iter().any(|result| {
+        result
+            .data
+            .as_ref()
+            .and_then(|data| data.get("audio"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|clips| {
+                clips.iter().any(|clip| {
+                    clip.get("data")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|data| !data.is_empty())
+                })
+            })
+    })
+}
+
 /// Build a `user`-role multimodal message carrying any audio clips a tool
 /// returned in `ToolResult.data["audio"]`, so an audio-capable model hears what
 /// the run just produced (a `listen_audio` call on a rendered sample). Returns
@@ -127,7 +146,7 @@ pub(crate) fn tool_result_audio_message(
 }
 
 /// Char budget for the iteration-boundary wave-note injection. A board holds
-/// up to 128 notes × 4000 chars; the injection carries the newest notes that
+/// up to 1024 notes × 4000 chars; the injection carries the newest notes that
 /// fit so one chatty sibling cannot flood the child's context. Older notes
 /// stay on the board for an explicit `swarm_channel read`.
 pub(crate) const WAVE_NOTE_INJECTION_MAX_CHARS: usize = 4000;
@@ -423,9 +442,7 @@ pub(crate) fn render_instruction_injection(rel: &str, content: &str) -> String {
 /// (`crates/agent/src/AGENTS.md`), falling back to the absolute path when the
 /// file sits outside the workspace.
 pub(crate) fn instruction_display_path(file: &Path, workspace: &Path) -> String {
-    file.strip_prefix(workspace)
-        .map(|rel| rel.display().to_string())
-        .unwrap_or_else(|_| file.display().to_string())
+    crate::context::relative_display(workspace, file)
 }
 
 /// A stable fingerprint of a tool call for the conservative repeated-action
@@ -1023,7 +1040,7 @@ fn host_state_path(
     } else if raw.starts_with('$') {
         // `$CARGO_HOME`, `$RUSTUP_HOME`: a host-state variable by definition.
         return Some(raw.to_string());
-    } else if std::path::Path::new(raw).is_absolute() {
+    } else if std::path::Path::new(raw).has_root() {
         Some(std::path::PathBuf::from(raw))
     } else {
         None
@@ -1311,11 +1328,7 @@ pub(crate) fn truncate_tool_output(
     }
     let pointer = match spool {
         Some(path) => {
-            let relative = path
-                .strip_prefix(workspace)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
+            let relative = crate::context::relative_display(workspace, &path);
             format!("; full output saved to: {relative}")
         }
         None => String::new(),
@@ -1713,11 +1726,11 @@ mod wave_note_injection_tests {
 }
 
 #[cfg(test)]
-mod background_update_injection_tests {
+pub(super) mod background_update_injection_tests {
     use super::render_background_updates;
     use shared::swarm::{BackgroundUpdate, GrubRunResult, GrubRunStatus};
 
-    fn result(session: &str) -> GrubRunResult {
+    pub(in crate::runner) fn result(session: &str) -> GrubRunResult {
         GrubRunResult {
             session_id: session.to_string(),
             specialist: "grug-fast".to_string(),
@@ -2038,7 +2051,7 @@ mod instruction_authority_tests {
 
     #[tokio::test]
     async fn a_hidden_directory_candidate_carries_no_authority() {
-        // `.github`, `.oxagent`, `.claude` and kin are tooling state even when
+        // `.github`, `.oxagent` and kin are tooling state even when
         // their files are committed and tracked: the brief's walk already skips
         // them, and the on-demand path must not disagree with it.
         let dir = repo();

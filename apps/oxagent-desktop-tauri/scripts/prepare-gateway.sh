@@ -46,21 +46,64 @@ fi
 # therefore carry a web UI older than the dist being packaged: the Tauri window
 # runs the fresh frontend while the phone runs whatever the binary was born
 # with, and a frontend fix appears "still broken on mobile" with no build
-# error anywhere. dist/index.html is the embed's marker; a newer marker than
-# the binary means the binary's embed is stale.
-dist_index="$app_dir/dist/index.html"
+# error anywhere.
+#
+# The test is content, not mtime: `npm run web:build` rewrites byte-identical
+# assets with fresh timestamps on every run, so `dist/index.html -nt binary`
+# was true every time and forced a full gateway rebuild on each packaging
+# pass. A binary newer than every dist file compiled after that frontend;
+# a rewritten dist is stale only when its fingerprint differs from the one
+# the last gateway build here consumed (the stamp beside the binary).
+dist_dir="$app_dir/dist"
+dist_index="$dist_dir/index.html"
 release_bin="$repo_dir/target/release/$gateway_name"
+web_ui_stamp="$repo_dir/target/release/.oxagent-web-ui.sha256"
+dist_fingerprint() {
+    node -e 'const { createHash } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const root = process.argv[1];
+const files = [];
+(function walk(directory) {
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const full = path.join(directory, entry.name);
+    if (entry.isDirectory()) walk(full);
+    else if (entry.isFile()) files.push(full);
+  }
+})(root);
+files.sort();
+const hash = createHash("sha256");
+for (const file of files) {
+  hash.update(path.relative(root, file));
+  hash.update("\0");
+  hash.update(fs.readFileSync(file));
+  hash.update("\0");
+}
+process.stdout.write(hash.digest("hex"));' "$1"
+}
 embed_stale() {
-    [ -f "$release_bin" ] && [ -f "$dist_index" ] && [ "$dist_index" -nt "$release_bin" ]
+    [ -f "$release_bin" ] || return 1
+    [ -f "$dist_index" ] || return 1
+    [ -z "$(find "$dist_dir" -type f -newer "$release_bin" -print -quit)" ] && return 1
+    [ -f "$web_ui_stamp" ] || return 0
+    [ "$(cat "$web_ui_stamp")" = "$(dist_fingerprint "$dist_dir")" ] || return 0
+    # A binary newer than its stamp was rebuilt outside this script: its
+    # embed is unverified until the next staging build records one.
+    [ "$release_bin" -nt "$web_ui_stamp" ] && return 0
+    return 1
+}
+record_web_ui_stamp() {
+    [ -f "$dist_index" ] || return 0
+    dist_fingerprint "$dist_dir" > "$web_ui_stamp"
 }
 
 # The binary's other input is the Rust tree it was compiled from: a source
 # newer than the binary means reuse would package code the checkout no longer
 # contains — the stale-gateway trap reached by building the app after editing
 # Rust without a fresh cargo build (dist/ alone is unchanged, so embed_stale
-# passes). mtime is the same signal the embed check rides on: git rewrites a
-# file only when its content changes, so a sync that moves code moves
-# timestamps, and unchanged sources stay older than a binary built from them.
+# passes). mtime is sound for sources: git rewrites a file only when its
+# content changes, so a sync that moves code moves timestamps, and unchanged
+# sources stay older than a binary built from them.
 source_stale() {
     [ -n "$(find "$repo_dir/crates" "$repo_dir/Cargo.toml" "$repo_dir/Cargo.lock" \
         -type f \( -name '*.rs' -o -name 'Cargo.toml' -o -name 'Cargo.lock' -o -name '*.sql' \) \
@@ -76,7 +119,7 @@ if [ -n "${OXAGENT_DEV_SKIP_BUILD:-}" ]; then
         exit 1
     fi
     if embed_stale; then
-        echo "[prepare-gateway] WARNING: dist/ is newer than target/release/$gateway_name — the"
+        echo "[prepare-gateway] WARNING: dist/ carries a web UI that target/release/$gateway_name does not embed — the"
         echo "[prepare-gateway] phone's embedded web UI is STALE (the Tauri window still gets your"
         echo "[prepare-gateway] live frontend). Run 'cargo build --release -p oxagent' to refresh it."
     elif source_stale; then
@@ -106,13 +149,14 @@ fi
 
 if [ -f "$release_bin" ]; then
     if embed_stale; then
-        echo "[prepare-gateway] dist/ is newer than target/release/$gateway_name — rebuilding so the"
-        echo "[prepare-gateway] embedded phone web UI matches this frontend build"
+        echo "[prepare-gateway] dist/ changed since target/release/$gateway_name was built — rebuilding"
+        echo "[prepare-gateway] so the embedded phone web UI matches this frontend build"
     else
         echo "[prepare-gateway] Rust sources are newer than target/release/$gateway_name — rebuilding"
         echo "[prepare-gateway] so the staged gateway matches this checkout"
     fi
 fi
 cargo build --release --manifest-path "$repo_dir/Cargo.toml" -p oxagent
+record_web_ui_stamp
 mkdir -p "$app_dir/src-tauri/resources"
 stage_gateway "$release_bin"

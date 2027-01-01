@@ -1384,10 +1384,16 @@ mod tests {
 
     #[test]
     fn resolve_workspace_relative_rejects_escape_and_absolute() {
-        let workspace = std::path::Path::new("/tmp/ws");
+        // `/etc/passwd` is a relative path on Windows (no drive prefix), so
+        // the absolute-path case needs a platform-absolute path.
+        let (workspace, outside_absolute) = if cfg!(windows) {
+            (std::path::Path::new("C:/ws"), "C:/Windows/passwd")
+        } else {
+            (std::path::Path::new("/tmp/ws"), "/etc/passwd")
+        };
         assert!(resolve_workspace_relative(workspace, "bench.json").is_ok());
         assert!(resolve_workspace_relative(workspace, "../escape.json").is_err());
-        assert!(resolve_workspace_relative(workspace, "/etc/passwd").is_err());
+        assert!(resolve_workspace_relative(workspace, outside_absolute).is_err());
         assert!(resolve_workspace_relative(workspace, "~/x.json").is_err());
         assert!(resolve_workspace_relative(workspace, "  ").is_err());
     }

@@ -154,7 +154,7 @@ export function modelPicker(sessionId, { inputDisabled = false } = {}) {
   // pin — if this thread already runs on it, the row stays (wearing an
   // `archived` badge) so the operator can see what is answering and move off
   // it. Archiving hides a model from offers; it never hides one in use.
-  const offered = (profile) => !profile.archived || (profile.agent_id || profile.id || "") === selection;
+  const offered = (profile) => (!profile.archived && profile.api_mode !== "disabled") || (profile.agent_id || profile.id || "") === selection;
   const groups = endpointGroups()
     .map((group) => ({ ...group, profiles: group.profiles.filter(offered) }))
     .filter((group) => group.profiles.length > 0);
@@ -205,6 +205,7 @@ export function modelPicker(sessionId, { inputDisabled = false } = {}) {
       // Only a pinned-to-it thread ever sees this badge (archived models are
       // otherwise absent): the model still runs here, it just will not be
       // offered for anything new.
+      profile.api_mode === "disabled" ? `<span class="composer-menu-badge">disabled</span>` : "",
       profile.archived ? `<span class="composer-menu-badge">archived</span>` : "",
       turnCeilingBadge(profile),
     ].join("");
@@ -238,7 +239,7 @@ export function modelPicker(sessionId, { inputDisabled = false } = {}) {
     // A connection deleted since the discovery is not offered; its pin would
     // fail to resolve, and the composer lists no dead rows.
     const connection = connections.find((item) => item.id === connectionId);
-    if (!connection) continue;
+    if (!connection || connection.api_mode === "disabled") continue;
     const rows = [];
     for (const model of modelIds) {
       const pin = `${connectionId}::${model}`;
@@ -408,14 +409,21 @@ export function thinkingPicker(sessionId) {
   const profileDefault = selectedProfileReasoningEffort();
   // The level the endpoint runs on its own when nothing is pinned: the
   // payload's `thinking_default`, a vendor fact per thinking dialect (GLM-5.3
-  // max, DeepSeek high, Messages off), null where no vendor documents one
+  // max, DeepSeek high), null where no vendor documents one
   // (the per-model OpenAI-style and OpenRouter defaults).
   const endpointDefault = selectedProfileThinkingDefault();
   // Session override > profile knob > the endpoint's own level. The last term
   // is what the request actually does with no key emitted, so the chip can
   // name a level instead of a mood — and where it is unknown the chip names
   // the model rather than claiming one.
-  const effective = override ?? profileDefault ?? endpointDefault ?? null;
+  const requested = override ?? profileDefault ?? endpointDefault ?? null;
+  const profile = providers().find((p) => (p.agent_id || p.id) === currentAgentId());
+  const levels = selectedProfileThinkingLevels();
+  // Mirror Responses emission without rewriting the pin on a model switch.
+  const mapped = profile?.thinking_style === "responses_effort"
+    && levels.includes("max") && levels.includes("low")
+    && (requested === "minimal" || (requested === "off" && !levels.includes("off")));
+  const effective = mapped ? "low" : requested;
   const isOverridden = override !== null && override !== undefined;
   const sourceLabel = isOverridden
     ? `<span class="ctx-source is-override">overridden</span>`
@@ -440,7 +448,6 @@ export function thinkingPicker(sessionId) {
     // exactly Low/High/Max (no Off: that API cannot disable reasoning) and an
     // OpenAI-style profile never offers the max tier its wire rejects.
     // Minimal stays tucked under the Advanced divider wherever it exists.
-    const levels = selectedProfileThinkingLevels();
     items = levels
       .filter((value) => value !== "minimal")
       .map((value) => menuItem("thinking-level", effortLabel(value, shape), effective === value, value))
@@ -450,8 +457,9 @@ export function thinkingPicker(sessionId) {
     }
   }
 
-  const caption =
-    shape === "model_pair"
+  const caption = mapped
+    ? `<div class="composer-menu-caption">${effortLabel(requested, shape)} is unavailable on this model. Using Low.</div>`
+    : shape === "model_pair"
       ? `<div class="composer-menu-caption">On → deepseek-reasoner · Off → deepseek-chat. Changing the model resets the provider's prompt cache.</div>`
       : "";
   // The chip always names the level that will run: the override, the profile's

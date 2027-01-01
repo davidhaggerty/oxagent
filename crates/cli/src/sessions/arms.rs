@@ -258,7 +258,7 @@ pub(crate) async fn domain_tools(
 /// `oxagent sessions roster <session> [directives...]` — the CLI sibling of
 /// `GET/PATCH /api/v1/sessions/:id/grug-roster`. Bare reads; `auto` / `on` /
 /// `off` set the Subagents surface; `workers <id>...` narrows the eligible
-/// Small Brains; `thinking <id>=<level>...` pins per-worker reasoning;
+/// profiles (any role); `thinking <id>=<level>...` pins per-worker reasoning;
 /// `clear` resets every axis. Set directives merge with the stored roster
 /// (GET → apply → PATCH full) so each axis is settable alone; the route
 /// itself replaces the payload wholesale.
@@ -303,7 +303,7 @@ pub(crate) async fn grug_roster(
                 .flat_map(|entry| entry.split_whitespace().map(str::to_string))
                 .collect();
             if names.is_empty() {
-                anyhow::bail!("workers needs at least one Small Brain id — bare reads the roster");
+                anyhow::bail!("workers needs at least one profile id — bare reads the roster");
             }
             names.sort();
             names.dedup();
@@ -1054,10 +1054,10 @@ pub(crate) async fn swarm(
     workers: Option<usize>,
     approval: Option<String>,
 ) -> anyhow::Result<()> {
-    // The swarm launch path lives in the gateway: it wired the
-    // PoolOrchestrator + swarm_spawn tool onto every Big-Brain agent
-    // at startup. POST the goal and print the Big Brain's integrated
-    // response. Requires a running gateway.
+    // The swarm launch path lives in the gateway: the runtime generation's
+    // catalog and the run bindings admit the delegation tools to the planner
+    // seat. POST the goal and print the planner's integrated response.
+    // Requires a running gateway.
     if !crate::gateway_client::gateway_reachable(config).await {
         anyhow::bail!(
             "Grug Swarm requires a running gateway. Start one with \

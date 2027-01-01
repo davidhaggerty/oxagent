@@ -9,7 +9,7 @@
 
 import { describe, it, expect, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join, relative, sep } from "node:path";
 import { state, modal, chat } from "../test/_harness.js";
 import { showModal, modalHead } from "./_internal.js";
 import { chatHeader, attachmentTiles, renderChat } from "./chat.js";
@@ -22,6 +22,9 @@ import { approvedPrefixesModal } from "./approved-prefixes.js";
 import { guidanceModal } from "./guidance.js";
 import { renderTerminal } from "./terminal.js";
 import { state as coreState, terminalPanel } from "../state.js";
+
+const SRC_ROOT = join(import.meta.dirname, "..");
+const relFromSrc = (path) => relative(SRC_ROOT, path).split(sep).join("/");
 
 beforeEach(() => {
   state.selectedSessionId = "s1";
@@ -882,7 +885,7 @@ describe("id-reference integrity census", () => {
   const collectSrc = () => {
     const files = [];
     const walk = (dir) => {
-      if (/\/lib$/.test(dir)) return; // vendored
+      if (basename(dir) === "lib") return; // vendored
       for (const entry of readdirSync(dir)) {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) walk(full);
@@ -901,7 +904,7 @@ describe("id-reference integrity census", () => {
     }
     const dangling = [];
     for (const [path, src] of sources) {
-      const rel = path.split("/src/")[1] ?? path;
+      const rel = relFromSrc(path);
       for (const m of src.matchAll(
         /(?:aria-labelledby|aria-describedby|aria-controls|for)="([a-zA-Z][\w-]*)"/g,
       )) {
@@ -917,7 +920,7 @@ describe("id-reference integrity census", () => {
     const hits = new Map();
     for (const path of collectSrc()) {
       const src = readFileSync(path, "utf8");
-      const rel = path.split("/src/")[1] ?? path;
+      const rel = relFromSrc(path);
       for (const m of src.matchAll(/id="([a-zA-Z][\w-]*)"/g)) {
         if (!hits.has(m[1])) hits.set(m[1], []);
         hits.get(m[1]).push(rel);

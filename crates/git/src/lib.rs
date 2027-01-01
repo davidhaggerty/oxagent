@@ -43,7 +43,7 @@ pub use cherry_pick::{cherry_pick, CherryPickResult};
 pub use ignore::{ignored_paths, is_ignored, is_tracked, repo_identity};
 pub use status::{
     current_head, diff_head_material, dirty_files, repo_is_clean, repo_status, repo_toplevel,
-    RepoStatus,
+    strip_verbatim_prefix, RepoStatus,
 };
 pub use worktree::{CarriedChanges, Worktree};
 
@@ -77,7 +77,7 @@ async fn run_git_raw(repo: &Path, args: &[&str]) -> Result<Output> {
 /// not inherit the parent's stdio. Kills the child if the runtime drops the
 /// future **or** the call exceeds [`GIT_COMMAND_TIMEOUT`].
 async fn tokio_git(repo: &Path, args: &[&str]) -> Result<Output> {
-    tokio_git_with_timeout(repo, args, GIT_COMMAND_TIMEOUT, &[]).await
+    tokio_git_with_timeout(repo, args, GIT_COMMAND_TIMEOUT, &[], None).await
 }
 
 /// Upper bound on a single async `git` subprocess call, for every async git
@@ -103,17 +103,35 @@ async fn tokio_git_with_timeout(
     args: &[&str],
     timeout: std::time::Duration,
     env_overrides: &[(&str, std::ffi::OsString)],
+    input: Option<&[u8]>,
 ) -> Result<Output> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.arg("-C").arg(repo).args(args);
     cmd.envs(env_overrides.iter().map(|(key, value)| (*key, value)));
-    cmd.stdin(std::process::Stdio::null());
+    cmd.stdin(if input.is_some() {
+        std::process::Stdio::piped()
+    } else {
+        std::process::Stdio::null()
+    });
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
     // `kill_on_drop` kills the child when the timed-out output future drops,
     // so a hung git can never outlive this call.
-    let output = tokio::time::timeout(timeout, cmd.output())
+    let run = async {
+        use tokio::io::AsyncWriteExt;
+        let mut child = cmd.spawn()?;
+        let pipe = child.stdin.take();
+        let write = async {
+            if let (Some(mut pipe), Some(bytes)) = (pipe, input) {
+                pipe.write_all(bytes).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        let (_, output) = tokio::try_join!(write, child.wait_with_output())?;
+        Ok::<_, std::io::Error>(output)
+    };
+    let output = tokio::time::timeout(timeout, run)
         .await
         .map_err(|_| {
             Error::Tool(format!(
@@ -146,6 +164,15 @@ pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 /// Fixtures shared by this crate's test modules.
 #[cfg(test)]
 pub(crate) mod test_support {
+    /// Take the crate-wide env lock. A panicking test poisons the mutex; the
+    /// guard is recovered instead of re-panicking so one real failure is not
+    /// reported as a cascade of `PoisonError`s in every sibling test.
+    pub(crate) fn lock_test_env() -> std::sync::MutexGuard<'static, ()> {
+        crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Run `test` with `OXAGENT_WORKTREES_ROOT` pointed at a throwaway dir,
     /// serialized by the crate-wide `TEST_ENV_LOCK` so the two modules that
     /// manipulate that process-global env var cannot race. The env var is
@@ -156,7 +183,7 @@ pub(crate) mod test_support {
         F: FnOnce() -> Fut,
         Fut: std::future::Future,
     {
-        let _guard = crate::TEST_ENV_LOCK.lock().unwrap();
+        let _guard = lock_test_env();
         let tmp = tempfile::TempDir::new().unwrap();
         let prev = std::env::var_os("OXAGENT_WORKTREES_ROOT");
         std::env::set_var("OXAGENT_WORKTREES_ROOT", tmp.path());
@@ -182,6 +209,11 @@ pub(crate) mod test_support {
             ("user.email", "t@t"),
             ("user.name", "t"),
             ("commit.gpgsign", "false"),
+            // A test-created repo inherits the machine's global
+            // `core.autocrlf=true` on Windows, which checks committed
+            // `hello\n` back out as `hello\r\n`. Pin it off so fixture
+            // contents are byte-identical on every platform.
+            ("core.autocrlf", "false"),
         ] {
             std::process::Command::new("git")
                 .args(["config", k, v])
@@ -994,7 +1026,7 @@ mod tests {
     /// worktree dir alone leaves permanent git cruft in the user's repo.
     #[test]
     fn prune_worktrees_also_prunes_source_repo_admin_entries() {
-        let _guard = crate::TEST_ENV_LOCK.lock().unwrap();
+        let _guard = crate::test_support::lock_test_env();
         let tmp = tempfile::TempDir::new().unwrap();
         let repo_dir = init_repo();
         let repo = repo_dir.path();
@@ -1048,9 +1080,9 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
 
         let top = repo_toplevel(&nested).await.expect("toplevel resolves");
-        // The toplevel is the repo root — compare canonical forms since git
+        // The toplevel is the repo root — compare plain forms since git
         // returns the real path and the tempdir may sit behind a symlink.
-        let canonical = std::fs::canonicalize(dir.path()).unwrap();
+        let canonical = crate::strip_verbatim_prefix(&std::fs::canonicalize(dir.path()).unwrap());
         assert_eq!(top, canonical);
 
         let plain = tempfile::tempdir().unwrap();
@@ -1128,6 +1160,7 @@ mod tests {
             &["status"],
             std::time::Duration::from_secs(1),
             &env,
+            None,
         )
         .await;
         let elapsed = started.elapsed();
@@ -1185,6 +1218,7 @@ mod tests {
             &["rev-parse", "--show-toplevel"],
             std::time::Duration::from_secs(10),
             &env,
+            None,
         )
         .await
         .unwrap();

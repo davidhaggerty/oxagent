@@ -31,11 +31,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isLiveStreamStatus, state } from "./core.js";
 
-// Cumulative streaming seconds between recycles. A 25-fps stream re-tiles the
-// transcript continuously; the pool hits its 512-surface cap within ~10
+// Cumulative streaming seconds between recycles. A 30-fps stream re-tiles the
+// transcript continuously; the pool hits its 512-surface cap within ~8
 // minutes of that churn, so this threshold fires before the footprint climbs
 // into gigabytes.
-const RECYCLE_AFTER_STREAM_SECONDS = 600;
+const RECYCLE_AFTER_STREAM_SECONDS = 480;
 // The renderer footprint that arms a pending recycle (1.5 GiB): past this,
 // growth is the IOSurface pool filling, and the next hidden/cheap moment
 // should take the drain.

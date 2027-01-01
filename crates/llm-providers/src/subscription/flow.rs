@@ -113,6 +113,7 @@ pub struct CallbackParams {
 /// account so the flow can skip the account selector, and may be expired by the
 /// time it is used.
 pub fn begin(
+    host_id: &str,
     redirect_uri: &str,
     existing_client_id: Option<&str>,
     id_token_hint: Option<&str>,
@@ -125,6 +126,7 @@ pub fn begin(
 
     let mut params: Vec<(&str, String)> = vec![
         ("client_id", client_id.clone()),
+        ("ext_agent_host_id", host_id.to_string()),
         ("response_type", "code".to_string()),
         ("redirect_uri", redirect_uri.to_string()),
         ("scope", SCOPE.to_string()),
@@ -221,6 +223,14 @@ impl TokenResponse {
     }
 }
 
+pub enum ExchangeOutcome {
+    Connected(Box<CredentialRecord>),
+    /// Retry authorization with fresh PKCE. Never reuse the rejected code.
+    Reauthorize {
+        client_id: String,
+    },
+}
+
 /// Exchange an authorization code for a credential.
 ///
 /// Validation is all-or-nothing: a declined consent, a mismatched `state`, an
@@ -232,7 +242,7 @@ pub async fn exchange(
     pending: &PendingAuthorization,
     params: &CallbackParams,
     host_id: &str,
-) -> Result<CredentialRecord> {
+) -> Result<ExchangeOutcome> {
     check_declined(params)?;
     pending.validate_state(params.state.as_deref().unwrap_or_default())?;
 
@@ -247,7 +257,9 @@ pub async fn exchange(
     // A first registration is completed by the callback's issued client id; an
     // issued id that contradicts an existing registration is refused.
     let client_id = match (pending.is_registration(), params.client_id.as_deref()) {
-        (true, Some(issued)) if !issued.is_empty() => issued.to_string(),
+        (true, Some(issued)) if !issued.is_empty() && issued != DYNAMIC_CLIENT_ID => {
+            issued.to_string()
+        }
         (true, _) => {
             return Err(Error::Config(
                 "ChatGPT registration returned no issued client id; treat the \
@@ -292,6 +304,11 @@ pub async fn exchange(
         .bytes()
         .await
         .map_err(|error| Error::Llm(format!("ChatGPT token exchange response failed: {error}")))?;
+    if status == reqwest::StatusCode::BAD_REQUEST
+        && super::refresh::extract_error_code(&body).as_deref() == Some("invalid_grant")
+    {
+        return Ok(ExchangeOutcome::Reauthorize { client_id });
+    }
     if !status.is_success() {
         return Err(Error::Llm(format!(
             "ChatGPT token exchange was refused with HTTP {status}: {}",
@@ -339,7 +356,7 @@ pub async fn exchange(
             .collect();
     }
 
-    Ok(CredentialRecord {
+    Ok(ExchangeOutcome::Connected(Box::new(CredentialRecord {
         email,
         issuer,
         subject,
@@ -353,7 +370,7 @@ pub async fn exchange(
         scopes,
         saved_at: Utc::now(),
         signature_verification: SignatureVerification::Verified,
-    })
+    })))
 }
 
 /// A declined or failed authorization. Checked before anything else: a consent
@@ -466,7 +483,8 @@ mod tests {
 
     #[test]
     fn a_first_registration_asks_for_dynamic_registration_and_names_the_agent() {
-        let request = begin(GOOD_REDIRECT, None, None).unwrap();
+        let request = begin("urn:uuid:test", GOOD_REDIRECT, None, None).unwrap();
+        assert!(request.url.contains("ext_agent_host_id=urn%3Auuid%3Atest"));
         assert!(request.pending.is_registration());
         assert_eq!(request.pending.client_id(), DYNAMIC_CLIENT_ID);
         assert!(request.url.contains("client_id=dynamic_agent_client"));
@@ -477,7 +495,14 @@ mod tests {
     fn a_returning_sign_in_reuses_the_issued_id_and_omits_the_agent_hint() {
         // The hint is registration metadata; re-sending it on reauthorization is
         // wrong per the flow's parameter table.
-        let request = begin(GOOD_REDIRECT, Some("oaiapp_existing"), None).unwrap();
+        let request = begin(
+            "urn:uuid:test",
+            GOOD_REDIRECT,
+            Some("oaiapp_existing"),
+            None,
+        )
+        .unwrap();
+        assert!(request.url.contains("ext_agent_host_id=urn%3Auuid%3Atest"));
         assert!(!request.pending.is_registration());
         assert_eq!(request.pending.client_id(), "oaiapp_existing");
         assert!(!request.url.contains("agent_name_hint"));
@@ -486,7 +511,7 @@ mod tests {
 
     #[test]
     fn the_authorize_url_carries_every_required_parameter() {
-        let request = begin(GOOD_REDIRECT, None, None).unwrap();
+        let request = begin("urn:uuid:test", GOOD_REDIRECT, None, None).unwrap();
         for expected in [
             "response_type=code",
             "code_challenge_method=S256",
@@ -516,6 +541,7 @@ mod tests {
     #[test]
     fn an_id_token_hint_is_forwarded_when_supplied() {
         let request = begin(
+            "urn:uuid:test",
             GOOD_REDIRECT,
             Some("oaiapp_existing"),
             Some("hint.jwt.value"),
@@ -523,7 +549,13 @@ mod tests {
         .unwrap();
         assert!(request.url.contains("id_token_hint=hint.jwt.value"));
         // An empty hint is a caller that cleared it, not a value to send.
-        let request = begin(GOOD_REDIRECT, Some("oaiapp_existing"), Some("")).unwrap();
+        let request = begin(
+            "urn:uuid:test",
+            GOOD_REDIRECT,
+            Some("oaiapp_existing"),
+            Some(""),
+        )
+        .unwrap();
         assert!(!request.url.contains("id_token_hint"));
     }
 
@@ -531,7 +563,7 @@ mod tests {
     fn the_wire_carries_a_pkce_challenge_and_never_the_verifier() {
         // The verifier is presented only to the token endpoint; putting it in
         // the authorization URL would defeat PKCE.
-        let request = begin(GOOD_REDIRECT, None, None).unwrap();
+        let request = begin("urn:uuid:test", GOOD_REDIRECT, None, None).unwrap();
         let challenge = request
             .url
             .split("code_challenge=")
@@ -587,7 +619,7 @@ mod tests {
 
     #[test]
     fn a_mismatched_state_is_refused_before_any_exchange() {
-        let request = begin(GOOD_REDIRECT, None, None).unwrap();
+        let request = begin("urn:uuid:test", GOOD_REDIRECT, None, None).unwrap();
         assert!(request.pending.validate_state("wrong").is_err());
         assert!(request
             .pending

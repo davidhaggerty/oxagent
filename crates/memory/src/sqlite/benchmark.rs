@@ -394,6 +394,32 @@ impl SqliteMemoryStore {
         Ok(found.is_some())
     }
 
+    /// Whether this profile has already seen the shipped template. The marker
+    /// is written whether or not the definition had to be created, so a
+    /// deliberate delete is not undone by every subsequent start.
+    pub fn benchmark_template_installed(&self, template_id: &str) -> Result<bool> {
+        let conn = self.conn()?;
+        let found: Option<i64> = conn
+            .query_row(
+                &sql("benchmark_template_installed", &[]),
+                params![template_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_err)?;
+        Ok(found.is_some())
+    }
+
+    pub fn mark_benchmark_template_installed(&self, template_id: &str) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            &sql("mark_benchmark_template_installed", &[]),
+            params![template_id, timestamp_string(&chrono::Utc::now())],
+        )
+        .map_err(sqlite_err)?;
+        Ok(())
+    }
+
     pub fn get_benchmark(&self, benchmark_id: &str) -> Result<Option<BenchmarkDefinition>> {
         let conn = self.conn()?;
         let mut benchmark = conn

@@ -119,6 +119,14 @@ pub trait SwarmOrchestrator: Send + Sync + std::fmt::Debug {
         Vec::new()
     }
 
+    /// Consume queued updates, or wait for an update or an idle wave. The
+    /// caller owns timeout and cancellation. Implementations with detached
+    /// children must override this and leave updates queued if dropped while
+    /// waiting. An idle orchestrator has nothing to wait for.
+    async fn wait_background_updates(&self) -> Vec<shared::swarm::BackgroundUpdate> {
+        self.drain_background_updates()
+    }
+
     /// The planner's own view of the children this run launched: the exact
     /// first message each seat received, the bounds the host enforces on it,
     /// and its recent activity (tool calls by host summary, failed tools by
@@ -144,12 +152,17 @@ pub trait SwarmOrchestrator: Send + Sync + std::fmt::Debug {
     /// Big Brain reaching into running children, which read unread notes at
     /// every iteration boundary. `child_index` prefixes the note with its
     /// target; the board is broadcast by design, so siblings see the note
-    /// too (that is the coordination the board exists for). Returns how many
-    /// live boards accepted it — `0` when no wave is live or every board is
-    /// at its own caps. The default posts nothing (no board machinery).
-    async fn steer_children(&self, child_index: Option<usize>, message: &str) -> usize {
+    /// too (that is the coordination the board exists for). The outcome
+    /// separates the two ways a note does not land: no live board, or a live
+    /// board that refused it (its caps) — the second is steerable, the first
+    /// is a finished wave. The default posts nothing (no board machinery).
+    async fn steer_children(
+        &self,
+        child_index: Option<usize>,
+        message: &str,
+    ) -> shared::swarm::SteerOutcome {
         let _ = (child_index, message);
-        0
+        shared::swarm::SteerOutcome::default()
     }
 
     /// Cancel running children: the one at 1-based `child_index`, or every

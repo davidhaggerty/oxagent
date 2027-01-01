@@ -124,3 +124,19 @@ describe("armRunSnapshotPoll — silence lease lifetime semantics", () => {
     expect(ticks).toBeGreaterThan(retired);
   });
 });
+it("keeps concurrent session polls alive and retires them independently", async () => {
+  const { armRunSnapshotPoll, isRunSnapshotPollArmed } = await importPoller();
+  const tick = vi.fn();
+  for (const sessionId of ["first", "second"]) {
+    armRunSnapshotPoll({
+      sessionId, runId: "run", idleSilenceMs: 30000,
+      isActive: () => true, fingerprint: () => "",
+      onTick: () => { tick(sessionId); return sessionId === "first"; },
+    });
+  }
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(tick.mock.calls).toEqual([["first"], ["second"], ["second"]]);
+  expect(isRunSnapshotPollArmed("first", "run")).toBe(false);
+  expect(isRunSnapshotPollArmed("second", "run")).toBe(true);
+  await vi.advanceTimersByTimeAsync(30000);
+});

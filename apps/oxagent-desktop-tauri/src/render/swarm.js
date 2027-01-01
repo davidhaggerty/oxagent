@@ -35,12 +35,13 @@ import {
   approvalPolicyDescription,
   getPlanMode,
   grugRosterMirror,
+  grugSurface,
   getFullAccess,
 } from "../state.js";
 import { humanDuration, formatTokens, truncateText as truncate, profileLabel, modelDetail } from "../state.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import { icon } from "../lib/icons.js";
-import { simpleModal, approvalArgumentsDetails, detailsOpenAttr } from "./_internal.js";
+import { simpleModal, approvalArgumentsDetails, detailsOpenAttr, brainToggle, patch, invalidatePatch } from "./_internal.js";
 import { liveToolRow } from "./tool-row.js";
 
 // Help copy for the child-sandbox dial. Full access is only launchable with
@@ -149,6 +150,7 @@ export function agentsPill(sessionId) {
   if (!id) return "";
   const mode = getAgentsMode(id);
   const label = agentsLabelFor(mode);
+  const pinned = grugSurface(id) !== "auto" || state.agentsMode?.[id];
   const readiness = grugReadinessLine();
   const items = AGENTS_MODES.map((entry) => `
         <button type="button" class="composer-menu-item${entry.value === mode ? " is-selected" : ""}" data-action="set-agents-mode" data-value="${entry.value}" role="menuitemradio" aria-checked="${entry.value === mode}" title="${esc(entry.desc)}">
@@ -208,6 +210,7 @@ export function agentsPill(sessionId) {
     <summary role="button" aria-label="Grug swarm: ${esc(label)}" title="Grug swarm: ${esc(label)} — ${esc(readiness)}">${icon("swarm")}${summaryLabel}${icon("chevron-down")}</summary>
     <div class="composer-menu-popover" role="menu" aria-label="Grug swarm — delegation for this thread">
       <div class="composer-menu-list">${items}</div>
+      ${pinned ? '<button type="button" class="composer-menu-item composer-menu-reset" data-action="reset-grug-mode" role="menuitem">Use Settings default</button>' : ""}
       <button type="button" class="composer-menu-item" data-action="toggle-delegation-window" role="menuitem">${state.floatWindows.swarm.open ? "Hide delegations" : "Show delegations"}</button>
       <div class="composer-menu-separator" role="separator"></div>
       <p class="composer-menu-heading">${rosterHeading}</p>
@@ -260,43 +263,36 @@ export function grugReadinessLine() {
 }
 
 export function swarmReadiness() {
-  const configured = providers();
-  // The planner is the session's pinned model when it can plan (not
-  // worker-marked); otherwise the same fallback chain the gateway launch
-  // runs — first default Big, then first Big — so the bar shows the brain
-  // that will actually plan, not the chat model the user last talked to.
-  const selected = configured.find((provider) => provider.agent_id === effectiveAgentId());
-  // The picked model is worker-marked: launchable, but the operator should
-  // know the gateway will fall back to a stronger planner (the nudge below).
-  const plannerIsWorker = Boolean(selected && selected.role === "small");
-  const big = (selected && selected.role !== "small" && selected)
-    || configured.find((provider) => provider.role !== "small" && provider.is_default)
-    || configured.find((provider) => provider.role !== "small");
-  const small = configured.filter((provider) => provider.role === "small");
-  // Ready = workers exist and the workspace can host worktrees. A Big is NOT
-  // required: the planner is the picked model, and the gateway's fallback
-  // chain covers the unpinned case.
-  const workersReady = small.length >= 1;
+  const configured = providers().filter((provider) => provider.agent_id && !provider.archived);
+  // The planner is whatever profile will run this thread: the session pin,
+  // else the gateway's default-chain resolution. Any live profile can lead —
+  // the role mark is a preference hint, not a gate.
+  const planner = configured.find((provider) => provider.agent_id === effectiveAgentId())
+    || configured.find((provider) => provider.is_default)
+    || configured[0]
+    || null;
+  // Every live profile is eligible to receive delegated work; the Small mark
+  // seeds the default crew. One model is enough (self-delegation in a fresh
+  // context).
+  const workersReady = configured.length >= 1;
   // `0` is the Providers screen's "no turn limit" (render/providers.js), not a
   // zero-token budget: counting it as insufficient disabled Save/launch for
-  // every profile that runs unbounded. A missing planner stays not-ready — the
-  // strip above names that failure and the launch 409s on it.
-  const plannerCap = Number(big?.max_iterations ?? 0);
-  const iterationsReady = Boolean(big) && (plannerCap === 0 || plannerCap >= 2);
+  // every profile that runs unbounded.
+  const plannerCap = Number(planner?.max_iterations ?? 0);
+  const iterationsReady = Boolean(planner) && (plannerCap === 0 || plannerCap >= 2);
 
   // Worktree isolation branches from the workspace's git HEAD — a workspace
   // confirmed to lack a repository blocks swarm (the git-bootstrap route is
   // the fix). Unknown (no probe yet) counts as ready; the hint appears only
-  // Once the arming probe has confirmed the gap.
+  // once the arming probe has confirmed the gap.
   const gitReady = !(state.workspaceGit?.sessionId === state.selectedSessionId && state.workspaceGit.isRepo === false);
   return {
     ready: workersReady && iterationsReady && gitReady,
     workersReady,
     iterationsReady,
     gitReady,
-    plannerIsWorker,
-    big,
-    small,
+    planner,
+    workers: configured,
   };
 }
 
@@ -373,15 +369,14 @@ function crewsFieldset() {
 
 // The Workers screen (gear menu / the Agents pill's "Configure workers…").
 // The planner is this thread's picked model — the composer's model picker
-// owns it; when nothing is pinned the gateway's fallback chain picks a Big.
-// This panel configures the OTHER half of the delegation family: the
-// eligibility checklist of worker-marked profiles (checked workers receive
-// delegated work — `grug_agent` subagent calls and swarm waves alike), with
-// per-worker thinking levels. The checkboxes drive the SERVER-side
-// `oxagent.grug_roster` via PATCH (per-session; the launch request's
-// `workers` stays as the one-off override). Crews and the launch dials stay
-// here. Roles themselves are managed in the Providers modal; this panel
-// links there when no worker exists yet.
+// owns it, and any live profile can lead (when nothing is pinned the gateway
+// resolves the configured default, then the first live profile). This panel
+// configures the OTHER half of the delegation family: the checklist of worker
+// profiles (checked workers receive delegated work — `grug_agent` subagent
+// calls and swarm waves alike), each carrying the role toggle and per-worker
+// thinking levels. The checkboxes drive the SERVER-side `oxagent.grug_roster`
+// via PATCH (per-session; the launch request's `workers` stays as the
+// one-off override). Crews and the launch dials stay here.
 // The arguments this modal was last rendered with, so a drill-in can rebuild
 // exactly the same view on the way back (the replayProviderModal contract).
 let lastSwarmSettingsArgs = { back: "" };
@@ -400,12 +395,14 @@ export function replaySwarmSettingsModal() {
 export function swarmSettingsModal({ back = "" } = {}) {
   lastSwarmSettingsArgs = { back };
   const id = state.selectedSessionId;
-  const { workersReady, iterationsReady, gitReady, big, plannerIsWorker, small } = swarmReadiness();
+  const { workersReady, iterationsReady, gitReady, planner, workers } = swarmReadiness();
   const currentWorkers = swarmWorkerCount(id);
   const maxWorkers = state.swarmConfig?.max_workers || 64;
   // `[swarm] max_iterations`: empty means unset — the child follows the model's
   // own budget. A number is the operator's override for every child.
   const configuredCap = state.swarmConfig?.max_iterations ?? "";
+  // `[swarm] max_waves`: total numbered waves a single run may fan out.
+  const configuredWaves = state.swarmConfig?.max_waves ?? 64;
   const currentPolicy = swarmApprovalPolicy(id);
   const childSandbox = swarmChildSandbox(id);
   const applyPolicy = swarmApplyPolicy(id);
@@ -417,27 +414,27 @@ export function swarmSettingsModal({ back = "" } = {}) {
   ];
 
   // Readiness strip: the planner line first, then the blocking warnings with
-  // their fix links. A worker-marked planner is a nudge, not a block — the
-  // gateway's fallback chain still picks a planner.
-  const plannerLine = big
-    ? `Planner: ${esc(brainLabel(big))}${plannerIsWorker ? " (worker-marked — pick a stronger planner from the model picker)" : ""} — the thread's picked model.`
+  // their fix links. Any live profile can lead, so there is no worker-marked
+  // nudge.
+  const plannerLine = planner
+    ? `Planner: ${esc(brainLabel(planner))} — the thread's picked model.`
     : `Planner: none configured — pick a model in the composer.`;
   const strip = !workersReady
-    ? `<p class="auto-help roster-strip roster-strip--warn">Swarm needs at least one worker — a profile marked to receive delegated tasks. <button type="button" class="auto-roster-link" data-action="providers" data-return="swarm-settings">Configure providers…</button></p>`
-    : !big
-      ? `<p class="auto-help roster-strip roster-strip--warn">Swarm needs a planner — the picked model is a worker (or nothing is picked) and no Big Brain exists to fall back to. <button type="button" class="auto-roster-link" data-action="providers" data-return="swarm-settings">Configure providers…</button></p>`
+    ? `<p class="auto-help roster-strip roster-strip--warn">Swarm needs at least one model profile to run workers. <button type="button" class="auto-roster-link" data-action="providers" data-return="swarm-settings">Configure providers…</button></p>`
+    : !planner
+      ? `<p class="auto-help roster-strip roster-strip--warn">Swarm needs a planner — pick a model in the composer. <button type="button" class="auto-roster-link" data-action="providers" data-return="swarm-settings">Configure providers…</button></p>`
       : !iterationsReady
         ? `<p class="auto-help roster-strip roster-strip--warn">The planner needs at least 2 iterations to delegate and integrate results (or 0 for no turn limit). <button type="button" class="auto-roster-link" data-action="providers" data-return="swarm-settings">Increase iterations</button></p>`
         : !gitReady
           ? `<p class="auto-help roster-strip roster-strip--warn">The workspace isn't a Git repository — swarm worktrees branch from git HEAD. <button type="button" class="auto-roster-link" data-action="git-bootstrap">Initialize Git…</button></p>`
-          : `<p class="auto-help roster-strip roster-strip--ok">Ready — ${plannerLine} · ${small.length} worker${small.length === 1 ? "" : "s"}</p>`;
+          : `<p class="auto-help roster-strip roster-strip--ok">Ready — ${plannerLine} · ${workers.length} worker${workers.length === 1 ? "" : "s"}</p>`;
 
   // Why Save is disabled, spelled out on the button itself: the strip above
   // names the same blocker, but it scrolls out of view while the button does not.
   const blockedReason = workersReady && iterationsReady
     ? ""
     : !workersReady
-      ? "Mark at least one profile as a Small Brain in Providers first."
+      ? "Add at least one model profile in Providers first."
       : !iterationsReady
         ? "Raise the planner's Run length to 2 or more (or 0 for no turn limit)."
         : "Initialize Git in this workspace first.";
@@ -453,18 +450,19 @@ export function swarmSettingsModal({ back = "" } = {}) {
     ...(grugRosterMirror(id)?.roster?.worker_reasoning || {}),
   };
   const overrideCount = Object.keys(reasoningMap).length;
-  const workerRows = small.length
-    ? small.map((provider) => `<div class="swarm-worker-row">
+  const workerRows = workers.length
+    ? workers.map((provider) => `<div class="swarm-worker-row">
       <label class="swarm-worker-main">
         <input type="checkbox" name="swarm-worker" value="${esc(provider.agent_id)}" ${rosterSet.has(provider.agent_id) ? "checked" : ""} aria-label="Include ${esc(brainLabel(provider))} in delegated work">
         <span class="swarm-worker-name">${esc(profileLabel(provider) || provider.agent_id)}</span>
         <span class="swarm-worker-model">${esc(modelDetail(provider))}</span>
       </label>
+      ${brainToggle(provider)}
       ${workerThinkingSelect(provider, reasoningMap[provider.agent_id])}
     </div>`).join("")
-    : `<p class="auto-help">No workers yet. Mark a profile as a Small Brain (worker) in <button type="button" class="auto-roster-link" data-action="providers" data-return="swarm-settings">Providers…</button></p>`;
-  const rosterSummary = small.length
-    ? `<p class="auto-help">${roster.length} of ${small.length} eligible${overrideCount ? ` · ${overrideCount} thinking override${overrideCount === 1 ? "" : "s"}` : ""}</p>`
+    : `<p class="auto-help">No model profiles yet. Add one in <button type="button" class="auto-roster-link" data-action="providers" data-return="swarm-settings">Providers…</button></p>`;
+  const rosterSummary = workers.length
+    ? `<p class="auto-help">${roster.length} of ${workers.length} eligible${overrideCount ? ` · ${overrideCount} thinking override${overrideCount === 1 ? "" : "s"}` : ""}</p>`
     : "";
 
   // Types stanza: Explore-class (read-only pin) vs General-class, each entry
@@ -497,8 +495,16 @@ export function swarmSettingsModal({ back = "" } = {}) {
 
   simpleModal(
     "Workers",
-    `One delegation family: the planner is this thread's picked model (the composer's model picker); checked workers receive delegated work — subagent calls and swarm waves alike. Writes stay isolated: read-only children see your real working tree, write children work in an isolated copy.`,
-    `<form class="form-stack auto-settings" data-form="swarm-child-clock">
+    `One delegation family: the planner is this thread's picked model (the composer's model picker) — any model can plan or work. Checked profiles receive delegated work — subagent calls and swarm waves alike. Writes stay isolated: read-only children see your real working tree, write children work in an isolated copy.`,
+    `<form class="form-stack auto-settings" data-form="swarm-ceiling">
+      <fieldset class="auto-fieldset">
+        <legend>Gateway concurrency</legend>
+        <label>Worker ceiling<input type="number" name="max_workers" min="${esc(state.swarmConfig?.default_workers ?? 3)}" max="2048" step="1" value="${esc(maxWorkers)}" required></label>
+        <p class="auto-help">Default 64, maximum 2,048. Raising this limit does not start workers. Set Worker slots below for this thread. Large waves can increase costs, hit rate limits and exhaust local resources.</p>
+        <button type="submit">Save worker ceiling</button>
+      </fieldset>
+    </form>
+    <form class="form-stack auto-settings" data-form="swarm-child-clock">
       <fieldset class="auto-fieldset">
         <legend>Profile-wide child deadline</legend>
         <label>Child time limit (minutes)<input type="number" name="child_wall_clock_minutes" min="0.016666666666666666" max="525600" step="any" value="${esc((state.swarmConfig?.child_wall_clock_seconds ?? 3600) / 60)}"><span class="hint">Defaults to 60 minutes per execution attempt, independent of the parent watchdog.</span></label>
@@ -509,7 +515,8 @@ export function swarmSettingsModal({ back = "" } = {}) {
       ${strip}
       <fieldset class="auto-fieldset">
         <legend>Workers — receive delegated tasks</legend>
-        <p class="auto-help">Checked workers receive delegated tasks — subagent calls and swarm waves alike. Unchecking excludes a profile from delegation; it stays available for chat.</p>
+        <p class="auto-help">Checked profiles receive delegated tasks — subagent calls and swarm waves alike. Any live model can work; the Small mark seeds the default crew. Unchecking excludes a profile from delegation; it stays available for chat.</p>
+        <p class="auto-help">Role is a preference hint: click a brain mark to switch a profile between Big (planner/Auto default) and Small (default worker) — it never blocks planning or working.</p>
         <div class="swarm-worker-list">${workerRows}</div>
         ${rosterSummary}
       </fieldset>
@@ -542,13 +549,18 @@ export function swarmSettingsModal({ back = "" } = {}) {
       </fieldset>
       <fieldset class="auto-fieldset">
         <legend>Child turn budget</legend>
-        <label>Max iterations per child<input type="number" name="swarm_max_iterations" min="0" step="1" value="${esc(configuredCap)}" placeholder="the model's own"><span class="hint">Blank or 0 = each child follows its worker profile's own budget (the model's max turns). A number is your override and wins over both the profile and the session ceiling.</span></label>
+        <label>Max iterations per child<input type="number" name="swarm_max_iterations" min="0" step="1" value="${esc(configuredCap)}" placeholder="the model's own"><span class="hint">Blank or 0 clears your override — each child then follows its worker profile's own budget (the model's max turns; 0 here is not unlimited). A number is your override and wins over both the profile and the session ceiling.</span></label>
         <p class="auto-help">Whatever it resolves to, the child is told its budget in its first message — so it plans to finish inside it instead of meeting the wall.</p>
       </fieldset>
       <fieldset class="auto-fieldset">
+        <legend>Wave budget</legend>
+        <label>Max waves per swarm run<input type="number" name="swarm_max_waves" min="1" step="1" value="${esc(configuredWaves)}"><span class="hint">Defaults to 64 waves per run. Worker slots limit concurrency within each wave. Also settable in config.toml as [swarm] max_waves.</span></label>
+        <p class="auto-help">The planner is told this budget when the swarm launches. A wave past it is refused with a wrap-up directive instead of spawning.</p>
+      </fieldset>
+      <fieldset class="auto-fieldset">
         <legend>Launch</legend>
-        <label>Worker slots (parallel children)<input type="number" name="worker_count" min="2" max="${maxWorkers}" step="1" value="${currentWorkers}" required></label>
-        <p class="auto-help">How many children run at once. Bounded by the gateway's max_workers (${maxWorkers}).</p>
+        <label>Worker slots (parallel children)<input type="number" name="worker_count" min="1" max="${maxWorkers}" step="1" value="${currentWorkers}" required></label>
+        <p class="auto-help">How many children run at once — applies to swarm launches and delegated waves from this session. Bounded by the gateway worker ceiling.</p>
         <label>Approval mode<select name="approval_policy" data-action="swarm-approval-policy">${policyOptionsHtml}</select></label>
         <p class="auto-help">${esc(approvalPolicyDescription(currentPolicy))}</p>
         <label>Child sandbox<select name="child_sandbox" data-action="swarm-child-sandbox">
@@ -575,14 +587,12 @@ export function swarmSettingsModal({ back = "" } = {}) {
 export function swarmHint(sessionId) {
   const id = sessionId || state.selectedSessionId;
   if (!getSwarmLaunchArmed(id) || isSwarmActive(id)) return "";
-  const { ready, workersReady, iterationsReady, gitReady, plannerIsWorker, big, small } = swarmReadiness();
+  const { ready, workersReady, iterationsReady, gitReady, planner, workers } = swarmReadiness();
   if (!workersReady) {
-    return `<div class="swarm-hint swarm-hint--warning"><span>Swarm needs at least one worker — a profile marked to receive delegated tasks.</span><button type="button" data-action="swarm-settings">Configure workers</button></div>`;
+    return `<div class="swarm-hint swarm-hint--warning"><span>Swarm needs at least one model profile to run workers.</span><button type="button" data-action="swarm-settings">Configure workers</button></div>`;
   }
-  // Zero Bigs: the launch 409s before iterations ever matter — the fallback
-  // chain has nothing to fall back to.
-  if (!big) {
-    return `<div class="swarm-hint swarm-hint--warning"><span>Swarm needs a planner — the picked model is a worker (or nothing is picked) and no Big Brain exists to fall back to.</span><button type="button" data-action="providers">Configure providers</button></div>`;
+  if (!planner) {
+    return `<div class="swarm-hint swarm-hint--warning"><span>Swarm needs a planner — pick a model in the composer.</span><button type="button" data-action="providers">Configure providers</button></div>`;
   }
   if (!iterationsReady) {
     return `<div class="swarm-hint swarm-hint--warning"><span>The planner needs at least 2 iterations to delegate and integrate results (or 0 for no turn limit).</span><button type="button" data-action="providers">Increase iterations</button></div>`;
@@ -596,9 +606,9 @@ export function swarmHint(sessionId) {
   }
   if (!ready) return "";
   const roster = swarmWorkerRoster(id);
-  const rosterNote = roster.length !== small.length
-    ? `${roster.length} of ${small.length} profiles`
-    : `${small.length} ${small.length === 1 ? "profile" : "profiles"}`;
+  const rosterNote = roster.length !== workers.length
+    ? `${roster.length} of ${workers.length} profiles`
+    : `${workers.length} ${workers.length === 1 ? "profile" : "profiles"}`;
   const currentPolicy = swarmApprovalPolicy(id);
   const currentWorkers = swarmWorkerCount(id);
   const childSandbox = swarmChildSandbox(id);
@@ -630,7 +640,7 @@ export function swarmHint(sessionId) {
   return `<div class="swarm-hint swarm-hint--ready swarm-launch-bar">
     <div class="swarm-launch-bar-row">
       <span class="swarm-launch-bar-brains">
-        <span><strong>Swarm ready</strong> — ${esc(brainLabel(big))} plans · ${esc(rosterNote)} run the work · ${currentWorkers} workers · ${esc(modeLabel)} mode${applyPolicy === "manual" ? " · apply=manual" : ""}.</span>
+        <span><strong>Swarm ready</strong> — ${esc(brainLabel(planner))} plans · ${esc(rosterNote)} run the work · ${currentWorkers} workers · ${esc(modeLabel)} mode${applyPolicy === "manual" ? " · apply=manual" : ""}.</span>
       </span>
       <div class="swarm-launch-bar-controls">
         ${crewPicker}
@@ -638,7 +648,7 @@ export function swarmHint(sessionId) {
         <button type="button" data-action="disarm-swarm-launch" title="Cancel this launch — Send goes back to a normal chat">Cancel</button>
       </div>
     </div>
-    ${plannerIsWorker ? `<span class="swarm-hint swarm-hint--warning">The picked model is marked as a worker — pick a stronger planner from the model picker.</span>` : ""}
+    ${planner ? "" : `<span class="swarm-hint swarm-hint--warning">No planner resolved — pick a model in the composer.</span>`}
     <span class="swarm-mode-desc">${esc(approvalPolicyDescription(currentPolicy))}</span>
     ${childSandbox === "full-access" ? `<span class="swarm-hint swarm-hint--danger">FULL ACCESS CHILDREN — this session's swarm launches run every child directly on the host: no sandbox, no per-action approvals. <button type="button" data-action="swarm-settings">Review</button></span>` : ""}
     <span class="swarm-hint-next">${goalSet ? "Goal set — press Launch swarm." : "Enter a goal above to launch."}</span>
@@ -691,11 +701,12 @@ export function swarmBanner() {
 // ─── Chat-run subagents (Grug Agents) ───
 // A chat send that delegated to `grug_agent` children shows a compact strip
 // above the transcript — OUTSIDE the swarm banner, which stays a swarm-launch
-// surface. The rows are one line per child; the full child cards (timelines,
-// receipts, approvals) live in the DELEGATION window, the same floating
-// surface a launched swarm's waves render into (render/swarm-window.js), so
-// both delegation families share one geometry slot, one open/close contract,
-// and one card renderer.
+// surface. Live children get one row each; finished ones collapse into a chip
+// per (specialist, phase). The full child cards (timelines, receipts,
+// approvals) live in the DELEGATION window, the same floating surface a
+// launched swarm's waves render into (render/swarm-window.js), so both
+// delegation families share one geometry slot, one open/close contract, and
+// one card renderer.
 
 export function chatSubagentsStrip() {
   const mirror = chatSubagentsFor(state.selectedSessionId);
@@ -712,20 +723,27 @@ export function chatSubagentsStrip() {
   // rebuilt from the thread's delegation records that carries no terminal
   // status: it is not evidence of a live run, so it never spins or offers Stop.
   const done = children.filter((c) => c.phase === "completed").length;
-  const rows = children.map((child) => {
+  // Live children keep one row each — their activity line is the reason the
+  // strip exists while a run is in flight. Finished ones carry no per-child
+  // information beyond specialist + phase, so they fold into one chip per
+  // (specialist, phase): a 30-worker wave costs two chips, not 30 rows.
+  // "Details" opens the delegation window for the full card list.
+  const live = children.filter((c) => childPhaseIsLive(c.phase || "started"));
+  const settled = children.filter((c) => !childPhaseIsLive(c.phase || "started"));
+  const rows = live.map((child) => {
     const phase = child.phase || "started";
-    const mark = childPhaseMark(phase);
-    const stop = childPhaseIsLive(phase) && child.childSessionId && isUuid(child.childSessionId)
+    const stop = child.childSessionId && isUuid(child.childSessionId)
       ? `<button type="button" class="link swarm-child-stop-inline" data-action="stop-child" data-session="${esc(child.childSessionId)}" title="Stop this subagent">Stop</button>`
       : "";
-    const now = childPhaseIsLive(phase) ? childLivePreview(child) : null;
+    const now = childLivePreview(child);
     return `<div class="chat-subagents-row swarm-child--${esc(phase)}">
-      <span class="chat-subagents-phase">${mark}</span>
+      <span class="chat-subagents-phase">${childPhaseMark(phase)}</span>
       <code class="swarm-child-specialist">${esc(child.specialist)}</code>
       <span class="chat-subagents-live" title="${now ? esc(now.title) : ""}">${now ? esc(now.label) : esc(CHILD_PHASE_LABELS[phase] || phase)}</span>
       ${stop}
     </div>`;
   }).join("");
+  const chips = settledChildGroups(settled).map(settledChildChip).join("");
   return `<section class="chat-subagents" aria-label="Delegated workers">
     <div class="chat-subagents-head">
       <span class="chat-subagents-title">Delegated workers</span>
@@ -733,8 +751,36 @@ export function chatSubagentsStrip() {
       <button type="button" class="link" data-action="toggle-delegation-window" title="Open the delegation window — every child this thread delegated to">Details</button>
       <button type="button" class="link" data-action="dismiss-chat-subagents" title="Hide this strip — the window and the children's own transcripts stay reachable">Dismiss</button>
     </div>
-    <div class="chat-subagents-rows">${rows}</div>
+    ${rows ? `<div class="chat-subagents-rows">${rows}</div>` : ""}
+    ${chips ? `<div class="chat-subagents-chips" role="list" aria-label="Finished workers">${chips}</div>` : ""}
   </section>`;
+}
+
+/// Finished children grouped by (phase, specialist) in first-seen order.
+function settledChildGroups(children) {
+  const groups = new Map();
+  for (const child of children) {
+    const phase = child.phase || "unknown";
+    const specialist = child.specialist || "worker";
+    const key = `${phase}:${specialist}`;
+    const group = groups.get(key);
+    if (group) group.count += 1;
+    else groups.set(key, { phase, specialist, count: 1 });
+  }
+  return [...groups.values()];
+}
+
+function settledChildChip(group) {
+  const hue = specialistHue(group.specialist);
+  const hueStyle = hue != null ? ` style="--specialist-hue: ${hue};"` : "";
+  const label = CHILD_PHASE_LABELS[group.phase] || group.phase;
+  const count = group.count > 1 ? `<span class="chat-subagents-chip-count">×${group.count}</span>` : "";
+  return `<span class="chat-subagents-chip swarm-child--${esc(group.phase)}" role="listitem"${hueStyle} title="${esc(group.specialist)} — ${esc(label)}${group.count > 1 ? ` ×${group.count}` : ""}">
+    <span class="chat-subagents-phase">${childPhaseMark(group.phase)}</span>
+    <code class="swarm-child-specialist">${esc(group.specialist)}</code>
+    ${count}
+    <span class="chat-subagents-live">${esc(label)}</span>
+  </span>`;
 }
 
 function liveBanner(s) {
@@ -824,6 +870,8 @@ function summaryCard(s) {
   const totals = summaryTotals(s);
   const status = s.status === "failed" ? "failed"
     : s.status === "cancelled" ? "cancelled"
+    : s.status === "interrupted" ? "interrupted"
+    : s.status === "timed_out" ? "timed_out"
     : "completed";
   // Honest completion (the #482/#487 family): a swarm whose children failed
   // must not read as a clean "completed" — the meta line folds in the failed
@@ -834,6 +882,8 @@ function summaryCard(s) {
   const failureLine = failed > 0 ? ` · ${failed} failed` : "";
   const statusLabel = status === "failed" ? "Swarm failed"
     : status === "cancelled" ? "Swarm cancelled"
+    : status === "interrupted" ? "Swarm interrupted"
+    : status === "timed_out" ? "Swarm timed out"
     : "Swarm completed";
   const errorLine = s.error ? `<p class="swarm-summary-error">${esc(s.error)}</p>` : "";
   const actions = status === "failed"
@@ -1052,6 +1102,51 @@ function childLivePreview(child) {
   return null;
 }
 
+function childTools(child) {
+  // Live activity row (streaming-order plan follow-up — child-card expansion
+  // shares the chat bubble's row renderer): the running call renders as an
+  // open spinner row keyed to the child session, not a bespoke chip.
+  const childRowSession = child.childSessionId || `child-${child.childIndex ?? "?"}`;
+  const activeTool = child.activeTool
+    ? liveToolRow({ ...child.activeTool, done: false }, childRowSession)
+    : "";
+  // Completed-call rows: expandable <details> rows carrying the same evidence
+  // body as chat (error line, output preview, raw arguments). Failed rows
+  // default open so a child's failure is legible without expanding anything.
+  const timeline = (child.toolTimeline || []).length
+    ? `<div class="swarm-child-timeline">${child.toolTimeline.slice(-3).map((t) =>
+        liveToolRow({ ...t, done: true }, childRowSession)
+      ).join("")}</div>`
+    : "";
+  return activeTool + timeline;
+}
+
+// Run and Delegations may both show a worker. Only visit mounted cards;
+// neither the parent transcript nor a sibling's tool evidence needs a diff.
+export function renderWorkerCards(dirty) {
+  for (const root of [document.getElementById("chatWorkspace"), document.getElementById("floatWindowHost")]) {
+    if (!root) continue;
+    for (const card of root.querySelectorAll("[data-chat-worker]")) {
+      const update = dirty.get(card.dataset.chatWorker);
+      if (!update || !childPhaseIsLive(update.child.phase)) continue;
+      const { child, tools } = update;
+      const preview = childLivePreview(child);
+      const line = card.querySelector(".swarm-child-now");
+      const text = preview?.label || "";
+      if (line.textContent !== text || line.title !== (preview?.title || "")) {
+        invalidatePatch(root);
+        line.textContent = text;
+        line.title = preview?.title || "";
+        line.hidden = !preview;
+      }
+      if (tools) {
+        invalidatePatch(root);
+        patch(card.querySelector("[data-worker-tools]"), childTools(child), { force: true });
+      }
+    }
+  }
+}
+
 // How many wave-channel notes carry this child's author label — the
 // per-child communication stat on the card. The orchestrator stamps every
 // child post with `worker <child_index> (<specialist>)`, so the count falls
@@ -1133,13 +1228,6 @@ function childCard(s, wave, child) {
   const openThread = child.childSessionId && isUuid(child.childSessionId)
     ? `<button type="button" class="swarm-child-open" data-action="select-session" data-session="${esc(child.childSessionId)}" title="Open this child's thread">Open thread</button>`
     : "";
-  // Live activity row (streaming-order plan follow-up — child-card expansion
-  // shares the chat bubble's row renderer): the running call renders as an
-  // open spinner row keyed to the child session, not a bespoke chip.
-  const childRowSession = child.childSessionId || `child-${child.childIndex ?? "?"}`;
-  const activeTool = live && child.activeTool
-    ? liveToolRow({ ...child.activeTool, done: false }, childRowSession)
-    : "";
   // Pending approval: actionable from the parent swarm surface without
   // navigating to the child thread. The resolve handler sends the decision
   // to the authoritative child session via the approval id (P5.12).
@@ -1162,14 +1250,6 @@ function childCard(s, wave, child) {
         </div>
       </div>`
     : "";
-  // Completed-call rows: expandable <details> rows carrying the same evidence
-  // body as chat (error line, output preview, raw arguments). Failed rows
-  // default open so a child's failure is legible without expanding anything.
-  const timeline = live && (child.toolTimeline || []).length
-    ? `<div class="swarm-child-timeline">${child.toolTimeline.slice(-3).map((t) =>
-        liveToolRow({ ...t, done: true }, childRowSession)
-      ).join("")}</div>`
-    : "";
   // Wave-channel stat: notes this child posted (matched by its worker-label
   // author on the board). Communication engagement at a glance — a silent
   // child among chatty siblings is exactly what the operator needs to see.
@@ -1180,7 +1260,9 @@ function childCard(s, wave, child) {
   // The live now-line (thinking/text tail, status note) — only while the
   // child runs; a settled card shows its receipt on expand instead.
   const nowLine = live ? childLivePreview(child) : null;
-  return `<div class="swarm-child swarm-child--${esc(phase)}${expandableCls} swarm-child--wave-${esc(String(wave.waveIndex))}"${hueStyle}${stateAttr} title="${expandable ? "Click to inspect this child's output" : esc(child.taskPreview)}">
+  const worker = live && source === "chat" ? ` data-chat-worker="${esc(child.childSessionId)}"` : "";
+  const tools = live ? childTools(child) : "";
+  return `<div class="swarm-child swarm-child--${esc(phase)}${expandableCls} swarm-child--wave-${esc(String(wave.waveIndex))}"${hueStyle}${stateAttr}${worker} title="${expandable ? "Click to inspect this child's output" : esc(child.taskPreview)}">
     <div class="swarm-child-head"${headAttr}>
       <div class="swarm-child-status">${phaseMark}</div>
       <div class="swarm-child-body">
@@ -1188,11 +1270,11 @@ function childCard(s, wave, child) {
         ${notesChip}
         ${!live && CHILD_PHASE_LABELS[phase] ? `<span class="swarm-child-notes">${CHILD_PHASE_LABELS[phase]}</span>` : ""}
         <p class="swarm-child-task">${esc(truncate(child.taskPreview, 140))}</p>
-        ${nowLine ? `<p class="swarm-child-now" title="${esc(nowLine.title)}">${esc(nowLine.label)}</p>` : ""}
+        ${nowLine || worker ? `<p class="swarm-child-now" title="${esc(nowLine?.title || "")}"${nowLine ? "" : " hidden"}>${esc(nowLine?.label || "")}</p>` : ""}
       </div>
     </div>
     <div class="swarm-child-extra">
-      ${activeTool}${timeline}${approval}
+      ${worker ? `<div data-worker-tools>${tools}</div>` : tools}${approval}
       ${reviewBtn}${noChangesNote}${stopChild}${openThread}
       ${expandedBody}
     </div>

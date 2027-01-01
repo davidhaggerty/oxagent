@@ -94,6 +94,8 @@ export {
   truncateText,
   agentUsable,
   providerHealthy,
+  offeredProviders,
+  archivedProviderIds,
   projectGroupLabel,
   pill,
   metric,
@@ -214,7 +216,7 @@ export { modelFavoriteIds, isModelFavorite, toggleModelFavorite } from "./state/
 // stream_chat channel through a throttled state reducer. Threads stream in
 // parallel — `streamFor`/`clearStream`/`anyStreamActive` are the cross-thread
 // map API; `state.streaming` stays the view-scoped read model.
-export { isStreaming, streamFor, clearStream, anyStreamActive, streamError, hasStreamedText, restoreComposerWords, streamSend, streamStop, cancelActiveRun, retryLastStream, continueLastStream, CONTINUE_PROMPT, dismissStreamError, queuedMessages, queueMessage, removeQueuedMessage, syncQueuedDraft, drainQueuedWhenIdle, approvalsForSession, attachActiveRun } from "./state/streaming.js";
+export { isStreaming, streamFor, clearStream, anyStreamActive, streamError, hasStreamedText, restoreComposerWords, streamSend, streamStop, cancelActiveRun, retryLastStream, regenerateAnswer, continueLastStream, CONTINUE_PROMPT, dismissStreamError, queuedMessages, queueMessage, removeQueuedMessage, syncQueuedDraft, drainQueuedWhenIdle, approvalsForSession, attachActiveRun } from "./state/streaming.js";
 
 // Grug Swarm client: the per-session delegation dials + the live
 // wave-progress reducer driving the swarm banner above the chat transcript.
@@ -289,6 +291,7 @@ export {
   canvasNavState,
   canvasNavBack,
   canvasNavForward,
+  isPreviewTab,
 } from "./state/canvas.js";
 
 // Side panel: the tabbed right dock over the SIDE_PANEL_TYPES registry —

@@ -79,8 +79,11 @@ approved_command_prefixes = []  # e.g. ["cargo test", "npm run lint"]
 denied_command_prefixes = []    # e.g. ["git push", "rm"]
 
 [swarm]
+# Ordinary chats without an explicit Grug choice inherit this setting.
+default_on = false
 default_workers = 3
 max_workers = 64
+max_waves = 64
 preserve_worktrees = false
 wave_retention = 100
 planner_probe = true
@@ -94,7 +97,7 @@ max_task_chars = 8000
 child_wall_clock_seconds = 3600
 
 [consult]
-enabled = true
+enabled = false
 big_brain_access = "read_only"
 
 [brain_router]

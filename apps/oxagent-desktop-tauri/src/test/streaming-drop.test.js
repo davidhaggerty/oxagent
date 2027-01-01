@@ -205,4 +205,35 @@ describe("dropped-stream recovery", () => {
     expect(state.streams.s2).toBe(other);
     expect(state.streams.s2.status).toBe("thinking");
   });
+
+  it("a terminal frame that lands behind the invoke resolution finalizes — never a dropped card", async () => {
+    const { streamSend, streamError } = await import("../state/streaming.js");
+    const sendPromise = streamSend("Hello");
+    await vi.waitFor(() => expect(channel).not.toBeUndefined());
+    // The shell's stream command returns the instant it forwards the terminal
+    // `summary` frame; the run's `run_completed` activity is its own Tauri
+    // channel message and can land one task behind that invoke resolution.
+    // The run finished — the guard must let the terminal fold settle the turn
+    // instead of filing the dropped card over a completed answer.
+    resolveInvoke();
+    setTimeout(() => {
+      channel.onmessage({
+        type: "activity",
+        payload: {
+          session_id: "s1",
+          run_id: "r1",
+          activity: {
+            type: "run_completed",
+            status: "completed",
+            content: "ok",
+            reasoning: null,
+            error: null,
+          },
+        },
+      });
+    }, 0);
+    await sendPromise;
+    await vi.waitFor(() => expect(state.streaming).toBeNull());
+    expect(streamError()).toBeNull();
+  });
 });

@@ -30,8 +30,26 @@ const ACCESS_FS_MAKE_SYM: u64 = 1 << 12;
 /// ABI >= 2.
 const ACCESS_FS_REFER: u64 = 1 << 13;
 const ACCESS_FS_TRUNCATE: u64 = 1 << 14;
-/// ABI >= 3.
+/// ABI >= 5.
 const ACCESS_FS_IOCTL_DEV: u64 = 1 << 15;
+
+/// Rights that only apply when the rule's parent fd is a directory.
+/// `landlock_add_rule` rejects a file rule carrying any of these with EINVAL
+/// (a command path in `extra_read_paths` is a file, e.g. `/bin/sh`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn landlock_directory_only_access() -> u64 {
+    ACCESS_FS_READ_DIR
+        | ACCESS_FS_REMOVE_DIR
+        | ACCESS_FS_REMOVE_FILE
+        | ACCESS_FS_MAKE_CHAR
+        | ACCESS_FS_MAKE_DIR
+        | ACCESS_FS_MAKE_REG
+        | ACCESS_FS_MAKE_SOCK
+        | ACCESS_FS_MAKE_FIFO
+        | ACCESS_FS_MAKE_BLOCK
+        | ACCESS_FS_MAKE_SYM
+        | ACCESS_FS_REFER
+}
 
 /// `landlock_create_ruleset` flag: return the kernel's ABI version instead of
 /// creating a ruleset (0 on kernels without Landlock). Linux-only — see the
@@ -65,10 +83,25 @@ pub(crate) fn landlock_write_access(abi: i64) -> u64 {
     if abi >= 2 {
         rights |= ACCESS_FS_REFER | ACCESS_FS_TRUNCATE;
     }
-    if abi >= 3 {
+    if abi >= 5 {
         rights |= ACCESS_FS_IOCTL_DEV;
     }
     rights
+}
+
+/// The allowed_access mask for one path rule, dropping directory-only rights
+/// for a file parent. `writable` selects the read+write union; read-only rules
+/// keep the read mask.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn landlock_rule_access(abi: i64, is_directory: bool, writable: bool) -> u64 {
+    let mut allowed = landlock_read_access();
+    if writable {
+        allowed |= landlock_write_access(abi);
+    }
+    if !is_directory {
+        allowed &= !landlock_directory_only_access();
+    }
+    allowed
 }
 
 #[cfg(target_os = "linux")]
@@ -160,11 +193,6 @@ pub(crate) fn landlock_confine(
 
     let mut result: std::io::Result<()> = Ok(());
     for root in read_roots.iter().chain(write_roots.iter()) {
-        let allowed = if write_roots.iter().any(|w| w == root) {
-            read_access | write_access
-        } else {
-            read_access
-        };
         // SAFETY: root is a NUL-terminated path; O_PATH avoids opening the
         // target itself (works for files and dirs alike).
         let fd = unsafe { libc::open(root.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
@@ -172,6 +200,19 @@ pub(crate) fn landlock_confine(
             result = Err(std::io::Error::last_os_error());
             break;
         }
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: fd is open; fstat is async-signal-safe and fills stat.
+        let fstat = unsafe { libc::fstat(fd, stat.as_mut_ptr()) };
+        if fstat != 0 {
+            result = Err(std::io::Error::last_os_error());
+            // SAFETY: fd is a valid descriptor from the open above.
+            unsafe { libc::close(fd) };
+            break;
+        }
+        // SAFETY: fstat succeeded and initialized the struct.
+        let is_directory = unsafe { stat.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFDIR;
+        let writable = write_roots.iter().any(|w| w == root);
+        let allowed = landlock_rule_access(abi, is_directory, writable);
         let path_beneath = LandlockPathBeneathAttr {
             allowed_access: allowed,
             parent_fd: fd,
@@ -228,7 +269,7 @@ mod tests {
     fn write_access_is_abi_aware() {
         let abi1 = landlock_write_access(1);
         assert_eq!(abi1 & ACCESS_FS_REFER, 0, "REFER needs ABI 2");
-        assert_eq!(abi1 & ACCESS_FS_IOCTL_DEV, 0, "IOCTL_DEV needs ABI 3");
+        assert_eq!(abi1 & ACCESS_FS_IOCTL_DEV, 0, "IOCTL_DEV needs ABI 5");
         assert!(abi1 & ACCESS_FS_MAKE_REG != 0);
 
         let abi2 = landlock_write_access(2);
@@ -237,12 +278,40 @@ mod tests {
         assert_eq!(abi2 & ACCESS_FS_IOCTL_DEV, 0);
 
         let abi3 = landlock_write_access(3);
-        assert!(abi3 & ACCESS_FS_IOCTL_DEV != 0);
+        assert!(abi3 & ACCESS_FS_TRUNCATE != 0);
+        assert_eq!(abi3 & ACCESS_FS_IOCTL_DEV, 0, "IOCTL_DEV needs ABI 5");
+
+        let abi4 = landlock_write_access(4);
+        assert_eq!(abi4 & ACCESS_FS_IOCTL_DEV, 0, "IOCTL_DEV needs ABI 5");
+
+        let abi5 = landlock_write_access(5);
+        assert!(abi5 & ACCESS_FS_IOCTL_DEV != 0);
     }
 
     #[test]
     fn write_access_is_a_superset_of_read_access() {
         let abi = landlock_write_access(2) | landlock_read_access();
         assert_eq!(abi & landlock_read_access(), landlock_read_access());
+    }
+
+    #[test]
+    fn file_rules_drop_directory_only_rights() {
+        let file_access = landlock_rule_access(5, false, true);
+        assert_eq!(file_access & landlock_directory_only_access(), 0);
+        assert!(file_access & ACCESS_FS_EXECUTE != 0);
+        assert!(file_access & ACCESS_FS_READ_FILE != 0);
+        assert!(file_access & ACCESS_FS_WRITE_FILE != 0);
+        assert!(file_access & ACCESS_FS_TRUNCATE != 0);
+        assert!(file_access & ACCESS_FS_IOCTL_DEV != 0);
+
+        let read_only_file = landlock_rule_access(5, false, false);
+        assert_eq!(read_only_file & ACCESS_FS_WRITE_FILE, 0);
+        assert_eq!(read_only_file & ACCESS_FS_EXECUTE, ACCESS_FS_EXECUTE);
+
+        let directory_access = landlock_rule_access(5, true, true);
+        assert_eq!(
+            directory_access & landlock_directory_only_access(),
+            landlock_directory_only_access()
+        );
     }
 }

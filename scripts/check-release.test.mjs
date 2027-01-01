@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { missingSigningInputs } from "./check-release.mjs";
@@ -22,4 +24,15 @@ test("development and ad-hoc identities cannot pass release preflight", () => {
 
 test("other platforms still require the updater signing key", () => {
   assert.deepEqual(missingSigningInputs("Linux", {}), ["TAURI_SIGNING_PRIVATE_KEY"]);
+});
+
+test("version check rejects equal and newer bases", () => {
+  const { version } = JSON.parse(readFileSync(new URL("../apps/oxagent-desktop-tauri/package.json", import.meta.url)));
+  const check = base => spawnSync("bash", ["scripts/bump-version.sh", "--check", base], {
+    cwd: new URL("../", import.meta.url),
+  }).status;
+  assert.equal(check("0.0.0"), 0);
+  assert.equal(check(version), 1);
+  assert.equal(check("999.0.0"), 1);
+  assert.equal(check("invalid"), 1);
 });

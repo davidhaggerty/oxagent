@@ -167,7 +167,7 @@ function mountPanel(host, panel) {
   card.dataset.verdict = verdictTone(panel);
   card.innerHTML = `
     <div class="compare-panel-head">
-      <span class="compare-panel-name">${esc(panel.model)}</span>
+      <span class="compare-panel-name" title="${esc(panel.model)}">${esc(panel.model)}</span>
       <span class="compare-panel-score">${esc(reviewLabel(panel))}</span>
       <span class="compare-panel-clock">${esc(clockLabel(panel.durationMs))}</span>
       <span class="compare-panel-actions">

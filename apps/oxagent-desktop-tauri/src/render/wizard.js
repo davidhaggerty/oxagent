@@ -45,7 +45,7 @@ export function defaultWizardCellConcurrency(benchmark) {
   return Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : 1;
 }
 
-import { state, esc, pill, agents, providers, providerHealthy, setCenterTab, endpointLabel, profileLabel, modelDetail } from "../state.js";
+import { state, esc, pill, agents, offeredProviders, archivedProviderIds, providerHealthy, setCenterTab, endpointLabel, profileLabel, modelDetail } from "../state.js";
 import { gateway, mutate, refreshAll } from "../api.js";
 import { brainMark, showModal, showToast, closeModal, modalHead, statusLight } from "./_internal.js";
 import { icon as svgIcon } from "../lib/icons.js";
@@ -53,7 +53,12 @@ import { icon as svgIcon } from "../lib/icons.js";
 export function runWizardModal(benchmarkId) {
   const benchmark = state.benchmarkResults?.benchmarks?.find((b) => b.benchmark_id === benchmarkId);
   const allAgents = agents();
-  const allProviders = providers();
+  // Archived profiles are retired models: the catalog keeps their rows so
+  // recorded runs, logs, and artifacts still resolve (the Providers modal lists
+  // them apart), but no surface OFFERS them. The grid is an offer surface, so
+  // it reads the offered set — a retired slug must not sit here as a card the
+  // operator can click into a run.
+  const allProviders = offeredProviders();
   const hasProviders = allProviders.length > 0;
   // External harness targets (`pier:<name>` — the container harness runs the
   // task and its verifier owns the score). Fetched when the wizard opens; an
@@ -96,7 +101,13 @@ export function runWizardModal(benchmarkId) {
     state.runWizardMoreOpen = false;
   }
 
-  const selectedAgents = state.runWizardAgents || [];
+  // A profile archived before this open — or while the modal sat open — leaves
+  // no card to toggle, so its stale pick would ride a launch the grid no longer
+  // shows. Picks naming no profile at all (the `pier:` external targets) are
+  // not archived rows and stay.
+  const retiredAgentIds = new Set(archivedProviderIds());
+  const selectedAgents = (state.runWizardAgents || []).filter((agentId) => !retiredAgentIds.has(agentId));
+  state.runWizardAgents = selectedAgents;
   const selectedCount = selectedAgents.length;
   const temperature = state.runWizardTemperature ?? defaultWizardTemperature();
   const maxTurns = state.runWizardMaxTurns;

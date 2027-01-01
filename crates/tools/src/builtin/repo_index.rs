@@ -357,7 +357,13 @@ fn normalize_scope(path: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     let candidate = Path::new(trimmed);
-    if candidate.is_absolute() || candidate.components().any(|c| c.as_os_str() == "..") {
+    // `has_root` catches a root-relative `/etc` that `is_absolute` misses on
+    // Windows (no drive prefix), and `Prefix` a drive-relative `C:src`.
+    if candidate.has_root()
+        || candidate.components().any(|component| {
+            matches!(component, std::path::Component::Prefix(_)) || component.as_os_str() == ".."
+        })
+    {
         return Err(Error::Tool(
             "path scope must stay within the repository (no absolute path, no '..')".to_string(),
         ));

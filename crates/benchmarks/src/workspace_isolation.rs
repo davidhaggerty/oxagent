@@ -116,7 +116,7 @@ pub fn resolve_fixture_root(
     if !resolved.is_dir() {
         return Err(format!("{} is not a directory", resolved.display()));
     }
-    Ok(resolved.to_string_lossy().to_string())
+    Ok(real_path(&resolved).to_string_lossy().to_string())
 }
 
 /// Prepare an isolated workspace for a run.
@@ -212,17 +212,12 @@ fn fixture_has_uncommitted_changes(
     repo_root: &str,
     project_root: &str,
 ) -> std::result::Result<bool, String> {
-    let project = PathBuf::from(project_root)
-        .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from(project_root));
+    let project = real_path(Path::new(project_root));
+    let repo = real_path(Path::new(repo_root));
     let relative = project
-        .strip_prefix(
-            Path::new(repo_root)
-                .canonicalize()
-                .unwrap_or_else(|_| PathBuf::from(repo_root)),
-        )
+        .strip_prefix(&repo)
         .map_err(|_| format!("fixture '{project_root}' is not inside repo '{repo_root}'"))?;
-    let rel_str = relative.to_string_lossy();
+    let rel_str = git_path(relative);
     // `git status --porcelain -- ""` fatals with "empty string is not a valid
     // pathspec". When the fixture IS the repo root (workspace fixture with
     // `fixture_ref = "."`), check the whole working tree instead.
@@ -238,6 +233,45 @@ fn fixture_has_uncommitted_changes(
     }))
 }
 
+/// Real path of `path` in the plain spelling git prints.
+///
+/// `std::fs::canonicalize` returns a verbatim `\\?\C:\...` path on Windows
+/// while `git rev-parse --show-toplevel` prints `C:/...`. Comparing the two
+/// spellings never matches, so every containment check below runs BOTH sides
+/// through this helper — otherwise a fixture inside a real repo looks outside
+/// its own repo root and the cell silently drops to the copy strategy.
+fn real_path(path: &Path) -> PathBuf {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    strip_verbatim_prefix(&resolved)
+}
+
+/// Drop the Windows verbatim prefix (`\\?\`) `std::fs::canonicalize` adds,
+/// folding `\\?\UNC\server\share` back to `\\server\share`. A path without
+/// the prefix comes back unchanged.
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let plain = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        return path.to_path_buf();
+    };
+    PathBuf::from(plain)
+}
+
+/// Render a relative path in git's slash-separated spelling.
+///
+/// Git pathspecs take `/` on every platform; a Windows path rendered with
+/// backslashes is read as escape sequences and matches nothing, which would
+/// silently skip both the pollution guard and the fixture lookup.
+fn git_path(path: &Path) -> String {
+    path.components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Create a detached git worktree at `run_dir` from HEAD.
 fn prepare_git_worktree(
     repo_root: &str,
@@ -245,10 +279,8 @@ fn prepare_git_worktree(
     base_revision: &str,
     run_dir: &FilePath,
 ) -> std::result::Result<PreparedWorkspace, String> {
-    let source = PathBuf::from(repo_root);
-    let project = PathBuf::from(project_root)
-        .canonicalize()
-        .unwrap_or_else(|_| source.clone());
+    let source = real_path(Path::new(repo_root));
+    let project = real_path(Path::new(project_root));
     let relative_project = project.strip_prefix(&source).unwrap_or(FilePath::new(""));
     let run_dir_str = run_dir.to_string_lossy().to_string();
     run_git(
@@ -271,11 +303,9 @@ fn prepare_git_worktree(
 /// cannot be represented by a detached worktree, so it must use copy
 /// isolation instead.
 fn fixture_exists_in_revision(repo_root: &str, project_root: &str, revision: &str) -> bool {
-    let project = match PathBuf::from(project_root).canonicalize() {
-        Ok(path) => path,
-        Err(_) => return false,
-    };
-    let relative = match project.strip_prefix(repo_root) {
+    let project = real_path(Path::new(project_root));
+    let repo = real_path(Path::new(repo_root));
+    let relative = match project.strip_prefix(&repo) {
         Ok(path) => path,
         Err(_) => return false,
     };
@@ -286,7 +316,7 @@ fn fixture_exists_in_revision(repo_root: &str, project_root: &str, revision: &st
         .arg("-C")
         .arg(repo_root)
         .args(["ls-tree", "--name-only", revision, "--"])
-        .arg(relative)
+        .arg(git_path(relative))
         .output();
     matches!(output, Ok(output) if output.status.success() && !output.stdout.is_empty())
 }
@@ -740,6 +770,34 @@ mod tests {
             parse_changed_file_line("R  old.txt -> new.txt").as_deref(),
             Some("new.txt")
         );
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_drops_the_windows_device_prefix() {
+        // Pure string logic, so the Windows spelling is checked here even
+        // though the verifier runs on macOS: `canonicalize` returns
+        // `\\?\C:\...` while git prints `C:/...`.
+        assert_eq!(
+            strip_verbatim_prefix(FilePath::new(r"\\?\C:\Users\runner\repo")),
+            PathBuf::from(r"C:\Users\runner\repo")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(FilePath::new(r"\\?\UNC\server\share\repo")),
+            PathBuf::from(r"\\server\share\repo")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(FilePath::new("/home/runner/repo")),
+            PathBuf::from("/home/runner/repo")
+        );
+    }
+
+    #[test]
+    fn git_path_renders_slash_separated_relative_paths() {
+        assert_eq!(
+            git_path(FilePath::new("fixtures/private-suite")),
+            "fixtures/private-suite"
+        );
+        assert_eq!(git_path(FilePath::new("")), "");
     }
 
     #[test]

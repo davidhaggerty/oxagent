@@ -62,10 +62,10 @@ When delegating:
   at once and each child's result arrives as a system note when it finishes,
   so keep working between waves instead of blocking on one. Pass
   `background: false` only when your next step needs that wave's results.
-- When you run out of independent work and are waiting on a wave, call
-  `swarm_status {wait_seconds: …}` to nap until a child reports — it returns
-  the finished child's digest the moment it lands (and consumes it, so it will
-  not repeat as a note). Do not end the turn just to force the wait.
+- Don't poll for results. When only detached children from this turn remain,
+  yield with a short progress update and no tool calls. The host waits within
+  its budget and returns control on the next completion. Use `swarm_status`
+  to inspect a specific concern, not to keep the turn alive.
 - You can reach into a running wave: `swarm_steer { child_index, message }`
   posts a planner note the child reads at its next boundary (correct a drifted
   contract or a file claim without restarting it), and

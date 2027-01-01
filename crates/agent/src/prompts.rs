@@ -110,12 +110,12 @@ pub(crate) const INSPECTION_BLOCKED_RESULT: &str =
     include_str!("../../../prompts/oxloop-inspection-blocked-result.md");
 pub(crate) const TOOL_USE_CONTRACT: &str = include_str!("../../../prompts/oxloop-tool-contract.md");
 /// The tool-index body a pure-vision run renders in place of the tool list.
-/// The wire carries no tools on such a run (`agent.allow_tools_on_image_turns`
-/// = false with an image attached), and an index that still named tools sent
-/// the model calling them into "No tools are registered for this run."
-/// rejections; the notice is the model-visible half of keeping the index in
-/// step with the wire.
-pub(crate) const VISION_ONLY_TOOL_INDEX: &str = "None this turn: an image attachment made this a pure-vision run (`agent.allow_tools_on_image_turns = false`), so no tools are callable. Respond from the image and the text alone.";
+/// The wire carries no tools on such a run (a scored benchmark task whose
+/// persisted `allow_tools_on_image_turns` column is 0, with an image
+/// attached), and an index that still named tools sent the model calling them
+/// into "No tools are registered for this run." rejections; the notice is the
+/// model-visible half of keeping the index in step with the wire.
+pub(crate) const VISION_ONLY_TOOL_INDEX: &str = "None this turn: this benchmark task is a pure-vision run with tools withheld, so no tools are callable. Respond from the image and the text alone.";
 /// Always-on safety guardrails, pushed as their own `system` message (never
 /// persona or base text): the custom-prompt path fully replaces the built-in
 /// preamble, and the injection/secrets/security rules must survive any

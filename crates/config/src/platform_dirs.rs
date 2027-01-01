@@ -695,9 +695,15 @@ mod tests {
         // A config written by a pre-rename binary: absolute paths embedding
         // both legacy dir names, plus a workspace that merely lives in a dir
         // NAMED oxmark (a checkout) which must never be rewritten.
+        let lookalike_workspace = config_root.path().join("checkout").join("oxmark");
+        let legacy_memory = home
+            .path()
+            .join(LEGACY_HOME_STATE_DIR_NAME)
+            .join("memory.db");
         let config = format!(
-            "workspace = \"/Volumes/dev/oxmark\"\nmemory_path = \"{}/.oxmark/memory.db\"\n",
-            home.path().display()
+            "workspace = '{workspace}'\nmemory_path = '{memory}'\n",
+            workspace = lookalike_workspace.display(),
+            memory = legacy_memory.display(),
         );
         std::fs::write(old.join("config.toml"), &config).unwrap();
         let mut notes = Vec::new();
@@ -705,16 +711,22 @@ mod tests {
         rewrite_config_paths(config_root.path(), Some(home.path()), &mut notes).unwrap();
 
         let rewritten = std::fs::read_to_string(new.join("config.toml")).unwrap();
-        assert!(
-            rewritten.contains(&format!("{}/.oxagent/memory.db", home.path().display())),
+        let parsed: toml::Value = toml::from_str(&rewritten).unwrap();
+        let rewritten_memory = PathBuf::from(parsed["memory_path"].as_str().unwrap());
+        let rewritten_workspace = PathBuf::from(parsed["workspace"].as_str().unwrap());
+        assert_eq!(
+            rewritten_memory,
+            home.path().join(HOME_STATE_DIR_NAME).join("memory.db"),
             "memory_path follows the migrated home dir: {rewritten}"
         );
         assert!(
-            !rewritten.contains(".oxmark/"),
+            !rewritten_memory
+                .components()
+                .any(|part| part.as_os_str() == LEGACY_HOME_STATE_DIR_NAME),
             "no legacy home-state refs: {rewritten}"
         );
-        assert!(
-            rewritten.contains("\"/Volumes/dev/oxmark\""),
+        assert_eq!(
+            rewritten_workspace, lookalike_workspace,
             "lookalike workspace paths are untouched: {rewritten}"
         );
         // Idempotent: a second pass changes nothing and adds no notes.

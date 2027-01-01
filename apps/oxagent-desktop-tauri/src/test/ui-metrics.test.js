@@ -93,16 +93,17 @@ describe("control-height ladder", () => {
 
 describe("spacing ratchet", () => {
   it("holds off-token spacing literals at the recorded baseline", () => {
-    // 468 before the control conversion, 442 after it, 438 after named
-    // The center-pane measure, 403 after converted the 5px/7px gap
-    // Class, 400 after watched three controls that were spelling a
-    // Ladder height literally, 393 after named the menu family's size
-    // Budget (seven bare 240/420/320px values), 359 after named the
-    // 1px HAIRLINE. That last drop is reclassification, not conversion: 34
-    // hairline sites left the debt list because they were never ladder
-    // Candidates, and the 9 declarations converted were already
-    // on-ladder so they were never in this count either. Lower it as real
-    // conversions land; never raise it.
+    // At setup (3063cabae): 468 before the control conversion, 442 after it,
+    // 438 after named the center-pane measure, 403 after converted the 5px/7px
+    // gap class, 400 after watched three controls that were spelling a ladder
+    // height literally, 393 after named the menu family's size budget (seven
+    // bare 240/420/320px values), 359 after named the 1px hairline. That last
+    // drop is reclassification, not conversion: 34 hairline sites left the
+    // debt list because they were never ladder candidates, and the 9
+    // declarations converted were already on-ladder so they were never in
+    // this count either. Lower it as real conversions land; never raise it.
+    // Census at bed71b2f0: 356 off-token spacing literals (1198 spacing
+    // literals total, 44.55% ladder adoption); this 359 cap still holds.
     expect(report.offTokenSpacingLiterals).toBeLessThanOrEqual(359);
   });
 });
@@ -174,12 +175,13 @@ describe("type ramp has no half-pixels", () => {
     expect(fractional, `fractional font sizes: ${fractional.join(", ")}`).toEqual([]);
   });
 
-  it("holds the remaining off-ramp type values at five", () => {
-    // 9 before this cycle, 5 after. What remains is a DIFFERENT defect: values
-    // that sit *between* ramp steps (16/18/14/20/0.78rem) rather than below the
-    // floor or on a half-pixel. They are queued for their own decision — adopt
-    // them onto the ramp, or name them as tolerated steps — and must not be
-    // silently converted to "clear the metric".
+  it("holds the remaining off-ramp type values at one", () => {
+    // At setup (3063cabae): 9 before, 5 after. What remained is a DIFFERENT
+    // defect: values that sit *between* ramp steps (16/18/14/20/0.78rem)
+    // rather than below the floor or on a half-pixel. They are queued for
+    // their own decision — adopt them onto the ramp, or name them as tolerated
+    // steps — and must not be silently converted to "clear the metric".
+    // Census at bed71b2f0: 1 kind remains — 16px, 2 sites.
     expect(report.offLadderTypeValues.length).toBeLessThanOrEqual(5);
   });
 
@@ -233,14 +235,15 @@ describe("radius ladder", () => {
   // pill's summary, a select, a ghost button, a message action. Two near-
   // duplicate corner values for one class of thing is what makes chrome look
   // assembled rather than designed.
-  it("keeps the off-ladder corner vocabulary at eleven kinds", () => {
-    // 13 measured before this cycle's conversion (once the capsule rule below
-    // was applied), 11 after.
+  it("keeps the off-ladder corner vocabulary at ten kinds", () => {
+    // At setup (3063cabae): 13 measured before this cycle's conversion (once
+    // the capsule rule below was applied), 11 after. Census at bed71b2f0: 10.
     expect(report.offLadderRadiusValues.length).toBeLessThanOrEqual(11);
   });
 
   it("holds off-ladder corner sites at the converted baseline", () => {
-    // 117 before, 93 after — 24 sites moved onto `--radius-sm`.
+    // At setup (3063cabae): 117 before, 93 after — 24 sites moved onto
+    // `--radius-sm`. Census at bed71b2f0: still 93.
     expect(report.offLadderRadiusTotal).toBeLessThanOrEqual(93);
   });
 
@@ -265,10 +268,10 @@ describe("spacing ladder adoption", () => {
   // ("this value is not on it"). None measured USE of one. This cycle added the
   // other question, and the answer is the loop's most useful single number:
   //
-  //    the spacing ladder is DECLARED and 1.13% ADOPTED.
+  //    at setup (3063cabae), the spacing ladder is DECLARED and 1.13% ADOPTED.
   //
-  // 11 declarations resolve through `var(--space-*)`; 965 write a value the
-  // Ladder already contains as a bare literal. Pool card called this
+  // At setup (3063cabae): 11 declarations resolve through `var(--space-*)`; 965
+  // write a value the ladder already contains as a bare literal. Pool card called this
   // "303", measured with the parser then fixed — re-deriving moved it
   // by 3×, which is why the ledger now says re-derive before trusting a number
   // an older instrument produced.
@@ -290,13 +293,13 @@ describe("spacing ladder adoption", () => {
   });
 
   it("ratchets adoption upward only", () => {
-    // The TRUE baseline, re-derived at. The 1.13% reported by
-    // was wrong by ~20x: `tokenizedSpacing` was incremented after the
+    // The TRUE baseline, re-derived at setup (3063cabae). The 1.13% reported
+    // then was wrong by ~20x: `tokenizedSpacing` was incremented after the
     // `literals.length === 0` guard, so a declaration converted to tokens and
     // holding no px fell out of the count instead of into it — the metric could
     // not improve, and the ratchet passed only because its denominator shrank.
-    // 20.83% at end, 22.59% after the explorer conversion, 26.10%
-    // After consult family, 27.29% after. Rise
+    // At setup (3063cabae): 20.83% at end, 22.59% after the explorer conversion,
+    // 26.10% after consult family, 27.29% after. Rise
     // is real conversion (the schedule family's 9 declarations plus
     // .provider-model), and its exemption does NOT flatter the figure:
     // hairlines were never in either term of the ratio, so naming them moved
@@ -308,9 +311,11 @@ describe("spacing ladder adoption", () => {
     // not, which is the failure the ledger's own rule warns about — a ratchet
     // left a whole conversion stale stops noticing.
     //
-    // 28.57% after prompt family; 29.70% after panel
+    // At setup (3063cabae): 28.57% after prompt family; 29.70% after panel
     // family (340 → 352 tokenized / 833). Both are pure renames, so the rise
     // is conversion and not a denominator shrinking around it.
+    // Census at bed71b2f0: 44.55% adoption (646 tokenized / 804 on-ladder
+    // literal / 356 off-token spacing literals / 1198 spacing literals total).
     expect(report.spacingLadderAdoption).toBeGreaterThanOrEqual(29.7);
   });
 
@@ -712,10 +717,10 @@ describe("a half-converted declaration is visible", () => {
 });
 
 describe("one region, one vocabulary", () => {
-  // Measured 965 on-ladder-but-literal spacing declarations across 503
-  // regions and refused the sweep, because it moves no pixel and would be churn
-  // with a diff. The follow-on was to convert ONE region, and to pick it by
-  // measurement rather than by taste.
+  // At setup (3063cabae): measured 965 on-ladder-but-literal spacing
+  // declarations across 503 regions and refused the sweep, because it moves no
+  // pixel and would be churn with a diff. The follow-on was to convert ONE
+  // region, and to pick it by measurement rather than by taste.
   // The falsifier check did the picking. The two densest regions were BOTH
   // rejected: `.markdown-body` (12 literals) and `[data-float-window="progress"]`
   // (10) each carry an off-ladder value — 7px and 5px — so converting only
@@ -924,22 +929,21 @@ describe("control coverage is derived, not trusted", () => {
   // the card is a no-op". It fired the other way: deriving found seven controls
   // the list had never seen, three of which already spelled a ladder height as a
   // bare literal.
+  // `.jump-latest` is no longer excepted: its height is the real --control-md
+  // step (the circle is a radius, not a separate geometry), so the census now
+  // watches it like any other clickable control.
   const KNOWN_UNWATCHED = {
     // A 36px rail icon, deliberately larger than --control-lg: the rail's items
     // are targets, not rows. Converting it is a design decision, not a
     // coherence fix, so it waits for per-region evidence.
-    ".activity-rail-item": "36px rail icon, deliberately above --control-lg",
-    // The transcript's jump-to-top / jump-to-latest buttons: --control-md AND
-    // border-radius 50%, i.e. circular floating actions that must not read as
-    // inline controls.
-    ".jump-latest": "--control-md circular floating action (border-radius: 50%)",
+    ".activity-rail-item": "height: 36px",
     // Not a control height at all — a data-driven meter. It only carries a
     // height declaration because the bar is sized from a CSS variable.
-    ".spark-bar": "data-driven meter, not a control height",
+    ".spark-bar": "height: calc(var(--h, 0%) )",
     // Terminal chrome runs denser than the 28px default on purpose.
-    ".terminal-chrome-actions .icon, .terminal-chrome-actions button": "24px terminal chrome, deliberately dense",
+    ".terminal-chrome-actions .icon, .terminal-chrome-actions button": "height: 24px",
     // A deliberately tiny close affordance inside a tab strip.
-    ".panel-tab-close": "18px tab-strip close, deliberately tiny",
+    ".panel-tab-close": "height: 18px",
   };
 
   it("derives the clickable-height rules from the stylesheet", () => {
@@ -960,6 +964,13 @@ describe("control coverage is derived, not trusted", () => {
     );
     const undeclared = Object.keys(actual).filter((selector) => !(selector in KNOWN_UNWATCHED));
     expect(undeclared, `unwatched controls with no recorded reason: ${undeclared.join(", ")}`).toEqual([]);
+    // A named exception must pin the height it justifies, not just a reason:
+    // if its CSS drifts, the documented value stops matching and fails here.
+    for (const [selector, documented] of Object.entries(KNOWN_UNWATCHED)) {
+      if (selector in actual) {
+        expect(documented, `${selector} exception drifted: ${actual[selector]}`).toBe(actual[selector]);
+      }
+    }
     // Guard the other direction too: a stale allowlist entry is drift.
     expect(Object.keys(justified).sort()).toEqual(Object.keys(actual).sort());
   });
@@ -984,14 +995,20 @@ describe("control coverage is derived, not trusted", () => {
     // watched list must not invent a height. If this reads 4, one of them is
     // sizing itself outside the ladder.
     expect(report.distinctControlHeights).toBe(3);
+    // `.jump-latest` is a real --control-md button: watching it must neither
+    // leave it invisible nor widen the vocabulary to a fourth height.
+    const jumpLatest = report.controls.find((entry) => entry.selectorList.includes(".jump-latest"));
+    expect(jumpLatest, ".jump-latest must be watched").toBeTruthy();
+    expect(jumpLatest.value).toContain("var(--control-md)");
   });
 });
 
 describe("gap vocabulary", () => {
   // Measurement first, because the obvious reading of this card was wrong
-  // twice over. Of 434 gap declarations in the sheet, only **54** are
-  // off-ladder values — but **303** write an ON-ladder value as a bare literal
-  // while 79 use the token. The dominant defect is inconsistent spelling, not
+  // twice over. At setup (3063cabae): of 434 gap declarations in the sheet,
+  // only **54** are off-ladder values — but **303** write an ON-ladder value as
+  // a bare literal while 79 use the token. The dominant defect is inconsistent
+  // spelling, not
   // off-ladder debt, and that is a different bug with a different fix (see the
   // ledger's D-15). Converting 303 declarations across every surface would be
   // churn at scale and changes no rendered size, so it is deliberately NOT
@@ -1006,7 +1023,8 @@ describe("gap vocabulary", () => {
     // Established that a 1px gap is a separator rule, not a spacing
     // step, so it left the vocabulary of gap VALUES for the same reason it left
     // the debt list. What remains (3px, 9px, 18px, 11px) is purely spacing.
-    // Ratchet down as real conversions land; never up.
+    // Census at bed71b2f0: 4 kinds, matching the cap. Ratchet down as real
+    // conversions land; never up.
     expect(report.gapVocabulary.length).toBeLessThanOrEqual(4);
   });
 
@@ -1282,7 +1300,8 @@ describe("a 1px hairline is not ladder debt", () => {
     // "half-converted" did not imply "off-ladder". The census was right and
     // the claim was wrong. That ninth was the only member of the set that was
     // genuinely pixel-neutral, and it is now tokenized (6px -> --space-3,
-    // 10px -> --space-5), which is why the count is eight.
+    // 10px -> --space-5), which is why the count is eight. Census at bed71b2f0:
+    // 8 half-converted declarations.
     const survivors = report.halfTokenized;
     expect(survivors.length).toBe(8);
     for (const entry of survivors) {

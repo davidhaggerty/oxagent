@@ -567,13 +567,8 @@ mod tests {
     fn digest_window_filters_and_prices_with_unpriced_honesty() {
         let now = Utc::now();
         let runs = vec![
-            run_record("r-priced", "claude-sonnet-4-5", now, 1_000_000),
-            run_record(
-                "r-old",
-                "claude-sonnet-4-5",
-                now - ChronoDuration::hours(48),
-                999,
-            ),
+            run_record("r-priced", "gpt-5", now, 1_000_000),
+            run_record("r-old", "gpt-5", now - ChronoDuration::hours(48), 999),
             run_record("r-unknown", "totally-unlisted-model", now, 5_000),
         ];
         let mut held = std::collections::HashMap::new();
@@ -586,9 +581,9 @@ mod tests {
         // Out-of-window run excluded entirely.
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.run_id != "r-old"));
-        // Catalog-priced run: 1M input at $3 = $3.00; unlisted model counts
+        // Catalog-priced run: 1M input at $1.25 = $1.25; unlisted model counts
         // its tokens as unpriced, never as free.
-        assert!((priced - 3.0).abs() < 1e-9, "priced = {priced}");
+        assert!((priced - 1.25).abs() < 1e-9, "priced = {priced}");
         assert_eq!(unpriced, 5_000);
         let priced_row = rows.iter().find(|r| r.run_id == "r-priced").unwrap();
         assert_eq!(priced_row.held_turns, 2);

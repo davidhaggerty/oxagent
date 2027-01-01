@@ -91,14 +91,11 @@ impl SummarizePathsTool {
         let provider_type = resolved
             .provider_type
             .unwrap_or_else(|| ProviderType::from_url(&resolved.base_url));
-        // Same prompt-cache policy the pool's `build_managed` applies — the
-        // one-shot summarize provider follows `[agent.loop]` too.
         llm_providers::create_named_provider(
             &agent_config.name,
             provider_type,
             &resolved,
             resolved.api_key_ref.as_deref(),
-            self.config.agent.loop_config.cache_control_breakpoints,
         )
         .await
     }

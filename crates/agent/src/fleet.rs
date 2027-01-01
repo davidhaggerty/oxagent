@@ -147,6 +147,18 @@ struct CachedHealth {
     healthy: bool,
 }
 
+/// Which seat a pooled turn occupies. The profile's role (`big`/`small`) is a
+/// usage-time preference; the seat is the job this run is doing. The planner
+/// seat owns the delegation surface (plan mode plus the session-gated swarm
+/// tools, never `consult`) regardless of the profile's role, so any profile
+/// can lead a swarm. Every other run uses the profile seat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AgentSeat {
+    #[default]
+    Profile,
+    Planner,
+}
+
 #[derive(Clone)]
 struct ManagedAgent {
     name: String,
@@ -169,8 +181,13 @@ struct ManagedAgent {
     runtime_config: Arc<config::Config>,
     memory: Arc<Store>,
     provider: Arc<dyn LLMProvider>,
+    /// The profile-seat catalog: the role-filtered surface the profile's
+    /// ordinary chat/Auto turns use.
     tool_catalog: Arc<ToolCatalog>,
     agent: Arc<Agent>,
+    /// The planner-seat agent built on the planner surface (shares `agent`
+    /// when the profile is already Big).
+    planner_agent: Arc<Agent>,
     request_count: Arc<AtomicU64>,
     /// Pool-built shadow-gates provider (built once in
     /// `from_config_internal`, shared by every agent and scoped rebuild).
@@ -331,6 +348,21 @@ impl AgentPool {
     ) -> Result<Self> {
         let runtime_config = Arc::new(base_config.as_ref().clone());
         let provider_type = provider.provider_type();
+        let tool_catalog = Arc::new(
+            tools::ToolCatalogBuilder::new()
+                .register_builtins(&base_config.tools)
+                .build(),
+        );
+        let agent = Arc::new(
+            Agent::new_with_catalog(
+                Arc::clone(&runtime_config),
+                Arc::clone(&provider),
+                Arc::clone(&memory),
+                (*tool_catalog).clone(),
+                None,
+            )
+            .await?,
+        );
         let managed = ManagedAgent {
             shadow_decision: None,
             name: "Default Agent".to_string(),
@@ -343,25 +375,11 @@ impl AgentPool {
             max_iterations: Arc::new(AtomicUsize::new(base_config.agent.max_iterations)),
             compact_mode: base_config.agent.compact_mode,
             vision: false,
-            runtime_config: Arc::clone(&runtime_config),
+            runtime_config,
             memory: Arc::clone(&memory),
-            tool_catalog: Arc::new(
-                tools::ToolCatalogBuilder::new()
-                    .register_builtins(&base_config.tools)
-                    .build(),
-            ),
-            agent: Arc::new(
-                Agent::new_with_catalog(
-                    runtime_config,
-                    Arc::clone(&provider),
-                    Arc::clone(&memory),
-                    tools::ToolCatalogBuilder::new()
-                        .register_builtins(&base_config.tools)
-                        .build(),
-                    None,
-                )
-                .await?,
-            ),
+            tool_catalog: Arc::clone(&tool_catalog),
+            agent: Arc::clone(&agent),
+            planner_agent: agent,
             provider,
             request_count: Arc::new(AtomicU64::new(0)),
         };
@@ -412,15 +430,8 @@ impl AgentPool {
         // resolves an API-key secret per request.
         let provider = match resolved_provider.auth_mode {
             llm_providers::AuthMode::ChatGptSubscription => {
-                llm_providers::create_subscription_provider(
-                    &agent_config.name,
-                    &resolved_provider,
-                    // The `[agent.loop] cache_control_breakpoints` policy applies to
-                    // every profile in the pool — the agent loop owns prompt-cache
-                    // strategy.
-                    base_config.agent.loop_config.cache_control_breakpoints,
-                )
-                .await?
+                llm_providers::create_subscription_provider(&agent_config.name, &resolved_provider)
+                    .await?
             }
             llm_providers::AuthMode::ApiKey => {
                 llm_providers::create_named_provider(
@@ -428,10 +439,6 @@ impl AgentPool {
                     provider_type,
                     &resolved_provider,
                     resolved_provider.api_key_ref.as_deref(),
-                    // The `[agent.loop] cache_control_breakpoints` policy applies to
-                    // every profile in the pool — the agent loop owns prompt-cache
-                    // strategy.
-                    base_config.agent.loop_config.cache_control_breakpoints,
                 )
                 .await?
             }
@@ -444,21 +451,16 @@ impl AgentPool {
         ));
         let tool_catalog = Arc::new(catalog.filtered(|name| match agent_config.role {
             llm_providers::AgentRole::Big => name != "consult",
-            // Small Brain is the executor in Auto (Brain Router) and Swarm —
-            // the Big Brain already did the planning. Letting a Small Brain
-            // self-enter plan mode would add a planning layer that defeats the
-            // delegation, so `enter_plan_mode` is withheld from it. (Swarm
-            // children already lack it via their own allowlists; this is the
-            // direct-turn path in Auto where the router routes to a Small
-            // Brain.) Big Brain and plain-Chat Big-brain profiles keep it.
-            llm_providers::AgentRole::Small => {
-                name != "swarm_spawn"
-                    && name != "swarm_apply"
-                    && name != "swarm_status"
-                    && name != "swarm_steer"
-                    && name != "enter_plan_mode"
-            }
+            // Small Brain is Auto's executor, so it does not self-enter plan
+            // mode (the planner already planned). The delegation family is
+            // admitted by the per-session swarm gate for every role — a
+            // Small-role profile can still lead a swarm when picked.
+            llm_providers::AgentRole::Small => name != "enter_plan_mode",
         }));
+        let planner_tool_catalog = match agent_config.role {
+            llm_providers::AgentRole::Big => Arc::clone(&tool_catalog),
+            llm_providers::AgentRole::Small => Arc::new(catalog.filtered(|name| name != "consult")),
+        };
         let agent = Arc::new(
             Agent::new_with_catalog(
                 Arc::clone(&runtime_config),
@@ -469,6 +471,20 @@ impl AgentPool {
             )
             .await?,
         );
+        let planner_agent = if Arc::ptr_eq(&tool_catalog, &planner_tool_catalog) {
+            Arc::clone(&agent)
+        } else {
+            Arc::new(
+                Agent::new_with_catalog(
+                    Arc::clone(&runtime_config),
+                    Arc::clone(&provider),
+                    Arc::clone(&memory),
+                    (*planner_tool_catalog).clone(),
+                    shadow_decision.clone(),
+                )
+                .await?,
+            )
+        };
 
         Ok(ManagedAgent {
             shadow_decision,
@@ -491,6 +507,7 @@ impl AgentPool {
             provider,
             tool_catalog,
             agent,
+            planner_agent,
             request_count: Arc::new(AtomicU64::new(0)),
         })
     }
@@ -1328,7 +1345,7 @@ impl AgentPool {
         Err(ladder_exhausted(&last_error))
     }
 
-    /// Run a Big-Brain consult turn to completion and capture its full
+    /// Run one Big-Brain consult turn for `requested` and capture its full
     /// trajectory. The inverse-direction sibling of
     /// [`run_to_trajectory_swarm`](Self::run_to_trajectory_swarm): that runs a
     /// Small-Brain child; this runs a Big-Brain child answering a Small Brain's
@@ -1337,6 +1354,13 @@ impl AgentPool {
     /// never `consult` itself — one level only), applies the per-run approval
     /// policy, and runs the turn to a trajectory so the Small Brain sees the Big
     /// Brain's full reasoning + tool steps, not just the final paragraph.
+    ///
+    /// The consult broker owns the approved Big-Brain roster and its failover
+    /// walk, so this dispatch resolves exactly one target and never appends the
+    /// profile's configured `fallback_providers` chain. Eligible failures are
+    /// recorded once against that target; completed successes are observed by
+    /// the broker from the returned result (a non-completed trajectory is not
+    /// a provider-health success).
     ///
     /// Reuses [`scoped_swarm_config`] through [`scoped_consult_config`] — it
     /// is a generic scoped-config builder (allowed-tool filter + policy
@@ -1361,101 +1385,79 @@ impl AgentPool {
         pause: Option<shared::supervisor::RunPauseSignal>,
         cancellation: Option<tokio_util::sync::CancellationToken>,
     ) -> Result<(String, TrajectoryRecord)> {
-        let mut walk = self.ladder_walk();
-        let mut last_error = None;
-        loop {
-            let round_started = std::time::Instant::now();
-            for (selected, managed) in self
-                .execution_candidates(&session_id, requested, user_message, false)
-                .await?
-            {
-                managed.request_count.fetch_add(1, Ordering::Relaxed);
-                let route_context = route_context(&session_id, requested, &selected);
-                let catalog = managed
-                    .tool_catalog
-                    .filtered(|name| allowed_tools.iter().any(|allowed| allowed == name));
-                let scoped = Agent::new_with_catalog(
-                    Arc::new(scoped_consult_config(
-                        &managed.runtime_config,
-                        allowed_tools,
-                        command_policy,
-                        network_policy,
-                        approval_policy,
-                        max_iterations.or_else(|| {
-                            i64::try_from(managed.max_iterations.load(Ordering::Relaxed)).ok()
-                        }),
-                        builtin_tool_names,
-                    )),
-                    Arc::clone(&managed.provider),
-                    Arc::clone(&managed.memory),
-                    catalog,
-                    managed.shadow_decision.clone(),
-                )
-                .await?;
-                // An operator pause on the consult run holds the Big Brain between
-                // iterations, exactly like any other supervised agent turn. The
-                // cancellation token is the supervisor's, bound so a host abort
-                // (consult timeout) or an operator cancel actually stops the loop
-                // at its next boundary. Runs without supervisor-provided signals
-                // stay unbounded (None bindings — the runner defaults them).
-                let bindings = (pause.is_some() || cancellation.is_some()).then(|| RunBindings {
-                    run_id: session_id.clone(),
-                    generation_id: 0,
-                    cancellation: cancellation.clone().unwrap_or_default(),
-                    pause: pause.clone(),
-                    approval_broker: None,
-                    swarm: None,
-                    consult: None,
-                    router_probe: None,
-                    benchmark: None,
-                    benchmark_control: None,
-                    wave_channel: None,
-                    approved_command_prefixes: Vec::new(),
-                    // Same layering as the swarm child: the consult parent chose
-                    // this policy; a stale child-session override must not win.
-                    approval_policy_override: Some(approval_policy),
-                    sandbox_read_only: false,
-                });
-                match scoped
-                    .process_message_returning_trajectory_with_emitter_and_bindings(
-                        session_id.clone(),
-                        user_message,
-                        &[],
-                        channel,
-                        user_id,
-                        Some(route_context),
-                        emitter.clone(),
-                        bindings,
-                        None,
-                    )
-                    .await
-                {
-                    Ok((_response, trajectory)) => {
-                        shared::failover::global().record_success(&selected);
-                        return Ok((selected, trajectory));
-                    }
-                    Err(error) => {
-                        let eligible = fallback_eligible(&error);
-                        // Provider-suspicion failures trip the profile's breaker
-                        // entry, so the next dispatch demotes it in the ladder;
-                        // a usage-window refusal additionally parks the profile
-                        // for the quota TTL — hours, not the breaker's minutes.
-                        record_dispatch_failure(&error, &selected, eligible);
-                        last_error = Some((selected, error));
-                        if !eligible {
-                            return Err(ladder_exhausted(&last_error));
-                        }
-                    }
-                }
-            }
-            if !self
-                .ladder_recycle(&mut walk, round_started.elapsed())
-                .await
-            {
-                break;
+        let (selected, managed) = self
+            .consult_execution_candidate(&session_id, requested, user_message)
+            .await?;
+        managed.request_count.fetch_add(1, Ordering::Relaxed);
+        let route_context = route_context(&session_id, requested, &selected);
+        let catalog = managed
+            .tool_catalog
+            .filtered(|name| allowed_tools.iter().any(|allowed| allowed == name));
+        let scoped = Agent::new_with_catalog(
+            Arc::new(scoped_consult_config(
+                &managed.runtime_config,
+                allowed_tools,
+                command_policy,
+                network_policy,
+                approval_policy,
+                max_iterations
+                    .or_else(|| i64::try_from(managed.max_iterations.load(Ordering::Relaxed)).ok()),
+                builtin_tool_names,
+            )),
+            Arc::clone(&managed.provider),
+            Arc::clone(&managed.memory),
+            catalog,
+            managed.shadow_decision.clone(),
+        )
+        .await?;
+        // An operator pause on the consult run holds the Big Brain between
+        // iterations, exactly like any other supervised agent turn. The
+        // cancellation token is the supervisor's, bound so a host abort
+        // (consult timeout) or an operator cancel actually stops the loop
+        // at its next boundary. Runs without supervisor-provided signals
+        // stay unbounded (None bindings — the runner defaults them).
+        let bindings = (pause.is_some() || cancellation.is_some()).then(|| RunBindings {
+            run_id: session_id.clone(),
+            generation_id: 0,
+            cancellation: cancellation.clone().unwrap_or_default(),
+            pause: pause.clone(),
+            approval_broker: None,
+            swarm: None,
+            consult: None,
+            router_probe: None,
+            benchmark: None,
+            benchmark_control: None,
+            wave_channel: None,
+            approved_command_prefixes: Vec::new(),
+            // Same layering as the swarm child: the consult parent chose
+            // this policy; a stale child-session override must not win.
+            approval_policy_override: Some(approval_policy),
+            sandbox_read_only: false,
+        });
+        match scoped
+            .process_message_returning_trajectory_with_emitter_and_bindings(
+                session_id.clone(),
+                user_message,
+                &[],
+                channel,
+                user_id,
+                Some(route_context),
+                emitter.clone(),
+                bindings,
+                None,
+            )
+            .await
+        {
+            Ok((_response, trajectory)) => Ok((selected, trajectory)),
+            Err(error) => {
+                let eligible = fallback_eligible(&error);
+                // Provider-suspicion failures trip the profile's breaker
+                // entry so the broker's next round demotes it; a usage-window
+                // refusal additionally parks the profile for the quota TTL.
+                record_dispatch_failure(&error, &selected, eligible);
+                Err(error)
             }
         }
-        Err(ladder_exhausted(&last_error))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1765,6 +1767,70 @@ impl AgentPool {
         overrides: GenerationOverrides,
         origin: Option<&str>,
     ) -> Result<(Option<String>, SharedAgentResponse)> {
+        self.process_message_streaming_with_bindings_with_seat(
+            session_id,
+            user_message,
+            attachments,
+            channel,
+            user_id,
+            requested,
+            activity_sink,
+            bindings,
+            overrides,
+            origin,
+            AgentSeat::Profile,
+        )
+        .await
+    }
+
+    /// Streaming turn with immutable generation bindings in an explicit seat.
+    /// The swarm launch runs its planner in [`AgentSeat::Planner`]; chat and
+    /// Auto runs use the profile seat.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn process_message_streaming_with_bindings_in_seat(
+        &self,
+        session_id: SessionId,
+        user_message: &str,
+        attachments: &[MessageAttachment],
+        channel: &str,
+        user_id: Option<&str>,
+        requested: Option<&str>,
+        activity_sink: crate::ActivitySink,
+        bindings: RunBindings,
+        origin: Option<&str>,
+        seat: AgentSeat,
+    ) -> Result<(Option<String>, SharedAgentResponse)> {
+        self.process_message_streaming_with_bindings_with_seat(
+            session_id,
+            user_message,
+            attachments,
+            channel,
+            user_id,
+            requested,
+            activity_sink,
+            Some(bindings),
+            GenerationOverrides::default(),
+            origin,
+            seat,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn process_message_streaming_with_bindings_with_seat(
+        &self,
+        session_id: SessionId,
+        user_message: &str,
+        attachments: &[MessageAttachment],
+        channel: &str,
+        user_id: Option<&str>,
+        requested: Option<&str>,
+        activity_sink: crate::ActivitySink,
+        bindings: Option<RunBindings>,
+        overrides: GenerationOverrides,
+        origin: Option<&str>,
+        seat: AgentSeat,
+    ) -> Result<(Option<String>, SharedAgentResponse)> {
         let mut walk = self.ladder_walk();
         let mut last_error = None;
         loop {
@@ -1799,8 +1865,11 @@ impl AgentPool {
                         )
                         .await
                 } else {
-                    managed
-                        .agent
+                    let seat_agent = match seat {
+                        AgentSeat::Planner => &managed.planner_agent,
+                        AgentSeat::Profile => &managed.agent,
+                    };
+                    seat_agent
                         .process_message_streaming_with_bindings(
                             session_id.clone(),
                             user_message,

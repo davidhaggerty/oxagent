@@ -87,11 +87,32 @@ pub async fn repo_status(repo: &Path) -> Result<RepoStatus> {
     })
 }
 
+/// Drop the Windows verbatim prefix (`\\?\`) that `std::fs::canonicalize`
+/// adds, so the path keeps the plain spelling git prints (`C:/...`) and stays
+/// usable in messages and comparisons. `\\?\UNC\server\share` folds back to
+/// `\\server\share`; a path without the prefix comes back unchanged.
+pub fn strip_verbatim_prefix(path: &Path) -> std::path::PathBuf {
+    let raw = path.to_string_lossy();
+    let plain = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        return path.to_path_buf();
+    };
+    std::path::PathBuf::from(plain)
+}
+
 /// Resolve the toplevel directory of the repository containing `dir`
 /// (`git rev-parse --show-toplevel`). `None` on any failure — no repo, git
 /// missing, an unreadable worktree — so callers can treat a missing toplevel
 /// as "this directory is the root" (the agents.md instruction-file walk-up
 /// anchors on it).
+///
+/// The result is the real path (symlinks resolved, matching what callers get
+/// from `std::fs::canonicalize` on a workspace behind a symlinked checkout)
+/// with the Windows verbatim prefix stripped, so it agrees with both the
+/// canonical form and git's own `C:/...` spelling.
 pub async fn repo_toplevel(dir: &Path) -> Option<std::path::PathBuf> {
     let out = run_git_raw(dir, &["rev-parse", "--show-toplevel"])
         .await
@@ -103,7 +124,9 @@ pub async fn repo_toplevel(dir: &Path) -> Option<std::path::PathBuf> {
     if toplevel.is_empty() {
         return None;
     }
-    Some(std::path::PathBuf::from(toplevel))
+    let raw = std::path::PathBuf::from(toplevel);
+    let resolved = raw.canonicalize().unwrap_or(raw);
+    Some(strip_verbatim_prefix(&resolved))
 }
 
 /// `true` iff `repo` has a clean working tree (no staged/unstaged/untracked
@@ -293,6 +316,30 @@ mod tests {
     #[test]
     fn parse_branch_header_unborn() {
         assert_eq!(parse_branch_header("No commits yet on main"), None);
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_drops_the_windows_device_prefix() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Users\runner\repo")),
+            std::path::PathBuf::from(r"C:\Users\runner\repo")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\repo")),
+            std::path::PathBuf::from(r"\\server\share\repo")
+        );
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_leaves_plain_paths_alone() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("/home/runner/repo")),
+            std::path::PathBuf::from("/home/runner/repo")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\Users\runner\repo")),
+            std::path::PathBuf::from(r"C:\Users\runner\repo")
+        );
     }
 
     #[tokio::test]

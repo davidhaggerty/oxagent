@@ -586,10 +586,25 @@ impl Agent {
     /// (no three-task minimum), and dependent tasks stay in sequence. Both
     /// names are admitted whenever this line rides (the same gate that admits
     /// the family admits the wave pair), so it never names a tool the run
-    /// cannot dispatch.
-    pub(crate) fn delegation_roster_preamble(&self, roster: &[String]) -> String {
+    /// cannot dispatch. The per-wave slot budget rides the same line so the
+    /// planner sizes its first wave against the real cap instead of learning
+    /// it from a rejected spawn.
+    pub(crate) fn delegation_roster_preamble(
+        &self,
+        roster: &[String],
+        worker_slots: usize,
+    ) -> String {
+        let capacity = if worker_slots > 0 {
+            format!(
+                " Worker slots: {worker_slots} — one `swarm_spawn` wave carries at most \
+                 {worker_slots} task(s)/resume(s); run the rest as another wave \
+                 (higher wave_index)."
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "Grug on — roster: {}. One bounded self-contained task → `grug_agent` \
+            "Grug on — roster: {}.{capacity} One bounded self-contained task → `grug_agent` \
              (multi-file sweeps keep results out of your context; heavy investigation). \
              Two or more INDEPENDENT tasks → put them in one `swarm_spawn` call so they \
              run concurrently. Tasks that depend on each other → sequence them, in \

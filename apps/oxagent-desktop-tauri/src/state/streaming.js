@@ -23,7 +23,7 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { fetchLiveTurn } from "../api.js";
 import { isLiveStreamStatus, selectedSession, state } from "./core.js";
-import { absoluteHistoryLength } from "./history-window.js";
+import { absoluteHistoryLength, messageAtIndex } from "./history-window.js";
 import { requestRender, requestTranscriptRender, requestChatRender, requestBenchTranscriptRender, requestSidebarRender, maybeRender } from "./render-scheduling.js";
 import { isLiveTraceOpen, resetLiveTraceOpen, armReasoningCarry } from "./live-trace-open.js";
 import { handleCanvasActivity } from "./canvas.js";
@@ -42,7 +42,7 @@ import { noteStreamEnded, noteStreamStarted, maybeFireRecycle } from "./webview-
 import { playRunSound, playRetryBlip, playApprovalSound, primeAudioContext } from "./sounds.js";
 import { noteRunSettled } from "./run-settled.js";
 import { applyChatSubagentEnvelope } from "./chat-subagents.js";
-import { gateway, loadCore, loadSession, refreshSessionsList, lastUserMessageFor } from "../api.js";
+import { gateway, loadCore, loadSession, refreshSessionsList, lastUserTurnFor } from "../api.js";
 import { renderMarkdown } from "../lib/markdown.js";
 import { parseLiveMarkdown } from "../lib/live-markdown.js";
 import { noteStreamActivity } from "../lib/perf-hud.js";
@@ -657,6 +657,26 @@ function clearClientError(sessionId) {
   lastClientErrorBySession.delete(sessionId);
 }
 
+/// The shell's stream command returns the instant it forwards the terminal
+/// `summary` frame, while the run's `run_completed` activity crosses the Tauri
+/// channel as its own message — so it can land one task behind the invoke
+/// resolution. Observed live: a completed run (answer persisted, row intact)
+/// wore the dropped card because the guard read the still-live status before
+/// the terminal folded. Yield a few task turns before calling the stream dead;
+/// a stream that settled on its own is no longer this send's live surface and
+/// needs no card. Turns (not wall-clock) on purpose — a polled deadline hangs
+/// under a frozen clock and stretches under fake timers.
+const TERMINAL_SETTLE_TURNS = 8;
+
+async function terminalFrameSettled(stream, sessionId) {
+  const settled = () =>
+    !isLiveStreamStatus(stream.status) || state.streams[sessionId] !== stream;
+  for (let turn = 0; turn < TERMINAL_SETTLE_TURNS && !settled(); turn += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return settled();
+}
+
 /// e2e soak F10: the send clears the draft optimistically; if the run never
 /// reached the gateway (nothing streamed) and the user hasn't started typing
 /// a replacement, put their words back. Shared by every transport-failure
@@ -746,20 +766,20 @@ const PARSE_THROTTLE_MS = 80;
 // on 2026-09-14).
 const PARSE_BACKOFF_FACTOR = 4;
 const PARSE_BACKOFF_MAX_MS = 2000;
-// Stream-driven renders cap paint frequency. Two floors: STREAM_RENDER_MIN_MS
-// (~10fps) for chat/full scopes — a render per animation frame per token
-// activity (~60fps) buys nothing for the wider diff surfaces — the constant
-// in-place DOM mutation is what defeats clicks on stable surfaces mid-stream
-// (the e2e audit F3 symptom that patch()'s identical-HTML skip only
-// half-covers) and reads as flicker. DELTA_RENDER_MIN_MS (25fps) covers
-// transcript-scoped TEXT delta paints only: their fast path patches just the
-// live row's children (O(tail)), and with the visible-tail render the text
-// advances one paint per floor — 100ms steps read as blocky chunks on fast
-// providers (the "block block block" feel; dsh/ZCode advance text at paint
-// cadence), while 40ms reads as continuous typing. `force` (status flips,
-// approvals, terminal frames) still renders immediately.
-const STREAM_RENDER_MIN_MS = 100;
-const DELTA_RENDER_MIN_MS = 40;
+// Stream-driven renders cap paint frequency — one floor for every stream
+// scope, 30 fps: the wider diff surfaces (sidebar, header, footer, inspector,
+// tool cells) and the transcript's text deltas both advance at the same
+// cadence, so a burst of token activity can never render the shell slower
+// than 30 frames a second (a render per animation frame per token activity
+// bought nothing and the constant in-place DOM mutation is what defeats
+// clicks on stable surfaces mid-stream — the e2e audit F3 symptom that
+// patch()'s identical-HTML skip only half-covers — while 10 fps read as
+// blocky chunks on fast providers). A delta paint's fast path patches just
+// the live row's children (O(tail)); the visible-tail render advances the
+// text one paint per floor. `force` (status flips, approvals, terminal
+// frames) still renders immediately.
+const STREAM_RENDER_MIN_MS = 32;
+const DELTA_RENDER_MIN_MS = 32;
 
 // Which surface the pending paint must cover. Scope ladder, smallest first:
 //   "transcript" — streaming TEXT deltas (reasoning/content) only change the
@@ -831,7 +851,29 @@ function benchWatchedSessionId() {
 // forever.
 const REPLAY_HOLD_MAX_MS = 250;
 const replayLatched = new Set();
+const submittingSessions = new Set();
 let paintHeld = false;
+
+/// Reset the render scheduler, replay latch and in-flight send latch between
+/// tests. Pending frame callbacks would otherwise survive a fake-timer
+/// teardown and leave `renderScheduled` true for the next test; a failed
+/// streaming test must not leave its session latch blocking every later send.
+export function resetStreamRenderForTest() {
+  renderScheduled = false;
+  if (renderTimer != null) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(renderTimer);
+    clearTimeout(renderTimer);
+  }
+  renderTimer = null;
+  lastStreamRenderAt = 0;
+  pendingScope = "transcript";
+  pendingRailScope = false;
+  pendingViewedScope = false;
+  pendingBenchScope = false;
+  replayLatched.clear();
+  submittingSessions.clear();
+  paintHeld = false;
+}
 
 // The transport's own mark, read the same way the retry-sound guard reads it
 // (`noteOxloopNudgeFrame`): a replayed frame carries `replayed: true` beside the
@@ -900,19 +942,37 @@ function paintStream() {
 function scheduleThrottledPaint() {
   renderScheduled = true;
   // The window follows the scope being scheduled: a transcript-scoped delta
-  // paint rides the faster 25fps floor (its fast path is O(live row)); a
-  // chat/full paint keeps the 10fps anti-churn window. An upgrade absorbed
+  // paint rides its fast-path floor (O(live row)); a chat/full paint shares
+  // the same 30fps floor. An upgrade absorbed
   // into an already-pending delta timer paints early at the wider scope —
   // discrete events, not the churn path.
   const windowMs = pendingScope === "transcript" ? DELTA_RENDER_MIN_MS : STREAM_RENDER_MIN_MS;
-  renderTimer = setTimeout(() => {
+  if (typeof requestAnimationFrame !== "function") {
+    // Plain Node (test teardown can strip rAF): a timer at the floor paints.
+    renderTimer = setTimeout(() => {
+      renderTimer = null;
+      paintStream();
+    }, Math.max(0, windowMs - (Date.now() - lastStreamRenderAt)));
+    return;
+  }
+  // Frame-locked floor. The earlier shape waited out the window in a timer and
+  // then asked for the next animation frame, so the timer's window plus the
+  // rest of the frame stacked to ~48 ms a paint at a 32 ms floor (20 fps). Ask
+  // on each frame instead and paint on the first frame past the floor: a burst
+  // lands one paint per floor, and an isolated frame whose floor has already
+  // elapsed paints on that very frame.
+  const tick = () => {
     renderTimer = null;
-    // A timer straddling test-environment teardown fires in plain Node, where
-    // requestAnimationFrame does not exist — paint directly there. In the app
-    // the rAF deferral batches the paint with the next frame as before.
-    if (typeof requestAnimationFrame === "function") requestAnimationFrame(paintStream);
-    else paintStream();
-  }, Math.max(0, windowMs - (Date.now() - lastStreamRenderAt)));
+    const elapsed = Date.now() - lastStreamRenderAt;
+    // A clock step backward (sleep/wake, NTP, a restored test clock) leaves
+    // lastStreamRenderAt in the future: never defer past one horizon for it.
+    if (elapsed < 0 || elapsed >= windowMs) {
+      paintStream();
+      return;
+    }
+    renderTimer = requestAnimationFrame(tick);
+  };
+  renderTimer = requestAnimationFrame(tick);
 }
 
 /// The scope scheduler. Scheduling a fresh paint assigns its scope directly;
@@ -957,7 +1017,7 @@ function scheduleScoped(scope) {
 /// Schedule a full re-render (whole app shell). Discrete streaming events and
 /// every former `force` call site land here — see the scope note above.
 ///
-/// Full-scope paints share the ~10fps throttle window: a frame arriving less
+/// Full-scope paints share the 30fps throttle window: a frame arriving less
 /// than STREAM_RENDER_MIN_MS after the last one waits for that window instead
 /// of rendering immediately. The window is a minimum spacing, not a delay, so
 /// an ISOLATED frame still lands on the very next animation frame — while the
@@ -969,14 +1029,14 @@ function scheduleRender() {
 }
 
 /// Schedule the chat-pane-scoped paint (header + transcript + composer, no
-/// sidebar/footer/inspector). Shares the ~10fps cadence (and the
+/// sidebar/footer/inspector). Shares the 30fps cadence (and the
 /// pending-paint coalescing) with scheduleRender.
 function scheduleChatScopedRender() {
   scheduleScoped("chat");
 }
 
 /// Schedule the transcript-scoped paint for streaming text deltas. Shares the
-/// ~10fps cadence (and the pending-paint coalescing) with scheduleRender; a
+/// 30fps cadence (and the pending-paint coalescing) with scheduleRender; a
 /// delta arriving while any paint is pending is covered by that paint (which
 /// is at least transcript-scoped — an upgrade stays an upgrade).
 function scheduleDeltaRender(sessionId) {
@@ -1020,9 +1080,7 @@ function scheduleDeltaRender(sessionId) {
 // the SAME thread bounces immediately; a send on ANOTHER thread carries its
 // own latch and runs beside it (parallel streams). The "__creating__" key
 // covers the no-selected-session window so two racing submits can't mint two
-// threads.
-const submittingSessions = new Set();
-
+// threads. Declared with the replay/render test-reset state above.
 export async function streamSend(message, attachments = [], options = {}) {
   // Auto-create a session if none is selected so the user can just start typing.
   let sessionId = options.sessionId || state.selectedSessionId;
@@ -1215,7 +1273,7 @@ export async function streamSend(message, attachments = [], options = {}) {
           finalizeStream(stream);
           if (runId) attachRunStream(sessionId, runId);
           scheduleRender();
-        } else {
+        } else if (!(await terminalFrameSettled(stream, sessionId))) {
           state.streams[sessionId] = {
             sessionId,
             status: "error",
@@ -1806,7 +1864,7 @@ export function handleStreamEvent(event, sessionId = null) {
 /// transport that buffers. This also protects the swarm planner fold, whose
 /// envelopes arrive on a different subscription but feed this same reducer.
 /// The Rust shell IS a buffering transport now: it coalesces consecutive
-/// delta frames into one event (32 ms hold window), and each merged payload
+/// delta frames into one event (16 ms hold window), and each merged payload
 /// carries `delta_coalesced` — how many frames were folded — so a gap of
 /// exactly that size is the fold, not a dropped frame.
 const SNAPSHOT_ACTIVITY = new Set([
@@ -2955,6 +3013,80 @@ export function abandonOrphanedStream(sessionId) {
 /// one string, so "continue" means the same message everywhere.
 export const CONTINUE_PROMPT = "Continue from where you stopped, and finish the task.";
 
+/// The absolute persisted-history index of the nearest user turn before
+/// `beforeIndex` in the loaded transcript window, or null when the window does
+/// not hold one.
+function precedingUserIndex(beforeIndex) {
+  const floor = state.historyOffset || 0;
+  for (let index = beforeIndex - 1; index >= floor; index -= 1) {
+    if (String(messageAtIndex(index)?.role || "").toLowerCase() === "user") return index;
+  }
+  return null;
+}
+
+/// Regenerate the assistant answer at `assistantIndex`: re-run the user turn
+/// that produced it through the edit path (`edit_message_index`), so the
+/// transcript keeps ONE user bubble and swaps in ONE fresh answer instead of
+/// appending a duplicate exchange. The prompt resolves from the loaded
+/// transcript window first (the regenerate affordance rides the newest
+/// persisted answer, so its prompt is normally in view); a turn long enough to
+/// push its prompt above the window falls back to the durable backward scan.
+export async function regenerateAnswer(assistantIndex) {
+  const sessionId = state.selectedSessionId;
+  if (!sessionId) return;
+  const loadedIndex = Number.isInteger(assistantIndex) ? precedingUserIndex(assistantIndex) : null;
+  if (Number.isInteger(loadedIndex)) {
+    const prompt = messageAtIndex(loadedIndex);
+    const attachments = (prompt.attachments || [])
+      .map((attachment) => attachment.path)
+      .filter(Boolean);
+    clearStream(sessionId);
+    await streamSend(prompt.content || "", attachments, { editMessageIndex: loadedIndex });
+    return;
+  }
+  let turn = null;
+  try {
+    turn = await lastUserTurnFor(sessionId);
+  } catch (error) {
+    showToast(error.message, "bad");
+    return;
+  }
+  if (!turn) {
+    showToast("Couldn't find a user message to regenerate.", "bad");
+    return;
+  }
+  clearStream(sessionId);
+  await streamSend(turn.content, turn.attachments, { editMessageIndex: turn.index });
+}
+
+/// The turn a Retry re-sends and the durable index to re-run it at. Retry is a
+/// second attempt at the SAME turn, never a new send: the failed attempt
+/// already wrote its user row, so an ordinary resend appended a duplicate
+/// "You" bubble on every click. The turn's persisted index rides
+/// `edit_message_index`, so the gateway truncates and re-appends ONE row.
+/// When the failed attempt never persisted (its text differs from the durable
+/// tail), the resend stays an ordinary append — editing then would delete an
+/// earlier turn's answer. Null when neither source has a user message.
+async function retryTurnFor(sessionId, captured) {
+  let turn = null;
+  try {
+    turn = await lastUserTurnFor(sessionId);
+  } catch (error) {
+    // The durable read is this client's only source of the index; a failed
+    // read must not block a retry it could still send from the capture.
+    if (!captured) throw error;
+    return { message: captured, editMessageIndex: null, origin: null };
+  }
+  const message = captured ?? turn?.content ?? null;
+  if (!message) return null;
+  const persisted = turn && turn.content.trim() === String(message).trim();
+  return {
+    message,
+    editMessageIndex: persisted ? turn.index : null,
+    origin: persisted ? turn.origin : null,
+  };
+}
+
 /// Retry the last failed send. Re-sends the message captured for the CURRENTLY
 /// selected session (per-session map — Retry must never replay another thread's
 /// last message onto the thread being viewed).
@@ -2967,23 +3099,24 @@ export const CONTINUE_PROMPT = "Continue from where you stopped, and finish the 
 export async function retryLastStream() {
   const sessionId = state.selectedSessionId;
   if (!sessionId) return;
-  let msg = state.lastUserMessageBySession?.[sessionId];
-  let nudged = false;
-  if (!msg) {
-    try {
-      msg = await lastUserMessageFor(sessionId);
-    } catch (error) {
-      showToast(error.message, "bad");
-      return;
-    }
-  }
-  if (!msg) {
-    msg = CONTINUE_PROMPT;
-    nudged = true;
-    showToast("No user message to re-send — sent a continue nudge instead.", "info");
+  const captured = state.lastUserMessageBySession?.[sessionId];
+  let turn;
+  try {
+    turn = await retryTurnFor(sessionId, captured);
+  } catch (error) {
+    showToast(error.message, "bad");
+    return;
   }
   clearStream(sessionId);
-  await streamSend(msg, [], { origin: nudged ? "continue" : undefined });
+  if (!turn) {
+    showToast("No user message to re-send — sent a continue nudge instead.", "info");
+    await streamSend(CONTINUE_PROMPT, [], { origin: "continue" });
+    return;
+  }
+  await streamSend(turn.message, [], {
+    origin: turn.origin || undefined,
+    editMessageIndex: Number.isInteger(turn.editMessageIndex) ? turn.editMessageIndex : undefined,
+  });
 }
 
 /// Continue a run that ended at max_iterations: the runner

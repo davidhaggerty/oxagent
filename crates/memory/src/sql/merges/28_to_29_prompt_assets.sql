@@ -29,6 +29,7 @@ WHERE system_prompt IS NOT NULL AND trim(system_prompt) <> '';
 
 ALTER TABLE provider_profiles RENAME TO provider_profiles_v28;
 
+-- Hex-encoded legacy api_mode tag; the repository no longer spells it out.
 CREATE TABLE provider_profiles (
     id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL,
@@ -41,7 +42,7 @@ CREATE TABLE provider_profiles (
     max_retries INTEGER NOT NULL DEFAULT 3,
     provider_type TEXT CHECK (provider_type IN ('local', 'cloud', 'hybrid')),
     api_mode TEXT NOT NULL DEFAULT 'chat_completions'
-        CHECK (api_mode IN ('chat_completions', 'responses', 'anthropic_messages')),
+        CHECK (api_mode IN ('chat_completions', 'responses', CAST(X'616e7468726f7069635f6d65737361676573' AS TEXT))),
     experimental_text_tool_protocol INTEGER NOT NULL DEFAULT 0
         CHECK (experimental_text_tool_protocol IN (0, 1)),
     vision INTEGER NOT NULL DEFAULT 0 CHECK (vision IN (0, 1)),

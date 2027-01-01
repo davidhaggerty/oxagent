@@ -341,6 +341,78 @@ mod tests {
     }
 
     #[test]
+    fn retired_cache_policy_is_parked_without_changing_the_file_on_load() {
+        let (_dir, path, text) = fixture();
+        let mut document: toml::Value = toml::from_str(&text).unwrap();
+        document["agent"]["loop"].as_table_mut().unwrap().insert(
+            "cache_control_breakpoints".into(),
+            toml::Value::Boolean(false),
+        );
+        let original = toml::to_string(&document).unwrap();
+        fs::write(&path, &original).unwrap();
+        let key = "agent.loop.cache_control_breakpoints";
+        assert!(check_config(&path)
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|w| w.contains(key)));
+        Config::parse_text(&original, &path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let receipt = migrate_config(&path, false, false).unwrap();
+        assert_eq!(receipt.changed_keys, [key]);
+        let migrated: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(migrated["legacy"][key].as_bool(), Some(false));
+        assert!(migrated["agent"]["loop"]
+            .get("cache_control_breakpoints")
+            .is_none());
+    }
+
+    #[test]
+    fn retired_provider_values_require_an_explicit_transport_choice() {
+        let (_dir, path, text) = fixture();
+        let mut doc: toml::Value = toml::from_str(&text).unwrap();
+        let profile = &mut doc["multi_agent"]["agents"]["local"]["provider"];
+        profile["api_mode"] = "messages".into();
+        profile
+            .as_table_mut()
+            .unwrap()
+            .insert("thinking_style".into(), "messages_budget".into());
+        let original = format!("{}\n[multi_agent.connections.test]\nbase_url = 'https://example.org'\napi_mode = 'messages'\n",toml::to_string(&doc).unwrap());
+        fs::write(&path, &original).unwrap();
+        assert_eq!(check_config(&path).unwrap().warnings.len(), 3);
+        let parsed = Config::parse_text(&original, &path).unwrap();
+        assert!(parsed.multi_agent.agents["local"]
+            .provider
+            .thinking_style
+            .is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let dry = migrate_config(&path, true, false).unwrap();
+        assert_eq!(dry.changed_keys.len(), 3);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        migrate_config(&path, false, false).unwrap();
+        let migrated: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let multi = &migrated["multi_agent"];
+        assert_eq!(
+            multi["connections"]["test"]["api_mode"].as_str(),
+            Some("disabled")
+        );
+        assert_eq!(
+            multi["agents"]["local"]["provider"]["api_mode"].as_str(),
+            Some("disabled")
+        );
+        assert_eq!(
+            migrated["legacy"]["multi_agent.agents.local.provider.thinking_style"].as_str(),
+            Some("messages_budget")
+        );
+        assert!(migrate_config(&path, true, false)
+            .unwrap()
+            .changed_keys
+            .is_empty());
+        fs::write(&path, original.replace("messages", "misspelled")).unwrap();
+        assert!(check_config(&path).is_err());
+    }
+
+    #[test]
     fn unknown_keys_still_fail_the_check() {
         let (_dir, path, text) = fixture();
         let original = format!("{text}\n[unknown_section]\nport = 1\n");

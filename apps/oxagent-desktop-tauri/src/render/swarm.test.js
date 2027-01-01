@@ -47,6 +47,8 @@ describe("swarmHint", () => {
     // hardcoded fallback (the launch bar's stepper collapsed into the modal).
     const input = document.querySelector('input[name="worker_count"]');
     expect(input?.getAttribute("max")).toBe("12");
+    const ceiling = document.querySelector('[data-form="swarm-ceiling"] [name="max_workers"]');
+    expect([ceiling.min, ceiling.value, ceiling.max]).toEqual(["4", "12", "2048"]);
   });
 
   it("falls back to the built-in 64 bound before the settings load", async () => {
@@ -57,6 +59,20 @@ describe("swarmHint", () => {
     swarmSettingsModal();
     const input = document.querySelector('input[name="worker_count"]');
     expect(input?.getAttribute("max")).toBe("64");
+  });
+
+  it("binds the modal's wave-budget input to the gateway max_waves", async () => {
+    const { swarmSettingsModal } = await import("./swarm.js");
+    readyProviders();
+    state.swarmConfig = { max_waves: 12 };
+    swarmSettingsModal();
+    const input = document.querySelector('input[name="swarm_max_waves"]');
+    expect(input?.getAttribute("value")).toBe("12");
+    // The default before the settings load is the raised 64, not the old 4.
+    state.swarmConfig = null;
+    swarmSettingsModal();
+    expect(document.querySelector('input[name="swarm_max_waves"]')?.getAttribute("value"))
+      .toBe("64");
   });
 
   it("summarizes the configured planner and worker roster", async () => {
@@ -70,32 +86,31 @@ describe("swarmHint", () => {
     ];
     const node = parse(swarmHint("s1"));
     // The collapsed bar shows the picked planner inline; the worker roster is
-    // a count ("1 profile"), with names behind Configure workers….
+    // a count ("1 of 2 profiles"), with names behind Configure workers….
     expect(node.textContent).toContain("OpenRouter planner");
     expect(node.textContent).toContain("deepseek-v4");
-    expect(node.textContent).toContain("1 profile");
+    expect(node.textContent).toContain("1 of 2 profiles");
     expect(node.textContent).toContain("Enter a goal above to launch");
     expect(node.querySelector('[data-action="swarm-settings"]').textContent).toContain("Launch options");
   });
 
-  it("warns with a Configure workers link when no worker profile exists", async () => {
-    // Readiness is worker-driven: the planner is the thread's picked model,
-    // so the missing-role failure is "no workers" — configured in the Workers screen.
+  it("warns with a Configure workers link when no model profile exists", async () => {
+    // Readiness is profile-driven: with no live profile there is nothing to
+    // plan or work — configured in Providers, surfaced through the Workers screen.
     const { swarmHint, swarmReadiness } = await import("./swarm.js");
     state.agentsMode = { s1: "on" };
     state.swarmLaunchArmed = { s1: true };
+    state.providerConfig.providers = [];
     const node = parse(swarmHint("s1"));
     expect(swarmReadiness().workersReady).toBe(false);
     expect(swarmReadiness().ready).toBe(false);
-    expect(node.textContent).toMatch(/needs at least one worker/i);
+    expect(node.textContent).toMatch(/needs at least one model profile/i);
     expect(node.querySelector('[data-action="swarm-settings"]')).not.toBeNull();
   });
 
-  it("names the missing planner when the picked model is a worker and no Big exists", async () => {
-    // A worker exists but no Big-capable planner is configured (the picked
-    // model is a worker, and there is no Big to fall back to): the launch
-    // would 409 with "no planner", so the bar names THAT failure — not the
-    // iterations budget — and routes the fix to Providers.
+  it("treats a lone Small-marked profile as both planner and worker", async () => {
+    // Role is a preference hint, not a gate: one Small-marked profile can
+    // lead the swarm and work as its own child (a fresh context).
     const { swarmHint, swarmReadiness } = await import("./swarm.js");
     state.agentsMode = { s1: "on" };
     state.swarmLaunchArmed = { s1: true };
@@ -103,20 +118,21 @@ describe("swarmHint", () => {
     state.providerConfig.providers = [
       { agent_id: "worker", model: "worker", role: "small", max_iterations: 15 },
     ];
+    const readiness = swarmReadiness();
+    expect(readiness.planner?.agent_id).toBe("worker");
+    expect(readiness.workers.length).toBe(1);
+    expect(readiness.ready).toBe(true);
     const node = parse(swarmHint("s1"));
-    expect(swarmReadiness().big).toBeUndefined();
-    expect(swarmReadiness().ready).toBe(false);
-    expect(node.querySelector('[data-action="providers"]')).not.toBeNull();
-    expect(node.textContent).toMatch(/needs a planner/i);
+    expect(node.querySelector(".swarm-hint--ready")).not.toBeNull();
   });
 
-  it("links to provider configuration when the resolved planner's iteration budget is under 2", async () => {
-    // A Big exists (the fallback resolves to it) but its iteration budget
-    // can't plan + integrate: the bar names the budget, not the planner.
+  it("links to provider configuration when the picked planner's iteration budget is under 2", async () => {
+    // The picked model's own budget cannot plan + integrate: the bar names
+    // the budget, not a role.
     const { swarmHint, swarmReadiness } = await import("./swarm.js");
     state.agentsMode = { s1: "on" };
     state.swarmLaunchArmed = { s1: true };
-    state.sessions = [{ session_id: "s1", agent_id: "worker" }];
+    state.sessions = [{ session_id: "s1", agent_id: "big" }];
     state.providerConfig.providers = [
       { agent_id: "worker", model: "worker", role: "small", max_iterations: 15 },
       { agent_id: "big", model: "big", role: "big", max_iterations: 1 },
@@ -139,7 +155,7 @@ describe("swarmHint", () => {
       { agent_id: "planner", model: "planner", role: "big", max_iterations: 0 },
     ];
     const readiness = swarmReadiness();
-    expect(readiness.big.agent_id).toBe("planner");
+    expect(readiness.planner.agent_id).toBe("planner");
     expect(readiness.iterationsReady).toBe(true);
     expect(readiness.ready).toBe(true);
   });
@@ -235,10 +251,9 @@ describe("swarmHint", () => {
     expect(node.textContent).toContain("Workspace mode");
   });
 
-  it("nudges without blocking when the picked planner is a worker-marked profile", async () => {
-    // A worker-marked planner is launchable (the gateway falls back), but the
-    // non-blocking line says which lever fixes it — the model picker.
-    const { swarmHint } = await import("./swarm.js");
+  it("lets a Small-marked picked profile lead without a nudge", async () => {
+    // Any picked model leads — no Big-Brain swap and no advisory line.
+    const { swarmHint, swarmReadiness } = await import("./swarm.js");
     state.agentsMode = { s1: "on" };
     state.swarmLaunchArmed = { s1: true };
     state.sessions = [{ session_id: "s1", agent_id: "worker" }];
@@ -247,9 +262,9 @@ describe("swarmHint", () => {
       { agent_id: "worker", model: "worker", role: "small", max_iterations: 15 },
     ];
     state.workspaceGit = { sessionId: "s1", isRepo: true, checked: true };
+    expect(swarmReadiness().planner?.agent_id).toBe("worker");
     const node = parse(swarmHint("s1"));
-    expect(node.textContent).toContain("The picked model is marked as a worker — pick a stronger planner from the model picker.");
-    // The nudge is advisory: the launch bar is still the ready bar.
+    expect(node.textContent).not.toContain("marked as a worker");
     expect(node.querySelector(".swarm-hint--ready")).not.toBeNull();
   });
 
@@ -679,6 +694,27 @@ describe("swarmBanner — terminal summary", () => {
     const exit = node.querySelector('[data-action="set-agents-mode"][data-value="off"]');
     expect(exit).not.toBeNull();
     expect(exit.textContent).toBe("Turn Grug swarm off");
+  });
+
+  it("labels interrupted and timed-out summaries without claiming success", async () => {
+    const { swarmBanner } = await import("./swarm.js");
+    state.swarm = {
+      sessionId: "s1", status: "interrupted", goal: "g", seq: 5,
+      error: "Gateway restarted while the run was active",
+      waves: {}, startedAt: 0, completedAt: 100, durationMs: 100,
+    };
+    const interrupted = parse(swarmBanner());
+    expect(interrupted.querySelector(".swarm-summary").getAttribute("data-swarm-status")).toBe("interrupted");
+    expect(interrupted.textContent).toMatch(/Swarm interrupted/i);
+    expect(interrupted.textContent).not.toMatch(/Swarm completed/i);
+    state.swarm = {
+      sessionId: "s1", status: "timed_out", goal: "g", seq: 5,
+      waves: {}, startedAt: 0, completedAt: 100, durationMs: 100,
+    };
+    const timedOut = parse(swarmBanner());
+    expect(timedOut.querySelector(".swarm-summary").getAttribute("data-swarm-status")).toBe("timed_out");
+    expect(timedOut.textContent).toMatch(/Swarm timed out/i);
+    expect(timedOut.textContent).not.toMatch(/Swarm completed/i);
   });
 
   it("discloses failed children in the completed summary head", async () => {
@@ -1112,24 +1148,25 @@ describe("swarmSettingsModal", () => {
     // strip — the old Bigs table and planner stars are gone.
     const strip = form.querySelector(".roster-strip");
     expect(strip.textContent).toContain("Ready — Planner: Planner · deepseek-v4 — the thread's picked model.");
-    expect(strip.textContent).toContain("1 worker");
+    expect(strip.textContent).toContain("2 workers");
     expect(form.querySelector(".roster-star")).toBeNull();
     // The workers checklist keeps the per-profile rows (name + model).
     expect(form.textContent).toContain("Workers — receive delegated tasks");
     expect(form.textContent).toContain("Worker");
     expect(form.textContent).toContain("qwen-4b");
+    // Role is switchable from the swarm area: one brain toggle per live profile.
+    const toggles = [...form.querySelectorAll('[data-action="toggle-agent-role"]')];
+    expect(toggles.map((toggle) => toggle.dataset.agent).sort()).toEqual(["planner", "worker"]);
     const save = form.querySelector('button[type="submit"]');
     expect(save.disabled).toBe(false);
     expect(save.textContent).toBe("Save");
   });
 
-  it("keeps Save disabled and names the Configure providers link when no worker exists", async () => {
+  it("keeps Save disabled and names the Configure providers link when no profile exists", async () => {
     const { swarmSettingsModal } = await import("./swarm.js");
     state.selectedSessionId = "s1";
     state.sessions = [{ session_id: "s1", agent_id: "planner" }];
-    state.providerConfig.providers = [
-      { agent_id: "planner", model: "deepseek-v4", role: "big", max_iterations: 15 },
-    ];
+    state.providerConfig.providers = [];
     state.swarmWorkerCounts = {};
     state.swarmConfig = null;
     state.swarmApprovalPolicies = {};
@@ -1138,7 +1175,7 @@ describe("swarmSettingsModal", () => {
     const save = form.querySelector('button[type="submit"]');
     expect(save.disabled).toBe(true);
     expect(form.querySelector('[data-action="providers"]')).not.toBeNull();
-    expect(form.querySelector(".roster-strip").textContent).toMatch(/Swarm needs at least one worker/);
+    expect(form.querySelector(".roster-strip").textContent).toMatch(/Swarm needs at least one model profile/);
   });
 
   it("binds the worker input to the current worker count + max", async () => {
@@ -1149,6 +1186,19 @@ describe("swarmSettingsModal", () => {
     const input = form.querySelector('[name="worker_count"]');
     expect(Number(input.value)).toBe(4);
     expect(Number(input.max)).toBe(12);
+  });
+
+  it("shows an explicit single worker as 1 and accepts 1 in the form", async () => {
+    // The gateway accepts worker_count: 1 (the single-child swarm) — the form
+    // must neither floor the display to 2 nor block 1 via input min.
+    const { swarmSettingsModal } = await import("./swarm.js");
+    readyProviders();
+    state.swarmWorkerCounts = { s1: 1 };
+    swarmSettingsModal();
+    const form = document.querySelector('#modalContent [data-form="swarm-settings"]');
+    const input = form.querySelector('[name="worker_count"]');
+    expect(Number(input.value)).toBe(1);
+    expect(Number(input.min)).toBe(1);
   });
 
   it("preselects the current approval policy", async () => {
@@ -1178,7 +1228,7 @@ describe("swarmSettingsModal", () => {
     expect(form.textContent).toMatch(/isn't a Git repository/i);
   });
 
-  it("renders one worker checkbox per Small Brain, all checked by default", async () => {
+  it("lists every live profile as a worker and pre-checks the default Small crew", async () => {
     const { swarmSettingsModal } = await import("./swarm.js");
     readyProviders();
     state.providerConfig.providers.push({ agent_id: "worker2", display_name: "Worker 2", model: "qwen-8b", role: "small" });
@@ -1186,8 +1236,9 @@ describe("swarmSettingsModal", () => {
     swarmSettingsModal();
     const form = document.querySelector('#modalContent [data-form="swarm-settings"]');
     const boxes = [...form.querySelectorAll('input[name="swarm-worker"]')];
-    expect(boxes.map((box) => box.value)).toEqual(["worker", "worker2"]);
-    expect(boxes.every((box) => box.checked)).toBe(true);
+    // Any role can work; the Small mark seeds the default crew.
+    expect(boxes.map((box) => box.value)).toEqual(["planner", "worker", "worker2"]);
+    expect(boxes.filter((box) => box.checked).map((box) => box.value)).toEqual(["worker", "worker2"]);
   });
 
   it("pre-checks only the stored roster, so excluded Small Brains stay out of the swarm", async () => {
@@ -1204,14 +1255,14 @@ describe("swarmSettingsModal", () => {
   it("drops stored roster entries whose profiles no longer exist", async () => {
     const { swarmSettingsModal } = await import("./swarm.js");
     readyProviders();
-    // Stale selection pointing at a profile that was removed + the one that
+    // Stale selection pointing at a profile that was removed + one that
     // remains — the effective roster keeps only the known profile.
     state.swarmWorkerRosters = { s1: ["worker", "ghost"] };
     swarmSettingsModal();
     const form = document.querySelector('#modalContent [data-form="swarm-settings"]');
     const boxes = [...form.querySelectorAll('input[name="swarm-worker"]')];
-    expect(boxes.length).toBe(1);
-    expect(boxes[0].checked).toBe(true);
+    expect(boxes.length).toBe(2);
+    expect(boxes.filter((box) => box.checked).map((box) => box.value)).toEqual(["worker"]);
   });
 });
 
@@ -1228,25 +1279,24 @@ describe("swarmReadiness — planner fallback", () => {
     ];
     const readiness = swarmReadiness();
     expect(Object.keys(readiness).sort()).toEqual(
-      ["big", "gitReady", "iterationsReady", "plannerIsWorker", "ready", "small", "workersReady"],
+      ["gitReady", "iterationsReady", "planner", "ready", "workers", "workersReady"],
     );
     expect(readiness.workersReady).toBe(true);
     expect(readiness).not.toHaveProperty("rolesReady");
-    // Worker presence alone is not readiness: a worker-marked-only roster still
-    // needs at least 2 planner iterations.
+    // Any live profile can lead: a lone Small-marked profile is a ready
+    // planner (with no turn cap, 0 reads as no limit) and worker at once.
     state.providerConfig.providers = [{ agent_id: "worker", model: "qwen-4b", role: "small" }];
     state.sessions = [{ session_id: "s1", agent_id: "worker" }];
     const workerOnly = swarmReadiness();
+    expect(workerOnly.planner?.agent_id).toBe("worker");
     expect(workerOnly.workersReady).toBe(true);
-    expect(workerOnly.iterationsReady).toBe(false);
-    expect(workerOnly.ready).toBe(false);
+    expect(workerOnly.iterationsReady).toBe(true);
+    expect(workerOnly.ready).toBe(true);
   });
 
-  it("shows the fallback planner when the thread's picked model is worker-marked", async () => {
-    // The regression behind the desktop's "Swarm failed" card: the session's
-    // chat model is a worker-marked profile, so the launch bar must show (and
-    // launch with) the configured Big Brain instead of claiming roles aren't
-    // ready — and it must flag the worker-picked planner as a nudge.
+  it("uses a picked Small-marked model as the planner with no nudge", async () => {
+    // The session's picked profile leads regardless of role — the old Big
+    // Brain fallback and its advisory line are gone.
     const { swarmReadiness, swarmHint } = await import("./swarm.js");
     state.agentsMode = { s1: "on" };
     state.swarmLaunchArmed = { s1: true };
@@ -1256,18 +1306,17 @@ describe("swarmReadiness — planner fallback", () => {
       { agent_id: "planner", display_name: "Planner", model: "deepseek-v4", role: "big", max_iterations: 15 },
     ];
     const readiness = swarmReadiness();
-    expect(readiness.big?.agent_id).toBe("planner");
+    expect(readiness.planner?.agent_id).toBe("flash");
     expect(readiness.workersReady).toBe(true);
-    expect(readiness.plannerIsWorker).toBe(true);
+    expect(readiness).not.toHaveProperty("plannerIsWorker");
     const node = parse(swarmHint("s1"));
-    expect(node.textContent).toContain("Planner");
-    expect(node.textContent).not.toContain("needs a selected Big Brain");
-    expect(node.textContent).toContain("The picked model is marked as a worker");
+    expect(node.textContent).toContain("Flash chat model");
+    expect(node.textContent).not.toContain("marked as a worker");
   });
 
-  it("reports plannerIsWorker false when no profile is pinned to the thread", async () => {
-    // The bar's planner line follows the same fallback the gateway launch runs,
-    // so an unpinned thread reads the first configured Big — and is not nudged.
+  it("resolves the default planner when no profile is pinned to the thread", async () => {
+    // The bar's planner line follows the same resolution the gateway launch
+    // runs: session pin → configured default → first profile.
     const { swarmReadiness } = await import("./swarm.js");
     state.agentsMode = { s1: "on" };
     state.swarmLaunchArmed = { s1: true };
@@ -1278,8 +1327,7 @@ describe("swarmReadiness — planner fallback", () => {
       { agent_id: "worker", display_name: "Worker", model: "qwen-4b", role: "small" },
     ];
     const readiness = swarmReadiness();
-    expect(readiness.big?.agent_id).toBe("planner");
-    expect(readiness.plannerIsWorker).toBe(false);
+    expect(readiness.planner?.agent_id).toBe("planner");
     expect(readiness.ready).toBe(true);
   });
 
@@ -1295,10 +1343,10 @@ describe("swarmReadiness — planner fallback", () => {
     ];
     state.swarmWorkerRosters = { s1: ["worker2"] };
     const node = parse(swarmHint("s1"));
-    expect(node.textContent).toContain("1 of 2 profiles");
+    expect(node.textContent).toContain("1 of 3 profiles");
     state.swarmWorkerRosters = {};
     const nodeAll = parse(swarmHint("s1"));
-    expect(nodeAll.textContent).toContain("2 profiles");
+    expect(nodeAll.textContent).toContain("2 of 3 profiles");
   });
 });
 
@@ -1712,23 +1760,22 @@ describe("Workers modal readiness", () => {
     swarmSettingsModal();
     const strip = document.querySelector(".roster-strip");
     expect(strip?.textContent).toContain("Ready — Planner: Big planner · glm-4.6 — the thread's picked model.");
-    expect(strip?.textContent).toContain("2 workers");
+    expect(strip?.textContent).toContain("4 workers");
     // The Bigs table and its planner stars are gone — the planner is the
     // thread's picked model, configured in the composer.
     expect(document.querySelector(".roster-star")).toBeNull();
     expect(document.querySelectorAll(".roster-chip").length).toBe(0);
   });
 
-  it("flags a worker-marked planner on the strip instead of blocking", async () => {
+  it("uses a Small-marked picked model as planner with no nudge on the strip", async () => {
     const { swarmSettingsModal } = await import("./swarm.js");
     readyProviders();
     state.sessions = [{ session_id: "s1", agent_id: "flash" }];
     swarmSettingsModal();
     const strip = document.querySelector(".roster-strip");
-    // The gateway falls back to a stronger planner, so this is a warning-free
-    // nudge naming the fix surface (the composer's model picker).
     expect(strip.classList.contains("roster-strip--ok")).toBe(true);
-    expect(strip.textContent).toContain("(worker-marked — pick a stronger planner from the model picker)");
+    expect(strip.textContent).toContain("Planner: Flash · glm-4.5-air");
+    expect(strip.textContent).not.toContain("worker-marked");
   });
 
   it("drives the workers checkboxes from the server roster mirror", async () => {
@@ -1747,18 +1794,16 @@ describe("Workers modal readiness", () => {
       .find((option) => option.hasAttribute("selected"));
     expect(selected?.value).toBe("high");
     // The eligibility summary line reads from the narrowed roster.
-    expect(document.body.textContent).toContain("1 of 2 eligible");
+    expect(document.body.textContent).toContain("1 of 4 eligible");
     expect(document.body.textContent).toContain("1 thinking override");
   });
 
-  it("warns on the readiness strip when no worker profile is configured", async () => {
+  it("warns on the readiness strip when no model profile is configured", async () => {
     const { swarmSettingsModal } = await import("./swarm.js");
-    state.providerConfig.providers = [
-      { agent_id: "planner", model: "planner", role: "big", max_iterations: 15 },
-    ];
+    state.providerConfig.providers = [];
     swarmSettingsModal();
     const strip = document.querySelector(".roster-strip--warn");
-    expect(strip?.textContent).toContain("Swarm needs at least one worker");
+    expect(strip?.textContent).toContain("Swarm needs at least one model profile");
     expect(strip?.textContent).toContain("Configure providers");
   });
 

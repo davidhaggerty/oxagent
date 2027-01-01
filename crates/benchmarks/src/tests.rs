@@ -4338,7 +4338,10 @@ fn validate_definition_rejects_bad_additional_write_roots() {
 #[test]
 fn validate_definition_accepts_absolute_additional_write_roots() {
     let mut benchmark = starter_benchmark("Good Roots", "Good Roots", 2);
-    benchmark.tasks[0].additional_write_roots = vec!["/tmp/oxagent-scratch".to_string()];
+    // A genuinely absolute path for this platform: `/tmp/...` carries no drive
+    // prefix on Windows, where `Path::is_absolute` refuses it.
+    let scratch = std::env::temp_dir().join("oxagent-scratch");
+    benchmark.tasks[0].additional_write_roots = vec![scratch.to_string_lossy().to_string()];
     let errors = validate_definition(&benchmark);
     assert!(
         !errors
@@ -4940,7 +4943,6 @@ fn offline_showcase_ships_the_two_file_build_its_brief_names() {
         CLOCKWORK_CASCADE_ID,
         ABYSSAL_BLOOM_ID,
         HARMONIC_WONDERLAND_ID,
-        "harmonic-wonderland-v2",
     ] {
         let files = crate::fixture_scaffold_files(id).expect("a scaffold ships this fixture");
         let vendored = |name: &str| {

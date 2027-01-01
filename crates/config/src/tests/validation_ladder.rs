@@ -28,6 +28,14 @@ fn case(name: &'static str, break_it: fn(&mut Config), message: &str) -> Case {
     }
 }
 
+fn abs_tls_path(file_name: &str) -> PathBuf {
+    std::env::temp_dir().join(file_name)
+}
+
+fn rel_tls_path(file_name: &str) -> PathBuf {
+    PathBuf::from("relative").join(file_name)
+}
+
 /// The ladder's cases, in the order the ladder checks them.
 fn cases() -> Vec<Case> {
     let defaults = Config::default();
@@ -47,30 +55,36 @@ fn cases() -> Vec<Case> {
             "gateway tls cert path is relative",
             |c| {
                 c.gateway.tls = Some(crate::TlsConfig {
-                    cert: PathBuf::from("relative/cert.pem"),
-                    key: PathBuf::from("/abs/key.pem"),
+                    cert: rel_tls_path("cert.pem"),
+                    key: abs_tls_path("key.pem"),
                     port: None,
                 });
             },
-            "[gateway] tls paths must be absolute: relative/cert.pem",
+            &format!(
+                "[gateway] tls paths must be absolute: {}",
+                rel_tls_path("cert.pem").display()
+            ),
         ),
         case(
             "gateway tls key path is relative",
             |c| {
                 c.gateway.tls = Some(crate::TlsConfig {
-                    cert: PathBuf::from("/abs/cert.pem"),
-                    key: PathBuf::from("relative/key.pem"),
+                    cert: abs_tls_path("cert.pem"),
+                    key: rel_tls_path("key.pem"),
                     port: None,
                 });
             },
-            "[gateway] tls paths must be absolute: relative/key.pem",
+            &format!(
+                "[gateway] tls paths must be absolute: {}",
+                rel_tls_path("key.pem").display()
+            ),
         ),
         case(
             "gateway tls cert and key collide",
             |c| {
                 c.gateway.tls = Some(crate::TlsConfig {
-                    cert: PathBuf::from("/abs/pair.pem"),
-                    key: PathBuf::from("/abs/pair.pem"),
+                    cert: abs_tls_path("pair.pem"),
+                    key: abs_tls_path("pair.pem"),
                     port: None,
                 });
             },
@@ -80,8 +94,8 @@ fn cases() -> Vec<Case> {
             "gateway tls port collides with the plain port",
             |c| {
                 c.gateway.tls = Some(crate::TlsConfig {
-                    cert: PathBuf::from("/abs/cert.pem"),
-                    key: PathBuf::from("/abs/key.pem"),
+                    cert: abs_tls_path("cert.pem"),
+                    key: abs_tls_path("key.pem"),
                     port: Some(c.gateway.port),
                 });
             },
@@ -91,8 +105,8 @@ fn cases() -> Vec<Case> {
             "gateway tls port is zero",
             |c| {
                 c.gateway.tls = Some(crate::TlsConfig {
-                    cert: PathBuf::from("/abs/cert.pem"),
-                    key: PathBuf::from("/abs/key.pem"),
+                    cert: abs_tls_path("cert.pem"),
+                    key: abs_tls_path("key.pem"),
                     port: Some(0),
                 });
             },
@@ -487,8 +501,8 @@ fn cases() -> Vec<Case> {
         },
         case(
             "swarm max workers",
-            |c| c.swarm.max_workers = 65,
-            "swarm.max_workers (65) exceeds the hard cap of 64",
+            |c| c.swarm.max_workers = 2049,
+            "swarm.max_workers (2049) exceeds the hard cap of 2048",
         ),
         case(
             "swarm max iterations",

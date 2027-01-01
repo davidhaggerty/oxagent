@@ -615,16 +615,7 @@ fn unix_group_id(_child: &Child) -> Option<i32> {
 mod tests {
     use super::*;
 
-    fn spawn_sleeper(secs: u64) -> Child {
-        let mut command = std::process::Command::new("/bin/sleep");
-        command.arg(secs.to_string());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        command.spawn().expect("spawn sleep fixture")
-    }
+    use shared::test_artifacts::spawn_sleeper;
 
     fn record(id: &str, kill_in: Duration) -> (ProcessJobRecord, std::time::Instant) {
         let kill_instant = std::time::Instant::now() + kill_in;
@@ -646,7 +637,7 @@ mod tests {
     }
 
     fn register_sleeper(registry: &ProcessJobRegistry, id: &str, kill_in: Duration) {
-        let child = spawn_sleeper(30);
+        let child = spawn_sleeper(30).unwrap();
         let scratch = tempfile::TempDir::new().unwrap();
         let (rec, kill_instant) = record(id, kill_in);
         registry
@@ -732,7 +723,7 @@ mod tests {
     async fn cap_rejection_names_the_cap_and_the_oldest_live_job() {
         let registry = ProcessJobRegistry::new();
         register_sleeper(&registry, "bj_first", Duration::from_secs(60));
-        let child = spawn_sleeper(30);
+        let child = spawn_sleeper(30).unwrap();
         let scratch = tempfile::TempDir::new().unwrap();
         let (rec, kill_instant) = record("bj_second", Duration::from_secs(60));
         let error = registry
@@ -752,7 +743,7 @@ mod tests {
     fn drop_kills_running_jobs() {
         let registry = ProcessJobRegistry::new();
         {
-            let child = spawn_sleeper(30);
+            let child = spawn_sleeper(30).unwrap();
             let scratch = tempfile::TempDir::new().unwrap();
             let (rec, kill_instant) = record("bj_drop", Duration::from_secs(60));
             registry
@@ -800,14 +791,7 @@ mod tests {
     #[tokio::test]
     async fn wait_returns_exit_code_and_marks_notice_delivered() {
         let registry = ProcessJobRegistry::new();
-        let mut command = std::process::Command::new("/bin/sleep");
-        command.arg("0");
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        let child = command.spawn().unwrap();
+        let child = spawn_sleeper(0).unwrap();
         let scratch = tempfile::TempDir::new().unwrap();
         let (rec, kill_instant) = record("bj_exit", Duration::from_secs(30));
         registry

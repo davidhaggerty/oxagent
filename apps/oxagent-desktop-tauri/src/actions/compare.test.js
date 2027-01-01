@@ -116,7 +116,9 @@ describe("compare stage", () => {
     expect(pushed).toEqual(["artifact-0-0", "artifact-0-1", "artifact-1-0", "artifact-1-1", "artifact-2-0", "artifact-2-1"]);
     expect(panels()).toHaveLength(6);
     expect(new Set(panels().map((panel) => panel.querySelector("iframe").src)).size).toBe(6);
-    expect(panels()[5].querySelector(".compare-panel-name").textContent).toBe("Gamma · Sample 2");
+    const sampleName = panels()[5].querySelector(".compare-panel-name");
+    expect(sampleName.textContent).toBe("Gamma · Sample 2");
+    expect(sampleName.title).toBe(sampleName.textContent);
     clicks["compare-sample-transcript"]({ target: panels()[5].querySelector('[data-action="compare-sample-transcript"]') });
     expect(state.benchTranscript).toMatchObject({ sessionId: "benchmark-task:r1:2:0:s1", samples: 2 });
     expect(state.selectedSessionId).toBe("s1");

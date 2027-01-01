@@ -1,9 +1,12 @@
 # Prompt assets and instruction injection
 
-OxAgent keeps model-facing instructions out of Rust source. The repository
-Markdown files under `prompts/` are the editable source assets. SQLite imports
-every asset into `prompt_assets` at database initialization, refreshing only
-repository-owned rows and preserving user-created rows.
+Most model-facing instructions live in Markdown files under `prompts/`, the
+editable source assets, but not all: some prompts are inline Rust constants —
+for example, the repeated-tool-call and mutation-reissue reminders in
+`crates/agent/src/prompts.rs` and the goal-verifier prompts in
+`crates/runtime/src/goal_drain.rs`. SQLite imports every asset into
+`prompt_assets` at database initialization, refreshing only repository-owned
+rows and preserving user-created rows.
 
 ## System prompts
 

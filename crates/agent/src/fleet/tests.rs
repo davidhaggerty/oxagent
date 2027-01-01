@@ -31,8 +31,8 @@ fn a_pin_splits_into_a_connection_and_a_model() {
     );
     // A model id may carry slashes and dots; only the FIRST separator splits.
     assert_eq!(
-        parse_pin("work::anthropic/claude-sonnet-4.5"),
-        Some(("work", "anthropic/claude-sonnet-4.5"))
+        parse_pin("work::z-ai/glm-5.2"),
+        Some(("work", "z-ai/glm-5.2"))
     );
     assert_eq!(parse_pin(" work :: qwen "), Some(("work", "qwen")));
 }
@@ -56,11 +56,25 @@ fn a_model_carrying_a_control_character_is_not_a_pin() {
     assert_eq!(parse_pin("local::qwen\rmodel"), None);
 }
 
+// Fields drop in declaration order: close every SQLite handle before cleanup.
+struct TestPool {
+    pool: AgentPool,
+    _workspace: TempArtifact,
+}
+
+impl std::ops::Deref for TestPool {
+    type Target = AgentPool;
+
+    fn deref(&self) -> &AgentPool {
+        &self.pool
+    }
+}
+
 /// A pool carrying one connection under `multi_agent.connections`, so a pin has
 /// something real to resolve against. The workspace guard rides back with the
 /// pool: dropping it here would delete the store's database while the pool the
 /// caller holds still has it open.
-async fn connection_pool() -> (AgentPool, TempArtifact) {
+async fn connection_pool() -> TestPool {
     let workspace = new_temp_test_workspace("oxagent-agent-fleet-pin-test");
     let memory = persistent_store(&workspace).await;
 
@@ -83,12 +97,15 @@ async fn connection_pool() -> (AgentPool, TempArtifact) {
     let pool = AgentPool::from_test_provider(Arc::new(config), memory, provider)
         .await
         .unwrap();
-    (pool, workspace)
+    TestPool {
+        pool,
+        _workspace: workspace,
+    }
 }
 
 #[tokio::test]
 async fn a_pin_resolves_to_itself_when_its_connection_exists() {
-    let (pool, _workspace) = connection_pool().await;
+    let pool = connection_pool().await;
     // A pin is NOT a saved profile, so it must not be fuzzy-matched against
     // profile names — it is canonical as written.
     assert_eq!(
@@ -99,7 +116,7 @@ async fn a_pin_resolves_to_itself_when_its_connection_exists() {
 
 #[tokio::test]
 async fn a_pin_naming_a_deleted_connection_says_which_one() {
-    let (pool, _workspace) = connection_pool().await;
+    let pool = connection_pool().await;
     // The operator's answer is "that connection is gone" — not "Unknown agent".
     let error = pool.resolve_name(Some("gone::qwen3-8b")).unwrap_err();
     let message = error.to_string();
@@ -112,7 +129,7 @@ async fn a_pin_naming_a_deleted_connection_says_which_one() {
 
 #[tokio::test]
 async fn ensure_pinned_agent_builds_once_then_serves_from_cache() {
-    let (pool, _workspace) = connection_pool().await;
+    let pool = connection_pool().await;
     let selector = "local-llm::qwen3-8b";
 
     assert!(pool.ensure_pinned_agent(Some(selector)).await.unwrap());
@@ -127,7 +144,7 @@ async fn ensure_pinned_agent_builds_once_then_serves_from_cache() {
 
 #[tokio::test]
 async fn ensure_pinned_agent_declines_a_saved_profile() {
-    let (pool, _workspace) = connection_pool().await;
+    let pool = connection_pool().await;
     // Not a pin: the caller must resolve it as a profile instead of building.
     assert!(!pool.ensure_pinned_agent(Some("default")).await.unwrap());
     assert!(!pool.ensure_pinned_agent(Some(AUTO_AGENT_ID)).await.unwrap());
@@ -136,7 +153,7 @@ async fn ensure_pinned_agent_declines_a_saved_profile() {
 
 #[tokio::test]
 async fn a_pin_naming_a_connection_the_config_omits_never_builds() {
-    let (pool, _workspace) = connection_pool().await;
+    let pool = connection_pool().await;
     // The validation runs BEFORE any provider build, so a dangling pin cannot
     // reach the network or the keychain.
     let error = pool
@@ -378,11 +395,11 @@ async fn f1_an_autonomous_parked_pin_still_uses_its_roster() {
 /// agents and therefore on a plain-Chat Big-brain profile. Locks the
 /// role-filter predicate at the single production catalog-build site.
 #[tokio::test]
-async fn role_filter_withholds_enter_plan_mode_from_small_brain() {
-    // Build a real two-profile pool through `from_config` — `build_managed`
-    // is the single production catalog-build site, so asserting its OUTPUT
-    // is the honest form of this pin (the former test re-declared the
-    // predicates and asserted the copies).
+async fn role_filter_withholds_enter_plan_mode_from_small_profile_but_planner_seat_restores_it() {
+    // Build a real two-profile pool through `from_config_with_catalog` —
+    // `build_managed` is the single production catalog-build site, so
+    // asserting its OUTPUT is the honest form of this pin. Stub tools stand in
+    // for the delegation/consult family so the filter contract is visible.
     let workspace = new_temp_test_workspace("oxagent-agent-fleet-test");
     let mut config = config::Config::default();
     config.agent.workspace = workspace.to_path_buf();
@@ -396,26 +413,84 @@ async fn role_filter_withholds_enter_plan_mode_from_small_brain() {
     small.role = llm_providers::AgentRole::Small;
     config.multi_agent.agents.insert("small".to_string(), small);
     config.multi_agent.default_agent = Some("local".to_string());
+    let mut builder = tools::ToolCatalogBuilder::new().register_builtins(&config.tools);
+    for name in [
+        "consult",
+        "swarm_spawn",
+        "swarm_apply",
+        "swarm_status",
+        "swarm_steer",
+    ] {
+        builder = builder.register_dyn(Arc::new(NamedStubTool(name)));
+    }
+    let catalog = Arc::new(builder.build());
     let memory = persistent_store(&workspace).await;
-    let pool = AgentPool::from_config(Arc::new(config), memory)
+    let pool = AgentPool::from_config_with_catalog(Arc::new(config), memory, catalog)
         .await
         .unwrap();
 
     let big = pool.agents.get("local").unwrap().tool_catalog.clone();
-    let small = pool.agents.get("small").unwrap().tool_catalog.clone();
+    let small_managed = pool.agents.get("small").unwrap();
+    let small = small_managed.tool_catalog.clone();
     assert!(
         big.has("enter_plan_mode"),
-        "Big Brain must keep enter_plan_mode"
+        "Big-profile surface keeps enter_plan_mode"
     );
-    assert!(!big.has("consult"), "Big profile drops consult");
+    assert!(!big.has("consult"), "Big-profile surface drops consult");
     assert!(
         !small.has("enter_plan_mode"),
-        "Small Brain must not have enter_plan_mode"
+        "Small-profile surface withholds enter_plan_mode"
     );
-    // The delegate tools stay excluded from Small Brain regardless.
-    assert!(!small.has("swarm_spawn") && !small.has("swarm_apply"));
+    assert!(small.has("consult"), "Small-profile surface keeps consult");
+    // The delegation tools stay on every catalog — the per-session swarm gate
+    // (`swarm_gate_admits`) decides whether they reach the wire, so any role
+    // can lead a swarm when the session opts in.
+    for tool in ["swarm_spawn", "swarm_apply", "swarm_status", "swarm_steer"] {
+        assert!(small.has(tool), "Small-profile catalog carries `{tool}`");
+    }
     // Sanity that the filter didn't empty the worker surface.
     assert!(small.has("read"));
+    // The planner seat owns the planning surface for ANY profile: a
+    // Small-role profile launched as planner gets plan mode back and still
+    // never gets consult.
+    let small_planner = &small_managed.planner_agent;
+    assert!(
+        small_planner.tools.get("enter_plan_mode").is_some(),
+        "planner seat restores enter_plan_mode for a Small-role profile"
+    );
+    assert!(
+        small_planner.tools.get("consult").is_none(),
+        "planner seat drops consult"
+    );
+    assert!(
+        small_planner.tools.get("swarm_spawn").is_some(),
+        "planner seat carries the session-gated wave tool"
+    );
+    // A Big profile's seat agents are the same object — no duplicate agent.
+    let big_managed = pool.agents.get("local").unwrap();
+    assert!(Arc::ptr_eq(&big_managed.agent, &big_managed.planner_agent));
+}
+
+#[derive(Debug)]
+struct NamedStubTool(&'static str);
+
+#[async_trait::async_trait]
+impl tools::Tool for NamedStubTool {
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn schema(&self) -> tools::ToolSchema {
+        tools::ToolSchema::new(self.0, "stub", serde_json::json!({ "type": "object" }))
+    }
+
+    async fn execute(
+        &self,
+        _ctx: tools::ToolContext,
+        _params: serde_json::Value,
+    ) -> shared::error::Result<shared::types::ToolResult> {
+        unreachable!("surface construction never executes tools")
+    }
 }
 
 struct TestProvider {
@@ -487,7 +562,7 @@ impl LLMProvider for TestProvider {
     }
 }
 
-async fn saved_profile_pool(models: &[(&str, &str)]) -> AgentPool {
+async fn saved_profile_pool(models: &[(&str, &str)]) -> TestPool {
     let workspace = new_temp_test_workspace("oxagent-agent-fleet-test");
 
     let mut config = config::Config::default();
@@ -515,7 +590,7 @@ async fn saved_profile_pool(models: &[(&str, &str)]) -> AgentPool {
         })
         .collect();
 
-    AgentPool {
+    let pool = AgentPool {
         agents: Arc::new(agents),
         default_agent: Some(models[0].0.to_string()),
         routing_enabled: true,
@@ -530,6 +605,10 @@ async fn saved_profile_pool(models: &[(&str, &str)]) -> AgentPool {
         pin_shadow_decision: None,
         base_config: Arc::new(config::Config::default()),
         pinned_memory: Arc::clone(&memory),
+    };
+    TestPool {
+        pool,
+        _workspace: workspace,
     }
 }
 
@@ -553,6 +632,15 @@ fn the_context_meter_prefers_the_profile_that_served_the_run() {
         "no run yet: the pin's resolution is the only answer available"
     );
     assert_eq!(AgentPool::meter_target(None, None), None);
+}
+
+#[tokio::test]
+async fn saved_profile_workspace_outlives_its_open_database() {
+    let pool = saved_profile_pool(&[("worker", "small-model")]).await;
+    let workspace = pool.agents["worker"].runtime_config.agent.workspace.clone();
+    assert!(workspace.join("memory.db").is_file());
+    drop(pool);
+    assert!(!workspace.exists());
 }
 
 #[tokio::test]
@@ -916,6 +1004,17 @@ async fn managed_for_provider(
             .register_builtins(&runtime.tools)
             .build(),
     );
+    let agent = Arc::new(
+        Agent::new_with_catalog(
+            Arc::clone(&runtime),
+            Arc::clone(&provider),
+            Arc::clone(&memory),
+            (*tool_catalog).clone(),
+            None,
+        )
+        .await
+        .unwrap(),
+    );
     ManagedAgent {
         shadow_decision: None,
         name: name.to_string(),
@@ -931,17 +1030,8 @@ async fn managed_for_provider(
         runtime_config: Arc::clone(&runtime),
         memory: Arc::clone(&memory),
         tool_catalog: Arc::clone(&tool_catalog),
-        agent: Arc::new(
-            Agent::new_with_catalog(
-                runtime,
-                Arc::clone(&provider),
-                Arc::clone(&memory),
-                (*tool_catalog).clone(),
-                None,
-            )
-            .await
-            .unwrap(),
-        ),
+        agent: Arc::clone(&agent),
+        planner_agent: agent,
         provider,
         request_count: Arc::new(AtomicU64::new(0)),
     }
@@ -1428,6 +1518,17 @@ async fn route_score_prefers_vision_capable_agent_for_image_turns() {
                 .register_builtins(&runtime.tools)
                 .build(),
         );
+        let agent = Arc::new(
+            Agent::new_with_catalog(
+                Arc::clone(&runtime),
+                Arc::clone(&provider),
+                Arc::clone(&memory),
+                (*tool_catalog).clone(),
+                None,
+            )
+            .await
+            .unwrap(),
+        );
         ManagedAgent {
             shadow_decision: None,
             name: model.to_string(),
@@ -1444,11 +1545,8 @@ async fn route_score_prefers_vision_capable_agent_for_image_turns() {
             memory: Arc::clone(&memory),
             tool_catalog: Arc::clone(&tool_catalog),
             provider: Arc::clone(&provider),
-            agent: Arc::new(
-                Agent::new_with_catalog(runtime, provider, memory, (*tool_catalog).clone(), None)
-                    .await
-                    .unwrap(),
-            ),
+            agent: Arc::clone(&agent),
+            planner_agent: agent,
             request_count: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -2552,4 +2650,313 @@ async fn a_benchmark_cell_publishes_its_activity_on_the_fleet_sink() {
     assert!(history
         .iter()
         .any(|message| message.id == Some(message_id) && message.role == MessageRole::Assistant));
+}
+
+#[test]
+fn eligible_dispatch_trips_only_the_selected_profile() {
+    let selected = uuid::Uuid::new_v4().to_string();
+    let breaker = shared::failover::global();
+    let error = shared::Error::Llm("HTTP error: 429: usage_limit_exceeded".into());
+    record_dispatch_failure(&error, &selected, fallback_eligible(&error));
+    let now = chrono::Utc::now();
+    assert!(breaker.is_tripped(&selected, now));
+    assert!(breaker.is_quota_parked(&selected, now));
+}
+
+struct FailingTestProvider {
+    model: String,
+    message: String,
+}
+
+#[async_trait::async_trait]
+impl LLMProvider for FailingTestProvider {
+    async fn chat_stream(
+        &self,
+        _messages: &[ChatMessage],
+        _tools: &[ToolSchema],
+    ) -> Result<Pin<Box<dyn futures::Stream<Item = Result<ChatChunk>> + Send>>> {
+        Err(Error::Llm(self.message.clone()))
+    }
+
+    async fn chat(&self, _messages: &[ChatMessage], _tools: &[ToolSchema]) -> Result<ChatResponse> {
+        Err(Error::Llm(self.message.clone()))
+    }
+
+    fn model(&self) -> &str {
+        &self.model
+    }
+
+    fn provider_name(&self) -> &str {
+        "failing-test-provider"
+    }
+
+    fn provider_type(&self) -> ProviderType {
+        ProviderType::Local
+    }
+
+    async fn health_check(&self) -> bool {
+        true
+    }
+
+    fn with_temperature(&self, _temperature: f32) -> Arc<dyn LLMProvider> {
+        Arc::new(FailingTestProvider {
+            model: self.model.clone(),
+            message: self.message.clone(),
+        }) as Arc<dyn LLMProvider>
+    }
+
+    fn with_reasoning_effort(&self, _effort: shared::ReasoningEffort) -> Arc<dyn LLMProvider> {
+        Arc::new(FailingTestProvider {
+            model: self.model.clone(),
+            message: self.message.clone(),
+        }) as Arc<dyn LLMProvider>
+    }
+}
+
+fn successful_test_response(content: &str) -> ChatResponse {
+    ChatResponse {
+        content: content.to_string(),
+        reasoning_content: None,
+        tool_calls: None,
+        finish_reason: Some("stop".to_string()),
+        usage: Default::default(),
+    }
+}
+
+fn consult_test_pool(
+    memory: Arc<Store>,
+    agents: HashMap<String, ManagedAgent>,
+    default_agent: String,
+) -> AgentPool {
+    AgentPool {
+        agents: Arc::new(agents),
+        default_agent: Some(default_agent),
+        routing_enabled: true,
+        prefer_local: true,
+        health_cache: Arc::new(Mutex::new(HashMap::new())),
+        pinned_agents: Arc::new(StdMutex::new(HashMap::new())),
+        pin_catalog: Arc::new(
+            tools::ToolCatalogBuilder::new()
+                .register_builtins(&config::Config::default().tools)
+                .build(),
+        ),
+        pin_shadow_decision: None,
+        base_config: Arc::new(config::Config::default()),
+        pinned_memory: memory,
+    }
+}
+
+#[tokio::test]
+async fn consult_failure_uses_only_requested_target_and_never_walks_configured_fallbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = persistent_store(dir.path()).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let requested_name = format!("consult-requested-{suffix}");
+    let inside_name = format!("consult-inside-{suffix}");
+    let outside_name = format!("consult-outside-{suffix}");
+
+    let requested_provider: Arc<dyn LLMProvider> = Arc::new(FailingTestProvider {
+        model: "requested-model".to_string(),
+        message: "HTTP error: 503 service unavailable".to_string(),
+    });
+    let requested = managed_for_provider(
+        &requested_name,
+        requested_provider,
+        Arc::clone(&memory),
+        vec![inside_name.clone(), outside_name.clone()],
+    )
+    .await;
+    let requested_requests = Arc::clone(&requested.request_count);
+
+    let inside_provider: Arc<dyn LLMProvider> = Arc::new(TestProvider {
+        model: "inside-model".to_string(),
+        provider_type: ProviderType::Local,
+        responses: Mutex::new(VecDeque::from([successful_test_response("inside answer")])),
+    });
+    let inside = managed_for_provider(
+        &inside_name,
+        inside_provider,
+        Arc::clone(&memory),
+        Vec::new(),
+    )
+    .await;
+    let inside_requests = Arc::clone(&inside.request_count);
+
+    let outside_provider: Arc<dyn LLMProvider> = Arc::new(TestProvider {
+        model: "outside-model".to_string(),
+        provider_type: ProviderType::Local,
+        responses: Mutex::new(VecDeque::from([successful_test_response("outside answer")])),
+    });
+    let outside = managed_for_provider(
+        &outside_name,
+        outside_provider,
+        Arc::clone(&memory),
+        Vec::new(),
+    )
+    .await;
+    let outside_requests = Arc::clone(&outside.request_count);
+
+    let pool = consult_test_pool(
+        Arc::clone(&memory),
+        HashMap::from([
+            (requested_name.clone(), requested),
+            (inside_name.clone(), inside),
+            (outside_name.clone(), outside),
+        ]),
+        requested_name.clone(),
+    );
+    let session = format!("consult-session-{suffix}");
+    memory
+        .create_session(session.clone(), SessionMetadata::new())
+        .await
+        .unwrap();
+
+    let outcome = pool
+        .run_to_trajectory_consult(
+            session,
+            "should I retry?",
+            "consult",
+            None,
+            Some(&requested_name),
+            &[],
+            &shared::command_policy::CommandPolicy::default(),
+            shared::command_policy::NetworkPolicy::default(),
+            config::ApprovalPolicy::Unattended,
+            None,
+            TEST_BUILTIN_TOOLS,
+            crate::activity::ActivityEmitter::none(),
+            None,
+            None,
+        )
+        .await;
+
+    let error = outcome.expect_err("the requested provider fails");
+    assert!(error.to_string().contains("503"), "{error}");
+    assert_eq!(requested_requests.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        inside_requests.load(Ordering::Relaxed),
+        0,
+        "an approved fallback is walked by the consult broker, not this dispatch"
+    );
+    assert_eq!(
+        outside_requests.load(Ordering::Relaxed),
+        0,
+        "a configured fallback outside the approved roster must never be called"
+    );
+    let breaker = shared::failover::global();
+    let now = chrono::Utc::now();
+    let (_, demoted) = breaker.order(&[
+        requested_name.clone(),
+        inside_name.clone(),
+        outside_name.clone(),
+    ]);
+    assert_eq!(demoted, vec![requested_name.clone()]);
+    assert!(breaker.is_tripped(&requested_name, now));
+    assert!(!breaker.is_tripped(&inside_name, now));
+    assert!(!breaker.is_tripped(&outside_name, now));
+}
+
+#[tokio::test]
+async fn consult_success_returns_the_actual_profile_without_stamping_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = persistent_store(dir.path()).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let requested_name = format!("consult-success-{suffix}");
+    let inside_name = format!("consult-success-inside-{suffix}");
+    let outside_name = format!("consult-success-outside-{suffix}");
+
+    let requested_provider: Arc<dyn LLMProvider> = Arc::new(TestProvider {
+        model: "requested-success-model".to_string(),
+        provider_type: ProviderType::Local,
+        responses: Mutex::new(VecDeque::from([successful_test_response(
+            "requested answer",
+        )])),
+    });
+    let requested = managed_for_provider(
+        &requested_name,
+        requested_provider,
+        Arc::clone(&memory),
+        vec![inside_name.clone(), outside_name.clone()],
+    )
+    .await;
+    let requested_requests = Arc::clone(&requested.request_count);
+
+    let inside_provider: Arc<dyn LLMProvider> = Arc::new(TestProvider {
+        model: "inside-success-model".to_string(),
+        provider_type: ProviderType::Local,
+        responses: Mutex::new(VecDeque::from([successful_test_response("inside answer")])),
+    });
+    let inside = managed_for_provider(
+        &inside_name,
+        inside_provider,
+        Arc::clone(&memory),
+        Vec::new(),
+    )
+    .await;
+    let inside_requests = Arc::clone(&inside.request_count);
+
+    let outside_provider: Arc<dyn LLMProvider> = Arc::new(TestProvider {
+        model: "outside-success-model".to_string(),
+        provider_type: ProviderType::Local,
+        responses: Mutex::new(VecDeque::from([successful_test_response("outside answer")])),
+    });
+    let outside = managed_for_provider(
+        &outside_name,
+        outside_provider,
+        Arc::clone(&memory),
+        Vec::new(),
+    )
+    .await;
+    let outside_requests = Arc::clone(&outside.request_count);
+
+    let pool = consult_test_pool(
+        Arc::clone(&memory),
+        HashMap::from([
+            (requested_name.clone(), requested),
+            (inside_name.clone(), inside),
+            (outside_name.clone(), outside),
+        ]),
+        requested_name.clone(),
+    );
+    let session = format!("consult-success-session-{suffix}");
+    memory
+        .create_session(session.clone(), SessionMetadata::new())
+        .await
+        .unwrap();
+
+    let (selected, trajectory) = pool
+        .run_to_trajectory_consult(
+            session,
+            "what should I do?",
+            "consult",
+            None,
+            Some(&requested_name),
+            &[],
+            &shared::command_policy::CommandPolicy::default(),
+            shared::command_policy::NetworkPolicy::default(),
+            config::ApprovalPolicy::Unattended,
+            None,
+            TEST_BUILTIN_TOOLS,
+            crate::activity::ActivityEmitter::none(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(selected, requested_name);
+    assert_eq!(trajectory.status, "completed");
+    assert_eq!(
+        trajectory.final_response.as_deref(),
+        Some("requested answer")
+    );
+    assert_eq!(requested_requests.load(Ordering::Relaxed), 1);
+    assert_eq!(inside_requests.load(Ordering::Relaxed), 0);
+    assert_eq!(outside_requests.load(Ordering::Relaxed), 0);
+    let breaker = shared::failover::global();
+    let (_, promoted) = breaker.promote_recent_success(&[requested_name]);
+    assert_eq!(
+        promoted, None,
+        "the consult broker records completed success once from the returned result"
+    );
 }

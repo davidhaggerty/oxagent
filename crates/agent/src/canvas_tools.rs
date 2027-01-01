@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use memory::Store;
 use serde_json::json;
 use shared::canvas::{
-    canvas_artifact_dir, validate_canvas_url, CanvasTabInput, CanvasUpdateEvent,
-    CANVAS_KIND_BROWSER, CANVAS_KIND_FILE, CANVAS_KIND_HTML, CANVAS_KIND_IMAGE,
+    canvas_artifact_dir, default_browser_title, validate_canvas_url, CanvasTabInput,
+    CanvasUpdateEvent, CANVAS_KIND_BROWSER, CANVAS_KIND_FILE, CANVAS_KIND_HTML, CANVAS_KIND_IMAGE,
     CANVAS_KIND_MARKDOWN, CANVAS_KIND_PDF, CANVAS_MAX_ARTIFACT_BYTES, CANVAS_SOURCE_AGENT,
 };
 use shared::error::{Error, Result};
@@ -49,12 +49,15 @@ impl CanvasTool {
         Self { store, config }
     }
 
-    /// `show_url` — policy-checked browser tab.
+    /// `show_url` — policy-checked browser tab. With `tab_id` the named browser
+    /// tab is repointed in place; without it an existing browser tab already at
+    /// that URL is reused instead of forking a duplicate row.
     async fn show_url(
         &self,
         ctx: &ToolContext,
         url: Option<&str>,
         title: Option<String>,
+        tab_id: Option<&str>,
     ) -> Result<ToolResult> {
         let Some(raw_url) = url.map(str::trim).filter(|value| !value.is_empty()) else {
             return Err(Error::Tool(
@@ -67,23 +70,91 @@ impl CanvasTool {
         let parsed = url::Url::parse(&normalized).map_err(|error| {
             Error::Tool(format!("canvas URL re-parse failed unexpectedly: {error}"))
         })?;
-        let default_title = match parsed.port() {
-            Some(port) => format!("{}:{port}", parsed.host_str().unwrap_or("browser")),
-            None => parsed.host_str().unwrap_or("browser").to_string(),
-        };
+        let message = format!("Browser tab open: {normalized}");
+
+        if let Some(named) = tab_id.map(str::trim).filter(|value| !value.is_empty()) {
+            return self
+                .navigate_browser_tab(ctx, named, &normalized, title, &message)
+                .await;
+        }
+        let existing = self
+            .store
+            .list_canvas_tabs(&ctx.session_id)
+            .await?
+            .into_iter()
+            .find(|tab| {
+                tab.kind == CANVAS_KIND_BROWSER && tab.url.as_deref() == Some(normalized.as_str())
+            });
+        if let Some(existing) = existing {
+            let tab = match title.filter(|value| value != &existing.title) {
+                Some(title) => self
+                    .store
+                    .update_canvas_tab(
+                        &ctx.session_id,
+                        &existing.id,
+                        CanvasTabInput {
+                            kind: CANVAS_KIND_BROWSER.to_string(),
+                            title,
+                            url: existing.url.clone(),
+                            content_path: existing.content_path.clone(),
+                            source: existing.source.clone(),
+                        },
+                    )
+                    .await?
+                    .unwrap_or(existing),
+                None => existing,
+            };
+            return Ok(self.opened_result(&tab, &message));
+        }
         let tab = self
             .create_tab(
                 ctx,
                 CanvasTabInput {
                     kind: CANVAS_KIND_BROWSER.to_string(),
-                    title: title.unwrap_or(default_title),
+                    title: title.unwrap_or_else(|| default_browser_title(&parsed)),
                     url: Some(normalized.clone()),
                     content_path: None,
                     source: CANVAS_SOURCE_AGENT.to_string(),
                 },
             )
             .await?;
-        Ok(self.opened_result(&tab, &format!("Browser tab open: {normalized}")))
+        Ok(self.opened_result(&tab, &message))
+    }
+
+    /// Repoint an existing browser tab in place (the agent's `show_url` +
+    /// `tab_id`): same URL policy as a fresh push, artifact tabs refused.
+    async fn navigate_browser_tab(
+        &self,
+        ctx: &ToolContext,
+        tab_id: &str,
+        normalized: &str,
+        title: Option<String>,
+        message: &str,
+    ) -> Result<ToolResult> {
+        let Some(existing) = self.store.get_canvas_tab(&ctx.session_id, tab_id).await? else {
+            return Err(Error::Tool(format!("canvas tab '{tab_id}' is not open")));
+        };
+        if existing.kind != CANVAS_KIND_BROWSER {
+            return Err(Error::Tool(
+                "show_url with tab_id repoints an existing browser tab only".to_string(),
+            ));
+        }
+        let tab = self
+            .store
+            .update_canvas_tab(
+                &ctx.session_id,
+                tab_id,
+                CanvasTabInput {
+                    kind: CANVAS_KIND_BROWSER.to_string(),
+                    title: title.unwrap_or_else(|| existing.title.clone()),
+                    url: Some(normalized.to_string()),
+                    content_path: None,
+                    source: existing.source.clone(),
+                },
+            )
+            .await?
+            .ok_or_else(|| Error::Tool(format!("canvas tab '{tab_id}' is not open")))?;
+        Ok(self.opened_result(&tab, message))
     }
 
     /// `show_html` — cap-checked document, written into the canvas dir and
@@ -359,7 +430,7 @@ impl CanvasTool {
     }
 
     fn opened_result(&self, tab: &shared::canvas::CanvasTab, message: &str) -> ToolResult {
-        let operator_note = "Shown in the Canvas panel";
+        let operator_note = "Opened in the Canvas panel";
         ToolResult {
             tool_name: self.name().to_string(),
             output: format!(
@@ -494,19 +565,19 @@ impl Tool for CanvasTool {
     fn schema(&self) -> ToolSchema {
         ToolSchema::new(
             self.name(),
-            "Open a surface in the operator's Canvas panel so they can see it live. The desktop \
-             canvas is operator-opened and may already sit on a loopback URL WAITING for a server — \
-             when the operator wants a live view, start the server yourself (background \
-             `process_exec`, bind 127.0.0.1, convention port 4173) and say the URL in chat. Use \
-             when the user should SEE something you built or found: `show_url` points a browser \
-             pane at a local dev server you started (e.g. after scaffolding a web app); \
-             `show_html` renders a complete HTML document you generated (a report, a diagram, a \
-             mock) as its own page — inline script and `https://` library imports both load, so \
-             it does not need its libraries inlined; `show_file` displays a workspace file \
-             (markdown report, image, PDF). Also `list` (open tabs) and `close` (one tab by id \
-             — never close a tab right \
-             after publishing it; surfaces are the operator's view, and `show_url` with `tab_id` \
-             navigates an existing pane in place instead). Titles are short tab labels.",
+            "Open a surface in the operator's Canvas panel so they can see it live. A desktop \
+             `show_*` opens/focuses the Canvas panel on the new tab; the operator can close it. \
+             When the operator wants a live view, start the server yourself (background \
+             `process_exec`, bind 127.0.0.1, convention port 4173) and call `show_url` — do not \
+             paste the URL in chat. Use when the user should SEE something you built or found: \
+             `show_url` points a browser pane at a local dev server you started (e.g. after \
+             scaffolding a web app); an open browser tab already at that URL is reused, and \
+             `tab_id` repoints one browser tab in place. `show_html` renders a complete HTML \
+             document you generated (a report, a diagram, a mock) as its own page — inline script \
+             and `https://` library imports both load, so it does not need its libraries inlined; \
+             `show_file` displays a workspace file (markdown report, image, PDF). Also `list` \
+             (open tabs) and `close` (one tab by id — never close a tab right after publishing \
+             it; surfaces are the operator's view). Titles are short tab labels.",
             json!({
                 "type": "object",
                 "properties": {
@@ -529,7 +600,7 @@ impl Tool for CanvasTool {
                     },
                     "tab_id": {
                         "type": "string",
-                        "description": "close only: the tab to close (required)."
+                        "description": "show_url and close: an open canvas tab id. show_url repoints that browser tab in place; close requires it."
                     },
                     "force": {
                         "type": "boolean",
@@ -566,7 +637,15 @@ impl Tool for CanvasTool {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         match action {
-            "show_url" => self.show_url(&ctx, param_str(&params, "url"), title).await,
+            "show_url" => {
+                self.show_url(
+                    &ctx,
+                    param_str(&params, "url"),
+                    title,
+                    param_str(&params, "tab_id"),
+                )
+                .await
+            }
             "show_html" => self.show_html(&ctx, param_str(&params, "html"), title).await,
             "show_file" => self.show_file(&ctx, param_str(&params, "path"), title).await,
             "close" => self.close(&ctx, param_str(&params, "tab_id"), force).await,
@@ -720,6 +799,110 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("http/https"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn show_url_reuses_a_tab_already_at_the_url_and_repoints_a_named_one() {
+        let (_dir, tool, ctx) = seeded_tool(&[]).await;
+        let first = tool
+            .execute(
+                ctx.clone(),
+                json!({"action": "show_url", "url": "http://127.0.0.1:4173/oxagent"}),
+            )
+            .await
+            .unwrap();
+        let event = update_event(&first);
+        let first_id = event.tab_id.clone().expect("tab id");
+        assert_eq!(event.title.as_deref(), Some("127.0.0.1:4173/oxagent"));
+        assert!(
+            first.output.contains("Opened in the Canvas panel"),
+            "{}",
+            first.output
+        );
+
+        // The same URL again focuses the open tab instead of forking a row.
+        let again = tool
+            .execute(
+                ctx.clone(),
+                json!({"action": "show_url", "url": "http://127.0.0.1:4173/oxagent", "title": "Site"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            update_event(&again).tab_id.as_deref(),
+            Some(first_id.as_str())
+        );
+        let tabs = tool
+            .store
+            .list_canvas_tabs(&"s1".to_string())
+            .await
+            .unwrap();
+        assert_eq!(tabs.len(), 1, "one tab per URL");
+
+        // tab_id repoints that browser tab in place instead of adding one.
+        let navigated = tool
+            .execute(
+                ctx.clone(),
+                json!({
+                    "action": "show_url",
+                    "url": "http://127.0.0.1:4173/other",
+                    "tab_id": first_id
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            update_event(&navigated).tab_id.as_deref(),
+            Some(first_id.as_str())
+        );
+        let tabs = tool
+            .store
+            .list_canvas_tabs(&"s1".to_string())
+            .await
+            .unwrap();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].url.as_deref(), Some("http://127.0.0.1:4173/other"));
+
+        // An artifact tab cannot be navigated as a URL pane; unknown ids error.
+        tool.execute(
+            ctx.clone(),
+            json!({"action": "show_html", "html": "<p>x</p>"}),
+        )
+        .await
+        .unwrap();
+        let artifact_id = tool
+            .store
+            .list_canvas_tabs(&"s1".to_string())
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|tab| tab.kind == CANVAS_KIND_HTML)
+            .map(|tab| tab.id)
+            .expect("html tab");
+        let err = tool
+            .execute(
+                ctx.clone(),
+                json!({
+                    "action": "show_url",
+                    "url": "http://127.0.0.1:4173/x",
+                    "tab_id": artifact_id
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("browser tab"), "{err}");
+        let err = tool
+            .execute(
+                ctx.clone(),
+                json!({
+                    "action": "show_url",
+                    "url": "http://127.0.0.1:4173/x",
+                    "tab_id": "nope"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not open"), "{err}");
     }
 
     #[tokio::test]

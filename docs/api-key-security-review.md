@@ -52,8 +52,7 @@ on every API call, because that is what an API key is for.
   `grep`, `glob` and `view_image` run inside the gateway process, so the sandbox's read
   grants do not apply to them. Their only boundary is the masked set — the config dir,
   `~/.oxagent`, `~/.oxmark` — so a path outside it, `~/.ssh/id_rsa` included, is
-  readable with no approval stop under every approval policy. This is the industry norm
-  (Claude Code and the peers in the table below work the same way) and it is a
+  readable with no approval stop under every approval policy. This is a
   deliberate choice: a read model stricter than the field's would have to be
   re-explained through every skill, workflow and benchmark. What it means in practice:
   treat the machine's other credentials as reachable by a prompt-injected run, and keep
@@ -88,7 +87,6 @@ on every API call, because that is what an API key is for.
 |---|---|---|---|
 | **OxAgent** | 0600 `secrets.json` (file store) | Yes — `keyring:` opt-in | Keys never in config files or DB; metadata-only status path; scrubbed child env |
 | An OpenAI-hosted agent CLI | plaintext JSON auth file in the home directory | MCP OAuth tokens only | An env var avoids the file; community guidance treats the file as password material |
-| An Anthropic agent CLI | macOS: OS Keychain; other OS: 0600 plaintext JSON in a home dotfile | Yes (macOS default) | Any user-level process can read a macOS keychain entry via the `security` CLI |
 | A terminal pair-programming tool | `.env` plaintext (home dir, git root, or cwd) | No | Docs recommend the `.env` file; a repo-root `.env` risks accidental commit (must be gitignored) |
 | A VS Code agent extension | VS Code `SecretStorage` → OS keychain (Electron safeStorage) | Yes (default) | Best-in-class at rest; tied to the editor profile, doesn't persist in web editors |
 | A local agent platform | OS keyring via the Rust `keyring` crate | Yes (default) | Falls back to plaintext YAML in the config dir when the keyring is unavailable/disabled; same crate family OxAgent uses |
@@ -96,8 +94,8 @@ on every API call, because that is what an API key is for.
 | **OpenHands** (All Hands AI) | UI settings storage (local config/DB, plaintext) | No | Keys managed in the Settings UI |
 
 Reading of the field: the spread is wide. Plaintext-in-config remains the most common
-shape; keychain-by-default is practiced by the editor-extension and keyring-crate camps
-(macOS only for the Anthropic CLI). OxAgent's design — 0600 file default that survives
+shape; keychain-by-default is practiced by the editor-extension and keyring-crate camps.
+OxAgent's design — 0600 file default that survives
 rebuilds without OS prompts, keyring opt-in, env escape hatch, keys kept out of config
 files and the database entirely — sits at the careful end of the distribution, closest
 to the keyring-crate model with stronger metadata hygiene.

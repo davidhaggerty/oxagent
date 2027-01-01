@@ -7,7 +7,7 @@ mod validation_ladder;
 fn test_default_config() {
     let config = Config::default();
     assert_eq!(config.gateway.port, 18789);
-    assert_eq!(config.agent.max_iterations, 200);
+    assert_eq!(config.agent.max_iterations, 1234);
     assert_eq!(config.agent.loop_config.max_turns, 200);
     assert_eq!(
         config.agent.loop_config.max_turn_seconds,
@@ -74,7 +74,7 @@ fn compaction_force_ratio_defaults_round_trips_and_validates() {
 
     // Bounds: 0..=1 — 0 disables the tier, >1 is rejected.
     let mut config = Config::default();
-    config.agent.workspace = std::path::PathBuf::from("/tmp/force-ratio");
+    config.agent.workspace = std::env::temp_dir().join("force-ratio");
     config.agent.loop_config.compaction_force_ratio = 0.0;
     assert!(config.validate().is_ok());
     config.agent.loop_config.compaction_force_ratio = 1.5;
@@ -238,8 +238,20 @@ fn shipped_oxagent_toml_parses_and_validates() {
         .join("..")
         .join("..")
         .join("oxagent.toml");
-    let config = Config::load_from_path(&path)
-        .expect("shipped oxmark.toml must parse and validate against the current schema");
+    let shipped_workspace = PathBuf::from("/tmp/oxmark/workspace");
+    let content = std::fs::read_to_string(&path).expect("shipped oxagent.toml must be readable");
+    let config: Config = toml::from_str(&content)
+        .expect("shipped oxagent.toml must parse against the current schema");
+    assert_eq!(config.agent.workspace, shipped_workspace);
+    #[cfg(windows)]
+    let config = {
+        let mut config = config;
+        config.agent.workspace = std::env::temp_dir();
+        config
+    };
+    config
+        .validate()
+        .expect("shipped oxagent.toml must validate against the current schema");
     // Spot-check a few fields that this change touched, so the example
     // stays aligned with the code defaults.
     assert_eq!(config.agent.loop_config.max_turns, 200);
@@ -317,6 +329,62 @@ async fn retired_self_improvement_section_is_tolerated_on_load_without_rewrite()
 fn unknown_config_sections_still_fail_after_retired_section_migration() {
     let content = format!("{}\n[bogus]\nvalue = true\n", minimal_valid_config_toml());
     assert!(parse_config_content(&content, Path::new("/tmp/test-config.toml")).is_err());
+}
+
+#[tokio::test]
+async fn retired_transport_keys_boot_and_migrate_without_becoming_a_wire() {
+    // A config written before the messages transport retired: the retired wire
+    // value, the retired thinking style and the now-unused loop switch. The
+    // boot tolerates all three and validates the rest; the transport resolves
+    // to `disabled` (which refuses use) and `config migrate` parks the retired
+    // values under `[legacy]` without promoting any of them back to a wire.
+    let mut document: toml_edit::DocumentMut = toml::to_string(&Config::default())
+        .unwrap()
+        .parse()
+        .unwrap();
+    document["agent"]["loop"]["cache_control_breakpoints"] = toml_edit::value(true);
+    let provider = &mut document["multi_agent"]["agents"]["local"]["provider"];
+    provider["api_mode"] = toml_edit::value("messages");
+    provider["thinking_style"] = toml_edit::value("messages_budget");
+    let content = document.to_string();
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, &content).unwrap();
+    let manager = ConfigManager::new(Some(&path)).await.unwrap();
+    let config = manager.get().await;
+    let live = &config.multi_agent.agents["local"].provider;
+    assert_eq!(live.api_mode, llm_providers::ApiMode::Disabled);
+    assert!(live.thinking_style.is_none());
+    // Tolerance is read-only: the operator's file is exactly as it was.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+
+    let receipt = crate::preflight::migrate_config(&path, false, false).unwrap();
+    let mut changed = receipt.changed_keys.clone();
+    changed.sort();
+    assert_eq!(
+        changed,
+        [
+            "agent.loop.cache_control_breakpoints",
+            "multi_agent.agents.local.provider.api_mode",
+            "multi_agent.agents.local.provider.thinking_style",
+        ]
+    );
+    let migrated: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let live_provider = &migrated["multi_agent"]["agents"]["local"]["provider"];
+    assert_eq!(live_provider["api_mode"].as_str(), Some("disabled"));
+    assert!(live_provider.get("thinking_style").is_none());
+    assert_eq!(
+        migrated["legacy"]["agent.loop.cache_control_breakpoints"].as_bool(),
+        Some(true)
+    );
+    assert_eq!(
+        migrated["legacy"]["multi_agent.agents.local.provider.api_mode"].as_str(),
+        Some("messages")
+    );
+    assert!(migrated["agent"]["loop"]
+        .get("cache_control_breakpoints")
+        .is_none());
 }
 
 #[test]
@@ -779,9 +847,9 @@ fn cost_defaults_resolve_the_built_in_catalog() {
     let config = Config::default();
     // The section is absent by default; resolution falls through to the
     // shared list-price catalog.
-    let pricing = config.cost.resolve("claude-sonnet-4-5").expect("catalog");
-    assert_eq!(pricing.input_per_mtok, 3.0);
-    assert_eq!(pricing.output_per_mtok, 15.0);
+    let pricing = config.cost.resolve("gpt-4.1").expect("catalog");
+    assert_eq!(pricing.input_per_mtok, 2.0);
+    assert_eq!(pricing.output_per_mtok, 8.0);
     // Unknown-to-both stays unknown — never a silent zero.
     assert!(config.cost.resolve("some-unlisted-model").is_none());
     assert!(config.cost.resolve("").is_none());
@@ -791,20 +859,20 @@ fn cost_defaults_resolve_the_built_in_catalog() {
 fn cost_override_wins_over_the_catalog() {
     let mut config = Config::default();
     config.cost.price_per_mtok.insert(
-        "claude-sonnet".to_string(),
+        "gpt-5".to_string(),
         PriceOverride {
             input: 1.0,
             cached_input: Some(0.10),
             output: 5.0,
         },
     );
-    let pricing = config.cost.resolve("claude-sonnet-4-5").expect("override");
+    let pricing = config.cost.resolve("gpt-5").expect("override");
     assert_eq!(pricing.input_per_mtok, 1.0);
     assert_eq!(pricing.output_per_mtok, 5.0);
     assert_eq!(pricing.cached_input_per_mtok, Some(0.10));
     // Other models still fall through to the catalog.
-    let untouched = config.cost.resolve("gpt-4.1").expect("catalog");
-    assert_eq!(untouched.input_per_mtok, 2.0);
+    let untouched = config.cost.resolve("gpt-4o").expect("catalog");
+    assert_eq!(untouched.input_per_mtok, 2.5);
 }
 
 #[test]
@@ -849,17 +917,14 @@ fn cost_exact_override_key_beats_prefix_match() {
 fn cost_pricing_is_case_insensitive_and_vendor_prefix_tolerant() {
     let mut config = Config::default();
     config.cost.price_per_mtok.insert(
-        "Claude-Sonnet".to_string(),
+        "GPT-4.1".to_string(),
         PriceOverride {
             input: 1.0,
             cached_input: None,
             output: 5.0,
         },
     );
-    let pricing = config
-        .cost
-        .resolve("anthropic/claude-sonnet-4-5")
-        .expect("tail");
+    let pricing = config.cost.resolve("openai/GPT-4.1-LATEST").expect("tail");
     assert_eq!(pricing.input_per_mtok, 1.0);
 }
 
@@ -1000,9 +1065,11 @@ fn swarm_default_workers_above_max_workers_is_rejected() {
 }
 
 #[test]
-fn swarm_max_workers_above_64_is_rejected() {
+fn swarm_max_workers_accepts_2048_and_rejects_more() {
     let mut config = Config::default();
-    config.swarm.max_workers = 128;
+    config.swarm.max_workers = 2048;
+    config.validate().unwrap();
+    config.swarm.max_workers = 2049;
     let err = config.validate().unwrap_err().to_string();
     assert!(err.contains("swarm.max_workers"), "unexpected: {}", err);
 }
@@ -1031,15 +1098,15 @@ fn swarm_child_iteration_cap_inherits_the_parent_by_default() {
 }
 
 #[test]
-fn swarm_max_waves_defaults_to_four_and_rejects_zero() {
+fn swarm_max_waves_defaults_to_64_and_rejects_zero() {
     let config = Config::default();
-    assert_eq!(config.swarm.max_waves, 4);
+    assert_eq!(config.swarm.max_waves, 64);
     assert!(config.validate().is_ok());
 
     // A config that omits the key gets the default.
     let parsed: Config =
         toml::from_str(&format!("{}\n\n[swarm]\n", minimal_valid_config_toml())).unwrap();
-    assert_eq!(parsed.swarm.max_waves, 4);
+    assert_eq!(parsed.swarm.max_waves, 64);
 
     // Zero is rejected — the budget must be a real ceiling.
     let mut config = Config::default();
@@ -1106,9 +1173,9 @@ fn swarm_default_approval_policy_defaults_to_workspace() {
 }
 
 #[test]
-fn consult_defaults_are_enabled_and_read_only() {
+fn consult_defaults_are_disabled_and_read_only() {
     let c = Config::default().consult;
-    assert!(c.enabled, "consult should default to enabled");
+    assert!(!c.enabled, "consult should default to disabled (opt-in)");
     assert_eq!(c.big_brain_access, crate::ConsultAccess::ReadOnly);
     assert!(c.big_brain_profile.is_none());
     // Bounded-by-default: every consult cap ships a safe default —
@@ -1186,6 +1253,18 @@ fn consult_partial_section_keeps_bounded_defaults() {
     assert_eq!(consult.max_iterations, Some(24));
     assert_eq!(consult.max_per_turn, Some(8));
     assert_eq!(consult.max_turn_seconds, Some(600));
+}
+
+/// An absent or partial `[consult]` section leaves the feature off; only an
+/// explicit `enabled = true` arms it.
+#[test]
+fn consult_enabled_is_opt_in() {
+    assert!(!Config::default().consult.enabled);
+    let absent: Config = toml::from_str(&minimal_valid_config_toml()).expect("parse");
+    assert!(!absent.consult.enabled);
+    let partial: crate::ConsultConfig =
+        toml::from_str("big_brain_access = \"read_only\"\n").unwrap();
+    assert!(!partial.enabled);
 }
 
 /// Explicit values are still validated (> 0) regardless of the new
@@ -1299,8 +1378,10 @@ bogus_field = 42
 
 /// Minimal TOML that parses + validates as a Config, with no feature
 /// sections.
-fn minimal_valid_config_toml() -> &'static str {
-    r#"
+fn minimal_valid_config_toml() -> String {
+    let workspace = std::env::temp_dir().to_string_lossy().into_owned();
+    format!(
+        r#"
 [gateway]
 port = 18789
 bind = "127.0.0.1"
@@ -1310,7 +1391,7 @@ token = "x"
 
 [agent]
 model = "auto"
-workspace = "/tmp"
+workspace = '{workspace}'
 memory_path = "memory.db"
 max_iterations = 10
 temperature = 0.7
@@ -1327,6 +1408,7 @@ sandbox_mode = "non-main"
 approval_policy = "prompt"
 approved_command_prefixes = []
 "#
+    )
 }
 
 #[test]
@@ -1383,11 +1465,19 @@ fn additional_workspaces_rejects_relative_root_and_overcap_entries() {
     assert!(err.to_string().contains("non-empty absolute"), "{err}");
 
     // The filesystem root would make the whole disk writable.
-    let err = normalize_additional_workspaces(&["/".to_string()], &[]).unwrap_err();
+    let temp = std::env::temp_dir();
+    let root = temp
+        .ancestors()
+        .last()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let err = normalize_additional_workspaces(&[root], &[]).unwrap_err();
     assert!(err.to_string().contains("filesystem root"), "{err}");
 
     // Traversal in the declared root.
-    let err = normalize_additional_workspaces(&["/tmp/../etc".to_string()], &[]).unwrap_err();
+    let traversal = temp.join("../etc").to_string_lossy().into_owned();
+    let err = normalize_additional_workspaces(&[traversal], &[]).unwrap_err();
     assert!(err.to_string().contains("'.."), "{err}");
 
     // Over the cap.
@@ -1396,6 +1486,27 @@ fn additional_workspaces_rejects_relative_root_and_overcap_entries() {
         .collect();
     let err = normalize_additional_workspaces(&entries, &[]).unwrap_err();
     assert!(err.to_string().contains("at most 8"), "{err}");
+}
+
+#[test]
+fn declared_roots_reject_missing_masks_below_resolved_ancestors() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("state");
+    std::fs::create_dir(&parent).unwrap();
+    #[cfg(unix)]
+    let parent = {
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&parent, &alias).unwrap();
+        alias
+    };
+    let mask = parent.join("not-created");
+    let child = mask.join("cell").to_string_lossy().into_owned();
+    let masks = [mask];
+    for entry in [child, parent.to_string_lossy().into_owned()] {
+        let entries = [entry];
+        assert!(normalize_additional_workspaces(&entries, &masks).is_err());
+        assert!(normalize_sandbox_read_roots(&entries, &masks).is_err());
+    }
 }
 
 #[test]
@@ -1664,7 +1775,9 @@ fn sandbox_read_roots_validate_like_write_roots() {
     let inside_mask = masked.path().join("sdk").to_string_lossy().into_owned();
 
     // Absolute, non-masked entries canonicalize and dedup.
-    let roots = normalize_sandbox_read_roots(&["/Applications/Xcode.app".into()], &masks)
+    let sdk = tempfile::tempdir().unwrap();
+    let sdk_root = sdk.path().to_string_lossy().into_owned();
+    let roots = normalize_sandbox_read_roots(std::slice::from_ref(&sdk_root), &masks)
         .expect("a plain absolute root validates");
     assert_eq!(roots.len(), 1);
 
@@ -1678,7 +1791,8 @@ fn sandbox_read_roots_validate_like_write_roots() {
         "{relative}"
     );
 
-    let dotted = normalize_sandbox_read_roots(&["/opt/../opt/sdk".into()], &masks)
+    let traversal = sdk.path().join("../sdk").to_string_lossy().into_owned();
+    let dotted = normalize_sandbox_read_roots(&[traversal], &masks)
         .unwrap_err()
         .to_string();
     assert!(dotted.contains("cannot contain '..'"), "{dotted}");
@@ -1695,7 +1809,7 @@ fn sandbox_read_roots_validate_like_write_roots() {
     // rides SecurityConfig into the resolved accessor.
     let mut config = super::Config::default();
     assert!(config.security.sandbox_read_roots.is_empty());
-    config.security.sandbox_read_roots = vec!["/Applications/Xcode.app".to_string()];
+    config.security.sandbox_read_roots = vec![sdk_root];
     config.validate().expect("a declared read root validates");
     assert_eq!(
         config.security.resolved_sandbox_read_roots().len(),
@@ -1709,7 +1823,7 @@ fn sandbox_read_roots_validate_like_write_roots() {
 #[test]
 fn mcp_disabled_by_default() {
     // MCP spawns external subprocesses at generation build, so it must
-    // default off, unlike the swarm/consult sections.
+    // default off, unlike the swarm section.
     let config = Config::default();
     assert!(!config.mcp.enabled, "MCP must default to disabled");
     assert!(config.mcp.servers.is_empty());
@@ -1717,7 +1831,7 @@ fn mcp_disabled_by_default() {
 
 #[test]
 fn mcp_missing_section_is_valid_and_disabled() {
-    let config: Config = toml::from_str(minimal_valid_config_toml()).expect("parse");
+    let config: Config = toml::from_str(&minimal_valid_config_toml()).expect("parse");
     assert!(!config.mcp.enabled);
     assert!(config.validate().is_ok());
 }
@@ -1894,6 +2008,32 @@ fn leaked_markup_recovery_is_tolerated_and_the_registry_names_the_replacement() 
         "{}",
         entry.note
     );
+    assert!(entry.moves_to.is_none(), "no mechanical rename exists");
+}
+
+/// Image-turn tools are not a config-file knob any more: an old
+/// `[agent] allow_tools_on_image_turns = false` is tolerated (warn + ignore,
+/// never a boot failure) and cannot turn the surface off for a chat — the one
+/// opt-out is a benchmark task's own persisted column.
+#[test]
+fn allow_tools_on_image_turns_is_tolerated_but_never_reads_false_from_toml() {
+    let mut document: toml_edit::DocumentMut = toml::to_string(&Config::default())
+        .unwrap()
+        .parse()
+        .unwrap();
+    document["agent"]["allow_tools_on_image_turns"] = toml_edit::value(false);
+    let content = document.to_string();
+    let config = parse_config_content(&content, Path::new("/tmp/test-config.toml"))
+        .expect("the retired key is tolerated, not an error");
+    assert!(
+        config.agent.allow_tools_on_image_turns,
+        "a retired TOML value must never disable tools on image turns"
+    );
+    let entry = crate::retired::RETIRED_CONFIG_KEYS
+        .iter()
+        .find(|key| key.path == ["agent", "allow_tools_on_image_turns"])
+        .expect("registry carries the retired image-turn key");
+    assert!(entry.note.contains("benchmark"), "{}", entry.note);
     assert!(entry.moves_to.is_none(), "no mechanical rename exists");
 }
 

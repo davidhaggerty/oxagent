@@ -15,12 +15,13 @@ test("landing directs desktop builders to the README's source quickstart", () =>
 
   const quickstart = readme.split("### Install the desktop app from source\n")[1]?.split("\n### ")[0];
   assert.ok(quickstart);
-  for (const platform of ["macOS", "Linux", "Windows"]) {
-    const entry = quickstart.split(`**${platform} `)[1]?.split("\n\n\n")[0];
-    assert.ok(entry, `README ${platform} instructions missing`);
-    const [description, command] = entry.split("\n\n```bash\n");
-    assert.match(command, /^git clone https:\/\/github\.com\/[^/]+\/oxagent\.git && cd oxagent && bash scripts\/install-from-source\.sh\n```/);
-    if (platform !== "macOS") assert.match(description, /Unverified on an actual device/);
+  assert.match(quickstart, /^git clone https:\/\/github\.com\/[^/]+\/oxagent\.git\ncd oxagent\nbash scripts\/install-from-source\.sh$/m);
+  assert.match(quickstart, /macOS \(Apple Silicon\).*OxAgent-local\.dmg/);
+  assert.match(quickstart, /Debian\/Ubuntu \(experimental\).*sudo apt install .*\.deb/);
+  assert.match(quickstart, /Windows \(experimental\).*setup .*\.exe/);
+  for (const platform of ["Linux", "Windows"]) {
+    const status = readme.split("\n").find(line => line.startsWith(`| ${platform} |`));
+    assert.match(status, /Experimental.*real hardware are unverified/);
   }
 });
 

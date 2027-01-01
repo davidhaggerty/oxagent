@@ -7,53 +7,71 @@
 
 [advisories]
 ignore = [
-    # `rsa` is a dev-dependency of `llm-providers` used to mint throwaway RSA
-    # keys in tests. No shipped binary links it, so the Marvin timing oracle has
-    # no remote attacker to reach. Re-check when the crate ships a fix.
+    # `rsa` 0.9.10 is a dev-dependency of `llm-providers` only — the test-only
+    # RSA keypairs behind the JWKS round trip
+    # (crates/llm-providers/src/subscription/jwks.rs). `cargo tree -i rsa
+    # --edges normal,build` has no edge, so no shipped binary links it and the
+    # Marvin timing oracle has no remote attacker to reach. Re-check when the
+    # crate ships a fix (0.10.0).
     "RUSTSEC-2023-0071",
 
     # Unmaintained, not vulnerable. `chrono` is the workspace timestamp type
-    # (`Timestamp`, every persisted row). Moving off it is a cross-cutting
-    # migration, not a security bump; recorded here so the gate stays useful.
+    # (`Timestamp` = chrono::DateTime<chrono::Utc>,
+    # crates/shared/src/types/mod.rs:18, every persisted row). Moving off it is
+    # a cross-cutting migration, not a security bump; recorded here so the
+    # gate stays useful.
     "RUSTSEC-2026-0543",
 
-    # Unmaintained, not vulnerable. Arrives through `axum-server` for the HTTPS
-    # listener; no maintained drop-in replacement is published yet.
+    # Unmaintained, not vulnerable: `rustls-pemfile` 2.2.0 is a thin wrapper
+    # over `rustls-pki-types`' PEM parsing (upstream archived 2025). It is a
+    # direct dependency of `gateway` (crates/gateway/Cargo.toml:32 — TLS cert
+    # and key parsing in src/server.rs) and is also pulled by `axum-server`
+    # for the HTTPS listener. A maintained replacement exists (the
+    # `rustls-pki-types` `PemObject` trait, already in the tree via rustls);
+    # migrating the call sites is a tracked post-release cleanup, not a
+    # security fix.
     "RUSTSEC-2025-0134",
 
-    # Unmaintained, not vulnerable. Linux desktop transitives reached through
-    # Tauri's D-Bus stack; the desktop shell is outside the root workspace and
-    # these crates sit below a dependency we do not own.
+    # Unmaintained, not vulnerable: merged into `zbus` 6.0.0, no patch
+    # release. Two Linux-only D-Bus chains in the two lockfiles:
+    #   - workspace: keyring 3.6.3 -> secret-service 4.0.0 -> zbus 4.4.0
+    #     (zbus_names 3.0.0, zvariant 4.2.0, zvariant_derive 4.2.0) — lockfile
+    #     only: Linux uses the synchronous dbus-secret-service backend;
+    #   - desktop shell: rfd 0.15.4 -> ashpd 0.11.1 -> zbus 5.19.3
+    #     (zbus_names 4.3.5, zvariant 5.15.2) on Linux GUI targets.
+    # Neither crate is called from OxAgent code; removal needs a zbus 6 major
+    # migration (or dropping the D-Bus backend), tracked post-release.
     "RUSTSEC-2026-0370",
     "RUSTSEC-2026-0371",
     "RUSTSEC-2026-0372",
 
-    # Timing variability in `crypto-bigint`'s constant-time primitives. The
-    # affected version is pinned by `elliptic-curve`, which backs the gateway's
-    # VAPID web-push signing (P-256). The fix lands in a `crypto-bigint` 0.7
-    # line that requires an `elliptic-curve` major bump; tracked, not skipped.
-    "RUSTSEC-2026-0387",
+    # Workspace-only inactive D-Bus edges are checked in scripts/check-deps.sh.
 
     # jsonwebtoken 9.3.1: a standard claim carrying the wrong JSON type is read
     # as absent, so an enabled check can be skipped when the claim is not in
-    # `required_spec_claims`. Not reachable here — `subscription::jwks` turns
-    # the library's own claim checks OFF (`validate_exp`/`validate_aud` false,
-    # `required_spec_claims` cleared) and verifies claims itself in
-    # `IdTokenClaims::validate`, which hard-requires `exp: Option<i64>` (a
-    # wrong-typed claim fails deserialization of the struct, so `decode`
-    # errors) and re-checks expiry, issuer, audience, and nonce. The advisory
-    # is GHSA-owned, so it appears in GitHub's dependency graph rather than in
-    # this RustSec-backed gate; recorded here so the reasoning travels with the
-    # repository. 10.x clears it but requires an explicit crypto provider:
-    # `rust_crypto` pulls `rsa` into shipped builds (RUSTSEC-2023-0071) and
-    # `aws_lc_rs` forces a cmake/cc toolchain on every source build, so the
-    # upgrade needs its own decision rather than riding along with a bump.
+    # `required_spec_claims`. Not reachable here — `subscription::jwks`
+    # (crates/llm-providers/src/subscription/jwks.rs) turns the library's own
+    # claim checks OFF (validate_exp/validate_aud false, required_spec_claims
+    # cleared) and `IdTokenClaims::validate` (claims.rs) verifies claims
+    # itself: `exp: Option<i64>` fails deserialization on a wrong-typed claim
+    # (so `decode` errors), and expiry, issuer, audience, and nonce are each
+    # rejected when absent or wrong. The advisory is GHSA-owned with no
+    # RustSec entry, so cargo audit does not flag it; recorded here so the
+    # reasoning travels with the repository. Fixed in 10.3.0, which requires
+    # an explicit crypto provider: the `rust_crypto` feature pulls `rsa`
+    # (RUSTSEC-2023-0071) into shipped builds and `aws_lc_rs` adds a native
+    # cmake/cc build, so the upgrade needs its own decision rather than riding
+    # along with a bump.
     "GHSA-h395-gr6q-cpjc",
 
-    # Desktop-shell transitives with no fixed release published. `pin-utils`
-    # arrives through the Tauri D-Bus/wry stack and `serial` through a serial
-    # port helper in the same tree; neither is called by app code, and there is
-    # no version to move to.
+    # Desktop-shell transitives with no fixed release published:
+    #   - `pin-utils` 0.1.1 arrives through `nix` 0.25.1 <- `portable-pty`
+    #     0.8.1 (Unix PTY support);
+    #   - `serial` 0.4.0 arrives through `portable-pty` 0.8.1 directly.
+    # Both are inside the desktop shell only, neither is called by OxAgent
+    # code, and the advisories say "unmaintained", not vulnerable. Removing
+    # them requires moving `portable-pty` 0.8 -> 0.9 (a 0.x breaking bump),
+    # tracked post-release.
     "RUSTSEC-2026-0441",
     "RUSTSEC-2017-0008",
 ]

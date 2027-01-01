@@ -28,7 +28,7 @@ WHERE updated_at < ?1
 -- name: list_archived_session_ids_before
 SELECT id FROM sessions
 WHERE updated_at < ?1
-  AND json_extract(metadata_json, '$."oxagent.archived"') IS NOT NULL
+  AND archived = 1
 LIMIT ?2
 
 -- name: count_oldest_run_event

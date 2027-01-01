@@ -199,6 +199,8 @@ export async function loadCore({ refreshFleet = false } = {}) {
     // scopes, precedence-deduped by the gateway.
     gateway("/api/v1/personas"),
     gateway("/api/v1/sessions"),
+    // The Grug pill needs the chat default even before the first settings visit.
+    refreshSwarmSettings(),
   ]);
   state.info = info;
   state.fleet = fleet;
@@ -704,15 +706,18 @@ export async function searchMessages(query, limit = 20) {
   return gateway(`/api/v1/sessions/search?q=${encodeURIComponent(query)}&limit=${limit}`);
 }
 
-/// The text of a session's most recent user message, or null when the bounded
-/// backward scan finds none.
+/// The newest user turn in a session's durable transcript: its text, its
+/// attachment paths, and the turn's zero-based persisted-history index — the
+/// target an in-place regenerate or edit-and-resend truncates from
+/// (`edit_message_index`). Null when the bounded backward scan finds no user
+/// message.
 ///
-/// The Command Center's Retry re-sends this. It reads the DURABLE transcript
+/// The Command Center's Retry, the failed-run Retry, and the desktop
+/// Regenerate all re-run a turn from here. They read the DURABLE transcript
 /// rather than `state.lastUserMessageBySession` (the in-memory capture of what
 /// THIS client sent): a run that ended in another client, or before the app
 /// last restarted, has no in-memory capture at all, and a retry keyed on one
-/// would be a button that silently does nothing. Text only — attachments are
-/// not replayed, matching the thread banner's Retry.
+/// would be a button that silently does nothing.
 ///
 /// One tail page is not enough: a long-horizon run buries the operator's
 /// message under its own assistant/tool rows, so the newest-20 read finds no
@@ -721,7 +726,7 @@ export async function searchMessages(query, limit = 20) {
 /// cursor until a user turn lands, a short page arrives (the transcript's
 /// start), or the page bound is hit — the caller falls back to a continue
 /// nudge on null instead of refusing to send.
-export async function lastUserMessageFor(sessionId) {
+export async function lastUserTurnFor(sessionId) {
   if (!sessionId) return null;
   const id = encodeURIComponent(sessionId);
   const PAGE_SIZE = 100;
@@ -731,11 +736,28 @@ export async function lastUserMessageFor(sessionId) {
     const cursor = beforeId == null ? "" : `&before_id=${beforeId}`;
     const response = await gateway(`/api/v1/sessions/${id}/history?limit=${PAGE_SIZE}${cursor}`);
     const rows = Array.isArray(response?.history) ? response.history : [];
+    // The page's absolute start index: the server reports how many rows
+    // precede it on a windowed read; a full-history read starts at zero.
+    const offset = Number.isInteger(response?.history_offset)
+      ? response.history_offset
+      : Math.max(
+        0,
+        (Number.isInteger(response?.history_total) ? response.history_total : rows.length) - rows.length,
+      );
     for (let index = rows.length - 1; index >= 0; index -= 1) {
       const row = rows[index];
       if (row?.role !== "user") continue;
       const text = String(row.content || "").trim();
-      if (text) return text;
+      if (!text) continue;
+      return {
+        content: text,
+        attachments: (row.attachments || []).map((attachment) => attachment.path).filter(Boolean),
+        index: offset + index,
+        // Provenance of the row ("continue" for app-authored nudges): a
+        // retried turn must keep it, or the replayed nudge renders as a
+        // You-bubble.
+        origin: row.origin || null,
+      };
     }
     if (rows.length < PAGE_SIZE) break;
     const oldest = rows[0]?.id;
@@ -897,6 +919,52 @@ export async function setSessionSystemPrompt(sessionId, systemPrompt) {
     method: "PATCH",
     body: { system_prompt: systemPrompt },
   });
+}
+
+/// PATCH the session's admitted domain-tool list (PATCH .../domain-tools).
+/// `null` clears the admissions; the next turn's tool surface reads the new
+/// list.
+export async function setSessionDomainTools(sessionId, domainTools) {
+  const id = encodeURIComponent(sessionId);
+  return gateway(`/api/v1/sessions/${id}/domain-tools`, {
+    method: "PATCH",
+    body: { domain_tools: domainTools },
+  });
+}
+
+/// The prompt-catalog preset `/benchmark-mode` toggles
+/// (`BENCHMARK_ENGINEER_PRESET_ID` in crates/runtime/src/slash.rs).
+const BENCHMARK_ENGINEER_PRESET_ID = "benchmark-engineer";
+
+/// Arm benchmark-engineer authoring on a session: the preset's body as the
+/// session's system-prompt override plus the whole domain-tool table — the
+/// same pair `/benchmark-mode on` writes, through the same two PATCH routes,
+/// so a chat opened from the Bench tab needs no slash command first. Throws
+/// when the preset is missing from the catalog so the caller can name what
+/// didn't arm.
+export async function armBenchmarkMode(sessionId) {
+  const [presets, domainTools] = await Promise.all([
+    loadPromptPresets(),
+    gateway(`/api/v1/sessions/${encodeURIComponent(sessionId)}/domain-tools`),
+  ]);
+  const preset = (presets || []).find((preset) => preset.id === BENCHMARK_ENGINEER_PRESET_ID);
+  if (!preset?.body) {
+    throw new Error(`the ${BENCHMARK_ENGINEER_PRESET_ID} preset is missing from the prompt catalog`);
+  }
+  const available = domainTools?.available || [];
+  const previous = await getSessionSystemPrompt(sessionId);
+  await setSessionSystemPrompt(sessionId, preset.body);
+  try {
+    await setSessionDomainTools(sessionId, available);
+  } catch (error) {
+    try {
+      await setSessionSystemPrompt(sessionId, previous.system_prompt ?? null);
+    } catch (restoreError) {
+      throw new AggregateError([error, restoreError],
+        "Tool admission failed and the previous prompt could not be restored. Check the thread settings before sending.");
+    }
+    throw error;
+  }
 }
 
 /// Remove one session-feedback entry (DELETE .../session-feedback/:id).
@@ -1344,6 +1412,13 @@ export async function loadRecoverySettings() {
   return state.recoverySettings;
 }
 
+/// Fetch the `[consult] enabled` switch (GET /api/v1/consult-settings) into
+/// state.consultSettings for the Settings → Advanced consult card.
+export async function loadConsultSettings() {
+  state.consultSettings = await gateway("/api/v1/consult-settings");
+  return state.consultSettings;
+}
+
 /// Fetch the memory retention knobs + live database size profile
 /// (GET /api/v1/memory-settings) into state.memorySettings for the Settings
 /// "Data & retention" card.
@@ -1364,9 +1439,7 @@ export async function purgeMemory({ daysOverride = 0, vacuum = true } = {}) {
 
 /// Fetch live [swarm] config (GET /api/v1/swarm-settings) into
 /// state.swarmConfig so the worker-slot stepper's +/bounds reflect the
-/// server's actual max_workers instead of the hardcoded 64 fallback. Fired
-/// lazily when the user arms swarm mode; failures keep the previous value (or
-/// null → the built-in default), so a settings blip never breaks arming.
+/// server's actual max_workers and unpinned chats inherit the gateway default.
 export async function refreshSwarmSettings() {
   try {
     state.swarmConfig = await gateway("/api/v1/swarm-settings");
@@ -2378,7 +2451,7 @@ export function nextBackgroundRefreshSeconds(gatewaySettings, runs, sessions = [
   const seconds = Math.max(gatewaySettings?.background_refresh_seconds || 60, 5);
   const anyRunActive = !!runs?.oxloop
     || !!runs?.streaming
-    || ["running", "streaming"].includes(runs?.swarm?.status)
+    || activeSwarm(runs?.swarm)
     || ["running", "streaming"].includes(runs?.router?.status)
     || (Array.isArray(sessions) && sessions.some((session) => session?.active === true));
   return anyRunActive ? Math.min(seconds, 3) : seconds;
@@ -2471,6 +2544,10 @@ export async function runBackgroundRefreshTick({ full = false } = {}) {
   }
 }
 
+function activeSwarm(run) {
+  return ["launching", "running", "streaming"].includes(run?.status);
+}
+
 export function scheduleBackgroundRefresh() {
   clearTimeout(refreshTimer);
   const seconds = nextBackgroundRefreshSeconds(state.gatewaySettings, {
@@ -2478,7 +2555,7 @@ export function scheduleBackgroundRefresh() {
     // Any thread's live stream keeps the poll fast — parallel streams make
     // this an any-active check, not the single slot.
     streaming: anyStreamActive(),
-    swarm: state.swarm,
+    swarm: [...state.swarms.values()].find(activeSwarm),
     router: state.router,
   }, state.sessions);
   // An ACTIVE run keeps the loop fast (see nextBackgroundRefreshSeconds); the

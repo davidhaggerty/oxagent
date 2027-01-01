@@ -1042,3 +1042,56 @@ async fn the_report_summary_names_the_band_and_the_blocked_cells() {
     assert!(summary.contains("2/3 measured the model"), "{summary}");
     assert!(summary.contains("1 harness-blocked"), "{summary}");
 }
+
+/// M2: `benchmark_query` declares itself read-only, so its pivot and report
+/// must not mutate durable state — an abandoned-looking run stays exactly as
+/// stored. The explicit lifecycle sweep remains the only thing that re-queues
+/// it (positive control).
+#[tokio::test]
+async fn broker_reads_leave_abandoned_runs_untouched() {
+    let (_dir, store) = store().await;
+    let mut abandoned = run(
+        "r-abandoned",
+        vec![task("r-abandoned", "t-a", "alpha", true, 10)],
+    );
+    abandoned.status = "running".to_string();
+    abandoned.finished_at = None;
+    abandoned.updated_at = Utc::now() - chrono::Duration::minutes(20);
+    store.upsert_benchmark_run(abandoned).await.unwrap();
+    let before = store
+        .get_benchmark_run("r-abandoned")
+        .await
+        .unwrap()
+        .unwrap();
+
+    let broker = Broker::new(store.clone());
+    let _ = broker
+        .pivot(BenchmarkPivotQuery {
+            group_by: "model".to_string(),
+            metric: "pass_rate".to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let _ = broker.report(BenchmarkPivotQuery::default()).await.unwrap();
+
+    let after = store
+        .get_benchmark_run("r-abandoned")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.status, before.status, "reads are observational");
+    assert_eq!(after.updated_at, before.updated_at);
+    assert_eq!(after.metadata, before.metadata);
+    assert_eq!(after.task_runs.len(), 1);
+
+    // Positive control: the explicit recovery sweep still recovers the run.
+    benchmarks::recover_abandoned_runs(&store).await.unwrap();
+    let recovered = store
+        .get_benchmark_run("r-abandoned")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.status, "queued");
+    assert!(recovered.metadata.get("requeued_after_abandon").is_some());
+}

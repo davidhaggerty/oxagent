@@ -114,6 +114,6 @@ describe("archiveModal — row recency", () => {
     const time = document.querySelector('.thread-card[data-context="archived-thread"] time');
     expect(time).not.toBeNull();
     expect(time.textContent).toMatch(/9:05 AM|09:05/);
-    expect(time.getAttribute("title")).toMatch(/2026/);
+    expect(time.getAttribute("title")).toContain(String(today.getFullYear()));
   });
 });

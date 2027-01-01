@@ -38,10 +38,12 @@ describe("audited toast copy stays in voice", () => {
     expect(src).toContain(`"${text}"`);
   });
 
-  it("the partial-failure toast names what happens next, in both sites", () => {
+  it("the partial-failure toast names what happens next, from the one shared create flow", () => {
+    // create-session and create-session-here share createThread, so the copy
+    // lives at one site instead of two.
     const src = readFileSync(join(SRC, "actions/sessions.js"), "utf8");
     const sites = src.split("Thread created — it appears on the next sidebar refresh.").length - 1;
-    expect(sites).toBe(2);
+    expect(sites).toBe(1);
     expect(src).not.toContain("Thread created, but the sidebar refresh failed.");
   });
 
@@ -67,8 +69,9 @@ describe("audited toast copy stays in voice", () => {
 describe("severity matches the message's intent", () => {
   const AUDITED = [
     // "Thread created" is good news; the sidebar catches up on its own poll,
-    // so there is no failure the operator must act on.
-    ["actions/sessions.js", '"Thread created — it appears on the next sidebar refresh.", "info"', 2],
+    // so there is no failure the operator must act on. One site: the create
+    // flows share createThread.
+    ["actions/sessions.js", '"Thread created — it appears on the next sidebar refresh.", "info"', 1],
     // The update check succeeded — there was simply nothing to install.
     ["actions/_internal.js", '"No update pending.", "info"', 1],
     // Nothing failed: the thread has no message to replay, so Retry sent the

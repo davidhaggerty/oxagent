@@ -150,18 +150,18 @@ pub(crate) enum SessionsAction {
         message: String,
     },
 
-    /// Run a Grug Swarm goal against a session's Big-Brain agent. The Big Brain
-    /// decomposes the goal and delegates to small-Brain (Grug) children on
-    /// isolated git worktrees. Requires a running gateway with at least one
-    /// Big-Brain agent configured (`role = "big"`, the default).
+    /// Run a Grug Swarm goal against a session's selected model (any
+    /// configured profile; see `--agent`). That planner decomposes the goal
+    /// and delegates to worker profiles on isolated git worktrees. Requires a
+    /// running gateway with at least one model profile configured.
     Swarm {
-        /// Session ID whose Big Brain should plan and delegate.
+        /// Session ID whose resolved profile should plan and delegate.
         session: String,
 
-        /// High-level goal for the swarm. The Big Brain decomposes it.
+        /// High-level goal for the swarm. The planner decomposes it.
         goal: String,
 
-        /// Optional explicit Big-Brain agent name. Defaults to the session's
+        /// Optional explicit planner profile name. Defaults to the session's
         /// selected agent.
         #[arg(long)]
         agent: Option<String>,

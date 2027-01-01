@@ -21,6 +21,31 @@ describe("patch (morphdom wrapper)", () => {
     expect(root.children.length).toBe(3);
   });
 
+  it("excludes the frozen prefix from keyed lookup and clears only the suffix", () => {
+    const root = document.createElement("div");
+    const original = '<p id="keep">Frozen</p>\n<p>Tail</p>';
+    patch(root, original);
+    const first = root.firstChild;
+    const afterChild = first.nextSibling;
+    const visited = new Set();
+    patch(root, "<p>Changed</p>", {
+      afterChild,
+      nodeKey: (element) => {
+        visited.add(element);
+        return element.id;
+      },
+    });
+    expect(visited.has(first)).toBe(false);
+    expect(root.lastChild.textContent).toBe("Changed");
+    patch(root, "", { afterChild });
+    expect(root.lastChild).toBe(afterChild);
+    patch(root, original);
+    expect(root.firstChild).toBe(first);
+    expect(root.innerHTML).toBe(original);
+    afterChild.remove();
+    expect(() => patch(root, "", { afterChild })).toThrow("Detached patch boundary");
+  });
+
   it("clears the container when html is empty", () => {
     const root = document.createElement("div");
     patch(root, `<p>content</p>`);

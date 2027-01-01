@@ -810,6 +810,7 @@ fn grug_roster_round_trips_and_clears() {
         ),
         direct_writes: Some(false),
         full_access_children: Some(true),
+        worker_count: Some(24),
     };
     apply_grug_roster(&mut meta, Some(roster.clone()));
 

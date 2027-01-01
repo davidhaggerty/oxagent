@@ -1,12 +1,15 @@
 # License and source availability
 
 OxAgent is copyright 2026 David J Haggerty and licensed under the
-[OxAgent Public License 1.0.0](LICENSE) (OxPL-1.0). OxPL-1.0 is a
+[OxAgent Public License 1.1.0](LICENSE) (OxPL-1.1). OxPL-1.1 is a
 source-available license, not an open-source license: it permits use,
 private changes, and internal deployment, and reserves public distribution
-and commercialization of OxAgent itself. Read [LICENSE](LICENSE) for the
-authoritative terms. The software comes without warranty. Dependencies
-retain their own licenses and notices.
+and commercialization of OxAgent itself. [No Anthropic or Claude](LICENSE#no-anthropic-or-claude)
+grants Anthropic, PBC no license. Do not submit OxAgent or changes to Claude.
+Do not knowingly use OxAgent to access Anthropic services, directly or through
+an intermediary. Compatibility alone does not disqualify an API, SDK, or provider.
+The software comes without warranty. Dependencies retain their own licenses
+and notices.
 
 Find the source at [davidhaggerty/oxagent](https://github.com/davidhaggerty/oxagent).
 Release assets must include `oxagent-source-<version>.tar.gz` beside the
@@ -25,6 +28,6 @@ runtime libraries, copy `vendor/npm` packages into the corresponding paths in
 `apps/oxagent-desktop-tauri/node_modules`; development build tools remain
 available through the locked `npm ci` workflow.
 
-OxPL-1.0 does not require you to publish the source of a privately
+OxPL-1.1 does not require you to publish the source of a privately
 modified build. The About dialog displays the license, warranty notice, and
 the source link for the running build.

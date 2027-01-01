@@ -356,23 +356,40 @@ pub(crate) async fn enrich_child_receipt(
     artifact: &git::WorktreeArtifact,
     run_ctx: &shared::swarm::SwarmRunContext,
     request: &crate::orchestrator::ChildRequest,
+    exact_run_id: Option<&str>,
 ) -> shared::error::Result<()> {
     let Some(memory_arc) = pool.memory_handle() else {
         return Ok(()); // No agents — nothing to enrich.
     };
     let memory = memory_arc.as_ref();
-    // Find the receipt for this child session's most recent run. The receipt
-    // id is `oxloop:<run_id>`, and we need to find the run that just finished
-    // on this session.
-    let runs = memory
-        .list_agent_runs(&child_session.to_string(), 1, false)
-        .await?;
-    let Some(latest_run) = runs.first() else {
-        return Ok(()); // No run to enrich — nothing to do.
+    // Enrich the run that just finished: querying "newest run" by timestamp
+    // can tie on coarse clocks. The receipt id is `oxloop:<run_id>`.
+    let target_run_id = match exact_run_id {
+        Some(id) => id.to_string(),
+        None => {
+            let runs = memory
+                .list_agent_runs(&child_session.to_string(), 1, false)
+                .await?;
+            let Some(latest_run) = runs.first() else {
+                return Ok(()); // No run to enrich — nothing to do.
+            };
+            latest_run.run_id.clone()
+        }
     };
-    let receipt_id = format!("oxloop:{}", latest_run.run_id);
-    let Some(mut receipt) = memory.get_flight_receipt(&receipt_id).await? else {
-        return Ok(()); // Receipt not found — the run may not have persisted one.
+    let receipt_id = format!("oxloop:{target_run_id}");
+    let mut found_receipt = None;
+    for attempt in 0..20 {
+        if let Some(receipt) = memory.get_flight_receipt(&receipt_id).await? {
+            found_receipt = Some(receipt);
+            break;
+        }
+        if attempt < 19 {
+            // Terminal receipt persistence can land just after the trajectory.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+    let Some(mut receipt) = found_receipt else {
+        return Ok(()); // Receipt still absent — nothing to stamp.
     };
 
     // Stamp the artifact fields.

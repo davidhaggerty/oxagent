@@ -401,8 +401,8 @@ impl Broker {
     /// parent workspace, create the child session, register the supervisor
     /// ticket, run the Big Brain bounded by `max_turn_seconds`, and build the
     /// wire result. The unit of the failover walk — [`Broker::consult`]
-    /// loops this over the candidate Bigs. Returns [`FailedAttempt`] only for
-    /// the transport-down class (the run itself errored); a timeout or a
+    /// loops this over the candidate Bigs. Returns [`FailedAttempt`] for local setup, task join
+    /// or dispatch errors; a timeout or a
     /// `Failed` trajectory is a final answer for this profile and comes back
     /// as `Ok`.
     async fn consult_attempt(
@@ -417,11 +417,6 @@ impl Broker {
         // Early `?` sites (session/ticket/policy setup) fail the attempt
         // before a child run exists — the walk only needs the error, so the
         // session id stays empty unless the run got far enough to have one.
-        let attempt_error = |error: Error| FailedAttempt {
-            child_session: String::new(),
-            error,
-        };
-
         // The Small Brain's session is the parent; inherit its project root so
         // the Big Brain reads/writes the same workspace. No worktree — a
         // consult is a sub-question inside the Small Brain's turn.
@@ -474,7 +469,7 @@ impl Broker {
         let child_session = pool
             .create_consult_session(profile, &session.parent_session_id, project_root)
             .await
-            .map_err(attempt_error)?;
+            .map_err(FailedAttempt::local)?;
         let consult_run_id = uuid::Uuid::new_v4().to_string();
         if let Some(supervisor) = &self.supervisor {
             supervisor
@@ -487,11 +482,11 @@ impl Broker {
                     created_at: chrono::Utc::now(),
                 })
                 .await
-                .map_err(attempt_error)?;
+                .map_err(FailedAttempt::local)?;
             supervisor
                 .transition(&consult_run_id, RunStatus::Running)
                 .await
-                .map_err(attempt_error)?;
+                .map_err(FailedAttempt::local)?;
         }
         // The supervisor's token is created at registration; bind it to the
         // child's RunBindings so a host abort (timeout) or an operator cancel
@@ -508,8 +503,9 @@ impl Broker {
         // a Big Brain answering a consult cannot recurse or fan out. One
         // level only.
         let allowed_tools = self.tool_allowlist();
-        let (command_policy, network_policy) =
-            pool.execution_policies(profile).map_err(attempt_error)?;
+        let (command_policy, network_policy) = pool
+            .execution_policies(profile)
+            .map_err(FailedAttempt::local)?;
         // Parse the per-call approval policy from the session. Falls back to
         // Workspace (the config default) if the string is unrecognized.
         let approval_policy = match session.approval_policy.as_str() {
@@ -601,7 +597,7 @@ impl Broker {
                         .map_err(|join| {
                             Error::Agent(format!("consult child task panicked: {join}"))
                         })
-                        .map_err(attempt_error)?,
+                        .map_err(FailedAttempt::local)?,
                     ChildRaced::Expired => {
                         // Hard-stop the child at its next await point — dropping
                         // the future closes the provider connection mid-call —
@@ -658,11 +654,11 @@ impl Broker {
             None => child_task
                 .await
                 .map_err(|join| Error::Agent(format!("consult child task panicked: {join}")))
-                .map_err(attempt_error)?,
+                .map_err(FailedAttempt::local)?,
         };
 
         let outcome: Result<ConsultResult> = match run_result {
-            Ok((_selected, trajectory)) => {
+            Ok((selected, trajectory)) => {
                 // For workspace_write consults, snapshot what the Big Brain
                 // changed in the (shared) workspace so the Small Brain knows
                 // where to look. Read-only consults never touched the
@@ -671,7 +667,7 @@ impl Broker {
                     && trajectory.status == "completed"
                 {
                     let workspace = pool
-                        .session_workspace(profile, &session.parent_session_id)
+                        .session_workspace(&selected, &session.parent_session_id)
                         .await
                         .unwrap_or_else(|_| std::path::PathBuf::from("."));
                     match git::dirty_files(&workspace).await {
@@ -688,7 +684,7 @@ impl Broker {
                 } else {
                     Vec::new()
                 };
-                let mut result = build_consult_result(&trajectory, profile, changed_files);
+                let mut result = build_consult_result(&trajectory, &selected, changed_files);
                 // Stamp the post-charge budget so the Small Brain sees how many
                 // reach-ups it has left this turn. The charge already happened
                 // once per consult call (not per attempt); a Failed/errored
@@ -744,12 +740,21 @@ fn workspace_error_note(error: &shared::error::Error) -> String {
     )
 }
 
-/// One transport-level consult failure: the error plus the child session the
+/// One local or dispatched consult failure: the error plus the child session the
 /// attempt ran on. The failover walk carries the last one so the terminal
 /// Failed result names where the fleet finally died.
 struct FailedAttempt {
     child_session: String,
     error: shared::error::Error,
+}
+
+impl FailedAttempt {
+    fn local(error: Error) -> Self {
+        Self {
+            child_session: String::new(),
+            error,
+        }
+    }
 }
 
 /// The failover walk order for one consult call: the requested target (or
@@ -773,6 +778,40 @@ fn failover_candidates(
     let mut candidates = vec![first];
     candidates.extend(rest);
     candidates
+}
+
+/// One round's walk order (L2a): the requested/default lead first, then the
+/// breaker-ordered tail with the recent winner promoted. Recomputed at the
+/// start of every round, so a Big that failed or recovered mid-question
+/// re-ranks the next pass instead of the round-1 ladder repeating verbatim.
+/// The requested target still leads — explicit selection outranks health.
+fn walk_order(
+    breaker: &shared::failover::FailoverBreaker,
+    candidates: &[String],
+    lead: &str,
+) -> Vec<String> {
+    let (tail, _) = breaker.order(&candidates[1..]);
+    let (tail, _) = breaker.promote_recent_success(&tail);
+    let mut ordered = Vec::with_capacity(candidates.len());
+    ordered.push(lead.to_string());
+    ordered.extend(tail);
+    ordered
+}
+
+/// Health bookkeeping for one returned consult result. A result returning
+/// through `Ok` is not automatically a healthy provider: only a completed
+/// consult credits the profile that actually answered. Eligible dispatch
+/// failures were already stamped by the fleet against its selected profile;
+/// setup and join errors never establish provider health.
+fn observe_consult_result(
+    breaker: &shared::failover::FailoverBreaker,
+    attempt: &std::result::Result<ConsultResult, FailedAttempt>,
+) {
+    if let Ok(result) = attempt {
+        if result.status == shared::consult::ConsultStatus::Completed {
+            breaker.record_success(&result.profile);
+        }
+    }
 }
 
 /// Normalize a consult question for dedup: lowercase, collapse runs of
@@ -866,7 +905,7 @@ impl ConsultBroker for Broker {
         // provider-down class, not a `Failed` trajectory the Big itself
         // produced — walks the remaining reachable Bigs before the consult
         // degrades to a Failed result. The breaker orders the ladder and is
-        // tripped by each failed attempt, and the walk cycles: when every
+        // tripped by eligible dispatch failures, and the walk cycles: when every
         // candidate has failed, it sleeps the policy's backoff and re-walks,
         // re-ordering by health and last-known-good so a Big that recovers
         // mid-question is reached instead of the consult dying on its first
@@ -881,22 +920,18 @@ impl ConsultBroker for Broker {
         );
         // The requested target still leads: an explicit pick outranks health
         // bookkeeping, so only the tail reorders — and last-known-good recall
-        // applies there too.
+        // applies there too. The full order is recomputed at the top of every
+        // round (L2a) so a Big that just failed or recovered mid-question is
+        // re-ranked for the next pass instead of keeping the round-1 ladder.
         let lead = candidates
             .first()
             .expect("the candidate list is never empty")
             .clone();
-        let (tail, _) = {
-            let (tail, _) = breaker.order(&candidates[1..]);
-            breaker.promote_recent_success(&tail)
-        };
-        let mut ordered = Vec::with_capacity(candidates.len());
-        ordered.push(lead.clone());
-        ordered.extend(tail);
         let mut walk = shared::failover::RoundWalk::new(self.round_policy, self.round_budget);
         let mut last_failure: Option<(String, FailedAttempt)> = None;
         loop {
             let round_started = std::time::Instant::now();
+            let ordered = walk_order(breaker, &candidates, &lead);
             for profile in ordered.iter() {
                 if lead != *profile {
                     tracing::warn!(
@@ -905,23 +940,13 @@ impl ConsultBroker for Broker {
                         "consult: failing over to the next Big Brain"
                     );
                 }
-                match self
+                let attempt = self
                     .consult_attempt(&pool, profile, &session, &request, budget.clone())
-                    .await
-                {
-                    Ok(result) => {
-                        breaker.record_success(profile);
-                        return Ok(result);
-                    }
-                    Err(failure) => {
-                        // `consult_attempt` errors only on the transport-down
-                        // class — exactly the breaker's failover-eligible set.
-                        breaker.record_failure(profile);
-                        if failure.error.is_quota_limit() {
-                            breaker.record_quota_park(profile);
-                        }
-                        last_failure = Some((profile.clone(), failure));
-                    }
+                    .await;
+                observe_consult_result(breaker, &attempt);
+                match attempt {
+                    Ok(result) => return Ok(result),
+                    Err(failure) => last_failure = Some((profile.clone(), failure)),
                 }
             }
             let Some(delay) = walk.next_round(round_started.elapsed()) else {
@@ -934,7 +959,7 @@ impl ConsultBroker for Broker {
             );
             tokio::time::sleep(delay).await;
         }
-        // Every candidate died at the transport level. Keep the
+        // Every candidate returned an attempt error. Keep the
         // degrade-gracefully contract — a Failed result instead of a tool
         // error — and name the walk so the Small Brain (and the operator
         // reading the tool cell) sees the fleet was tried.
@@ -1766,6 +1791,88 @@ mod tests {
     // ------------------------------------------------------------------
 
     #[test]
+    fn local_attempt_errors_do_not_penalize_a_provider() {
+        let breaker = shared::failover::FailoverBreaker::default();
+        let profiles = vec!["big".to_owned()];
+        for error in [
+            Error::Agent("create session".into()),
+            Error::Agent("register ticket".into()),
+            Error::Agent("policy".into()),
+            Error::Agent("child task panicked".into()),
+            Error::Llm("HTTP error: 429: usage_limit_exceeded".into()),
+        ] {
+            let diagnostic = error.to_string();
+            let failure = FailedAttempt::local(error);
+            let attempt: std::result::Result<ConsultResult, FailedAttempt> = Err(failure);
+            observe_consult_result(&breaker, &attempt);
+            let failed = match attempt {
+                Err(failure) => failure,
+                Ok(_) => panic!("a local setup failure must not become a consult result"),
+            };
+            assert_eq!(failed.error.to_string(), diagnostic);
+            assert!(!breaker.is_quota_parked("big", chrono::Utc::now()));
+            assert!(breaker.order(&profiles).1.is_empty(), "{diagnostic}");
+        }
+        let failure = FailedAttempt {
+            child_session: "child".into(),
+            error: Error::Llm("HTTP error: 503".into()),
+        };
+        // A wrapped dispatch error cannot identify which profile the fleet tried.
+        observe_consult_result(&breaker, &Err(failure));
+        assert!(breaker.order(&profiles).1.is_empty());
+    }
+
+    /// L2b: a consult that returns a non-completed result (timeout, exhausted
+    /// iterations, failure) still returns through `Ok` so the Small Brain sees
+    /// the diagnostic, but it is not a health success. Only a completed
+    /// consult clears the breaker and marks the profile a recent winner.
+    #[test]
+    fn non_completed_result_does_not_clear_failure_history_or_promote_the_target() {
+        let ladder = vec!["healthy-big".to_string(), "hung-big".to_string()];
+        for status in [
+            shared::consult::ConsultStatus::Timeout,
+            shared::consult::ConsultStatus::MaxIterations,
+            shared::consult::ConsultStatus::Failed,
+        ] {
+            let breaker = shared::failover::FailoverBreaker::default();
+            breaker.record_failure("hung-big");
+            let mut result = crate::result::build_timeout_consult_result("child", "hung-big", 5);
+            result.status = status.clone();
+            observe_consult_result(&breaker, &Ok(result));
+            let (ordered, demoted) = breaker.order(&ladder);
+            assert_eq!(ordered, ladder, "{status:?}: the Big stays demoted");
+            assert_eq!(demoted, vec!["hung-big".to_string()], "{status:?}");
+            let (_, promoted) = breaker.promote_recent_success(&ladder);
+            assert_eq!(promoted, None, "{status:?}: not a recent success");
+        }
+
+        // Positive control: a completed consult clears the demotion and is
+        // promoted once as the recent winner.
+        let breaker = shared::failover::FailoverBreaker::default();
+        breaker.record_failure("hung-big");
+        let mut completed = crate::result::build_timeout_consult_result("child", "hung-big", 5);
+        completed.status = shared::consult::ConsultStatus::Completed;
+        observe_consult_result(&breaker, &Ok(completed));
+        let (ordered, demoted) = breaker.order(&ladder);
+        assert!(demoted.is_empty());
+        assert_eq!(ordered, ladder);
+        let (_, promoted) = breaker.promote_recent_success(&ladder);
+        assert_eq!(promoted, Some("hung-big".to_string()));
+    }
+
+    #[test]
+    fn completed_result_credits_the_responder_not_the_requested_label() {
+        let breaker = shared::failover::FailoverBreaker::default();
+        let ladder = vec!["requested-big".to_string(), "actual-big".to_string()];
+        let mut result = crate::result::build_timeout_consult_result("child", "actual-big", 5);
+        result.status = shared::consult::ConsultStatus::Completed;
+        observe_consult_result(&breaker, &Ok::<_, FailedAttempt>(result));
+        let (_, promoted) = breaker.promote_recent_success(&ladder);
+        assert_eq!(promoted, Some("actual-big".to_string()));
+        assert_ne!(promoted, Some("requested-big".to_string()));
+    }
+
+    #[test]
     fn the_walk_ladder_is_breaker_ordered_with_the_requested_target_leading() {
         // Mirror of the walk's ordering: the requested target leads and only
         // the tail reorders. A tail profile the breaker demoted moves behind
@@ -1785,11 +1892,8 @@ mod tests {
             ]),
         );
         let lead = candidates.first().expect("never empty").clone();
-        let (tail, demoted) = breaker.order(&candidates[1..]);
-        let (tail, _) = breaker.promote_recent_success(&tail);
-        let mut ordered = Vec::with_capacity(candidates.len());
-        ordered.push(lead);
-        ordered.extend(tail);
+        let ordered = walk_order(&breaker, &candidates, &lead);
+        let (_, demoted) = breaker.order(&candidates[1..]);
         assert_eq!(
             ordered,
             vec![
@@ -1805,9 +1909,7 @@ mod tests {
         // pick outranks health bookkeeping — and the tail keeps its own order.
         breaker.record_failure("mid-big");
         let lead = candidates.first().expect("never empty").clone();
-        let (tail, _) = breaker.order(&candidates[1..]);
-        let mut ordered = vec![lead];
-        ordered.extend(tail);
+        let ordered = walk_order(&breaker, &candidates, &lead);
         assert_eq!(
             ordered,
             vec![
@@ -1817,6 +1919,43 @@ mod tests {
             ],
             "health bookkeeping never demotes the requested target"
         );
+    }
+
+    #[test]
+    fn walk_order_re_resolves_the_tail_every_round() {
+        // L2a: the ladder is not frozen at round 1. A Big that dies in round
+        // one is demoted for round two; a Big that recovers is promoted back
+        // ahead; the explicit lead never moves.
+        let breaker = shared::failover::FailoverBreaker::default();
+        let candidates = vec![
+            "lead-big".to_string(),
+            "alpha-big".to_string(),
+            "beta-big".to_string(),
+        ];
+        assert_eq!(walk_order(&breaker, &candidates, "lead-big"), candidates);
+        breaker.record_failure("alpha-big");
+        assert_eq!(
+            walk_order(&breaker, &candidates, "lead-big"),
+            vec![
+                "lead-big".to_string(),
+                "beta-big".to_string(),
+                "alpha-big".to_string()
+            ],
+            "round two moves the tripped tail Big behind the healthy one"
+        );
+        breaker.record_success("alpha-big");
+        assert_eq!(
+            walk_order(&breaker, &candidates, "lead-big"),
+            vec![
+                "lead-big".to_string(),
+                "alpha-big".to_string(),
+                "beta-big".to_string()
+            ],
+            "a recovered Big is promoted back ahead"
+        );
+        breaker.record_failure("lead-big");
+        let order = walk_order(&breaker, &candidates, "lead-big");
+        assert_eq!(order[0], "lead-big", "the explicit target still leads");
     }
 
     #[test]

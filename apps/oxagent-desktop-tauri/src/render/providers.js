@@ -45,8 +45,9 @@ const ACCENT_IDS = ACCENTS.map(([id]) => id);
 
 // The provider preset catalog — one entry per named provider, rendered in this
 // order by both forms' <select> with the generic escape hatch last. `apiMode`
-// is the wire protocol written on save (Anthropic speaks "messages", the two
-// OpenAI Responses entries "responses", everything else "chat_completions"); `keyRequired` marks the cloud endpoints whose API
+// is the wire protocol written on save (the two OpenAI Responses entries
+// "responses", everything else "chat_completions"); `keyRequired` marks the
+// cloud endpoints whose API
 // key field is mandatory. Base URLs are stable vendor endpoints — re-verify
 // against vendor docs when touching this table.
 const PROVIDER_PRESETS = [
@@ -55,7 +56,6 @@ const PROVIDER_PRESETS = [
   { id: "llama_cpp", label: "llama.cpp", baseUrl: "http://localhost:8080/v1", model: "auto", providerType: "local", apiMode: "chat_completions", keyRequired: false, name: "llama.cpp" },
   { id: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "", providerType: "cloud", apiMode: "chat_completions", keyRequired: true, name: "OpenAI" },
   { id: "openai_responses", label: "OpenAI (Responses API)", baseUrl: "https://api.openai.com/v1", model: "", providerType: "cloud", apiMode: "responses", keyRequired: true, name: "OpenAI (Responses)" },
-  { id: "anthropic", label: "Anthropic", baseUrl: "https://api.anthropic.com/v1", model: "", providerType: "cloud", apiMode: "messages", keyRequired: true, name: "Anthropic" },
   { id: "deepseek", label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "", providerType: "cloud", apiMode: "chat_completions", keyRequired: true, name: "DeepSeek" },
   { id: "openrouter", label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "", providerType: "cloud", apiMode: "chat_completions", keyRequired: true, name: "OpenRouter" },
   { id: "glm", label: "GLM (Z.ai)", baseUrl: "https://api.z.ai/api/paas/v4", model: "", providerType: "cloud", apiMode: "chat_completions", keyRequired: true, name: "GLM" },
@@ -77,13 +77,11 @@ export function isPresetSeedName(value) {
 }
 
 export function providerPreset(provider = {}) {
+  if (provider.api_mode === "disabled") return "disabled";
   // The plan sign-in outranks every URL inference: a subscription profile or
   // connection rides api.openai.com, which would otherwise read as "openai"
   // and put a metered key story back on an operator's plan spend.
   if (provider.auth_mode === "chatgpt_subscription") return "chatgpt_plan";
-  // An Anthropic wire mode always edits back into the Anthropic preset — a
-  // custom-proxy base_url must not have its api_mode silently reset on save.
-  if (provider.api_mode === "messages") return "anthropic";
   // The subscription case returned above, so a Responses wire here is a keyed
   // profile. Without this read-back, api.openai.com would infer the
   // chat_completions "openai" preset and the next save would silently downgrade
@@ -93,7 +91,6 @@ export function providerPreset(provider = {}) {
   if (baseUrl.includes("localhost:11434") || baseUrl.includes("127.0.0.1:11434")) return "ollama";
   if (baseUrl.includes("localhost:8080") || baseUrl.includes("127.0.0.1:8080")) return "llama_cpp";
   if (baseUrl.includes("api.openai.com")) return "openai";
-  if (baseUrl.includes("api.anthropic.com")) return "anthropic";
   if (baseUrl.includes("api.deepseek.com")) return "deepseek";
   if (baseUrl.includes("openrouter.ai")) return "openrouter";
   // The coding-plan base must be checked before the bare z.ai host — plan
@@ -114,7 +111,8 @@ export function presetDefaults(preset) {
 
 /// The preset <select> options, in catalog order (generic escape hatch last).
 export function presetSelectOptions(selected) {
-  return PROVIDER_PRESETS.map((entry) => `<option value="${entry.id}" ${selected === entry.id ? "selected" : ""}>${esc(entry.label)}</option>`).join("");
+  const disabled = selected === "disabled" ? '<option value="disabled" selected>Disabled — choose a provider</option>' : "";
+  return disabled + PROVIDER_PRESETS.map((entry) => `<option value="${entry.id}" ${selected === entry.id ? "selected" : ""}>${esc(entry.label)}</option>`).join("");
 }
 
 export function modelOptions(current = "", preset = "openai_compatible") {
@@ -267,25 +265,74 @@ function configuredConnections() {
   return state.providerConfig?.connections || [];
 }
 
-/// Thinking-style select options. Values are the runtime's `ThinkingStyle`
-/// wire ids (snake_case — the same strings the upsert payload accepts); ""
-/// is Auto (no pin, detection decides).
+/// The outbound thinking dialects, labelled by the provider that speaks them
+/// rather than by their wire field. Values are the runtime's `ThinkingStyle`
+/// wire ids (snake_case — the same strings the upsert payload accepts).
 const THINKING_STYLES = [
-  ["", "Auto (detect from endpoint + model)"],
-  ["none", "None — never emit thinking keys"],
-  ["effort", "reasoning_effort string (OpenAI-style)"],
-  ["responses_effort", "reasoning.effort object (OpenAI Responses)"],
-  ["numeric_effort", "reasoning_effort number (0–100 scale)"],
-  ["glm_toggle", "GLM thinking.type toggle"],
-  ["qwen_toggle", "Qwen enable_thinking toggle"],
-  ["deepseek_thinking", "DeepSeek thinking object (current API)"],
-  ["deepseek_model", "DeepSeek model pair (chat ↔ reasoner)"],
-  ["openrouter_effort", "OpenRouter nested reasoning.effort"],
-  ["messages_budget", "Anthropic Messages thinking budget"],
+  ["effort", "OpenAI — reasoning_effort string"],
+  ["responses_effort", "OpenAI Responses — reasoning.effort object"],
+  ["numeric_effort", "OpenCode Zen — reasoning_effort number (0–100)"],
+  ["glm_toggle", "GLM — thinking.type toggle (pre-5.3)"],
+  ["glm_effort", "GLM 5.3 — reasoning_effort low/high/max"],
+  ["qwen_toggle", "Qwen — enable_thinking toggle"],
+  ["deepseek_thinking", "DeepSeek — thinking object"],
+  ["deepseek_model", "DeepSeek — chat ↔ reasoner model pair"],
+  ["openrouter_effort", "OpenRouter — nested reasoning.effort"],
 ];
 
-export function thinkingStyleOptions(selected) {
-  return THINKING_STYLES.map(([value, label]) => `<option value="${esc(value)}" ${selected === value ? "selected" : ""}>${esc(label)}</option>`).join("");
+const THINKING_STYLE_LABELS = Object.fromEntries(THINKING_STYLES);
+
+/// The dialects that belong to the same endpoint family as a resolved style —
+/// the "Detected for this endpoint" group, so a ChatGPT or GLM profile
+/// opens on the rows that apply instead of reading the whole matrix. Empty
+/// for an unrecognized endpoint: every dialect then sits in one plain group.
+const THINKING_STYLE_FAMILY = {
+  effort: ["effort"],
+  responses_effort: ["responses_effort"],
+  numeric_effort: ["numeric_effort"],
+  glm_toggle: ["glm_toggle", "glm_effort"],
+  glm_effort: ["glm_effort", "glm_toggle"],
+  qwen_toggle: ["qwen_toggle"],
+  deepseek_thinking: ["deepseek_thinking", "deepseek_model"],
+  deepseek_model: ["deepseek_model", "deepseek_thinking"],
+  openrouter_effort: ["openrouter_effort"],
+  none: [],
+};
+
+/// The Auto row's own label: names what detection resolves to (the GET
+/// payload's `thinking_style` is already the resolved value), so the closed
+/// select answers "what will this endpoint get?" — an unrecognized endpoint
+/// says nothing is sent instead of leaving the operator guessing.
+export function thinkingAutoLabel(resolved) {
+  if (!resolved) return "Auto (detect from endpoint + model)";
+  if (resolved === "none") return "Auto — nothing sent (dialect not recognized)";
+  return `Auto — ${THINKING_STYLE_LABELS[resolved] || resolved}`;
+}
+
+function thinkingStyleGroup(label, values, selected) {
+  const rows = values
+    .map((value) => `<option value="${esc(value)}" ${selected === value ? "selected" : ""}>${esc(THINKING_STYLE_LABELS[value] || value)}</option>`)
+    .join("");
+  return `<optgroup label="${esc(label)}">${rows}</optgroup>`;
+}
+
+/// Thinking-style select options: Auto first (carrying the resolved dialect
+/// in its label), the explicit Off switch second, then the endpoint's own
+/// family and — last — every other dialect. `pin` is the operator's raw pin
+/// ("" = Auto), never the resolved style, so a save never freezes a
+/// merely-detected dialect. Without a resolved style the wire mode picks the
+/// family (a Responses-wire connection opens on its own group).
+export function thinkingStyleOptions({ pin = "", resolved = "", apiMode = "" } = {}) {
+  const selected = pin || "";
+  const familyStyle = resolved || (apiMode === "responses" ? "responses_effort" : "");
+  const family = THINKING_STYLE_FAMILY[familyStyle] || [];
+  const auto = `<option value="" ${selected === "" ? "selected" : ""}>${esc(thinkingAutoLabel(resolved))}</option>`;
+  const off = `<option value="none" ${selected === "none" ? "selected" : ""}>Off — never send thinking keys</option>`;
+  const others = THINKING_STYLES.map(([value]) => value).filter((value) => !family.includes(value));
+  const groups = [];
+  if (family.length) groups.push(thinkingStyleGroup("Detected for this endpoint", family, selected));
+  if (others.length) groups.push(thinkingStyleGroup(family.length ? "Other provider dialects" : "Thinking dialects", others, selected));
+  return [auto, off, ...groups].join("");
 }
 
 /// Thinking-level select options. "" is unset (nothing emitted — the body
@@ -486,10 +533,10 @@ export function connectionModal(connectionId = "") {
         <label>API key<input name="api_key" type="password" autocomplete="new-password" data-input="provider-api-key" placeholder="${existing?.api_key_configured ? "Configured; leave blank to preserve" : defaults.keyRequired ? `Required for ${defaults.name}` : "Optional for local endpoints"}"></label>
         <span class="hint">Stored once in the local secrets file and reused by every model profile under this connection.</span>
       </div>
-      <div data-auth-scope="chatgpt_subscription"${planConnection ? "" : " hidden"}><div class="chatgpt-connect-row"><button type="button" class="primary" data-action="connect-chatgpt">Connect ChatGPT…</button><button type="button" data-action="signout-chatgpt" hidden>Sign out</button><span id="chatgptAuthStatusConnection" class="hint" aria-live="polite">Checking sign-in…</span></div><span class="hint">Signs in once in your browser. Every model profile under this connection spends the signed-in ChatGPT plan (Plus/Pro) on the Responses wire — no API key. The credential stays in the local config dir (0600). Sign out drops it; the next Connect registers a different app.</span></div>
+      <div data-auth-scope="chatgpt_subscription"${planConnection ? "" : " hidden"}><div class="chatgpt-connect-row"><button type="button" class="primary" data-action="connect-chatgpt">Connect ChatGPT…</button><button type="button" data-action="signout-chatgpt" hidden>Sign out</button><span id="chatgptAuthStatusConnection" class="hint" aria-live="polite">Checking sign-in…</span></div><span class="hint">Signs in once in your browser. Every model profile under this connection spends the signed-in ChatGPT plan (Plus/Pro) on the Responses wire — no API key. The credential stays in the local config dir (0600). Sign out removes local tokens but keeps the verified registration for reconnecting.</span></div>
       <label>Timeout (seconds)<input name="timeout_seconds" type="number" min="1" max="3600" step="1" value="${esc(existing?.timeout_seconds ?? 60)}"></label>
-      <label>Thinking style<select name="thinking_style">${thinkingStyleOptions(existing?.thinking_style ?? "")}</select><span class="hint">The per-endpoint default every profile on this connection inherits (a profile's own pin wins). Auto detects from the endpoint and model name.</span></label>
-      <label>Thinking level<select name="reasoning_effort">${thinkingLevelOptions(existing?.reasoning_effort ?? "")}</select><span class="hint">The default level profiles inherit; unset emits nothing.</span></label>
+      <label>Thinking style<select name="thinking_style">${thinkingStyleOptions({ pin: existing?.thinking_style ?? "", apiMode: existing?.api_mode ?? defaults.apiMode })}</select><span class="hint">The per-endpoint default every profile on this connection inherits (a profile's own pin wins). Auto reads each model's endpoint and name — leave it there unless this endpoint rejects thinking keys or speaks a dialect Auto can't detect.</span></label>
+      <label>Thinking level<select name="reasoning_effort">${thinkingLevelOptions(existing?.reasoning_effort ?? "")}</select><span class="hint">On Responses models without Off, Off requests Low. The default level profiles inherit; unset emits nothing.</span></label>
       <span class="hint">Applies to every profile on this connection: the total deadline for non-streaming requests, and the maximum silent gap between streamed chunks while a generation is live (long thinking turns keep streaming past it). Raise it for reasoning-heavy models whose turns run long.</span>
       <div class="connection-models"><button type="button" data-action="discover-connection-models">Detect Models</button><span id="connectionModelsLabel" class="hint discover-status" aria-live="polite">Detect models before adding profiles.</span></div>
       <div class="button-row"><button class="primary" type="submit">${existing ? "Save Connection" : "Create Connection"}</button>${existing ? `<button class="danger" type="button" data-action="delete-connection" data-connection="${esc(existing.id)}">Delete</button>` : ""}</div>
@@ -846,6 +893,36 @@ function memoryRetentionCard() {
   });
 }
 
+function grugDefaultCard() {
+  const enabled = state.swarmConfig?.default_on;
+  return settingsCard({
+    label: "Grug Swarm by default",
+    desc: "Let the model delegate in new and existing chats. A thread’s own On or Off choice takes priority.",
+    tip: "Applies on the next run. This does not start workers or change their permissions.",
+    control: typeof enabled === "boolean"
+      ? `<div class="segment-control" role="group" aria-label="Grug Swarm by default">
+          <button type="button" class="${enabled ? "active" : ""}" aria-pressed="${enabled}" data-action="grug-default" data-enabled="on">On</button>
+          <button type="button" class="${!enabled ? "active" : ""}" aria-pressed="${!enabled}" data-action="grug-default" data-enabled="off">Off</button>
+        </div>`
+      : '<span class="hint">Swarm settings unavailable</span>',
+  });
+}
+
+function consultEnabledCard() {
+  const enabled = state.consultSettings?.enabled;
+  return settingsCard({
+    label: "Consult (Big Brain reach-up)",
+    desc: "Let a Small Brain call the consult tool mid-turn to ask the configured Big Brain for guidance. Off by default; Off unregisters the tool for new runs and leaves the Big Brain profile and caps configured.",
+    tip: "Applies on the next run after the gateway reloads. The switch stays readable while off so you can turn it back on.",
+    control: typeof enabled === "boolean"
+      ? `<div class="segment-control consult-enabled-segment" role="group" aria-label="Consult">
+          <button type="button" class="${enabled ? "active" : ""}" aria-pressed="${enabled}" data-action="set-consult-enabled" data-enabled="on">On</button>
+          <button type="button" class="${!enabled ? "active" : ""}" aria-pressed="${!enabled}" data-action="set-consult-enabled" data-enabled="off">Off</button>
+        </div>`
+      : '<span class="hint">Consult settings unavailable</span>',
+  });
+}
+
 function advancedSettingsBody(configPath) {
   const recovery = state.recoverySettings;
   const recoveryOptions = (recovery?.profiles || []).map((profile) =>
@@ -871,7 +948,7 @@ function advancedSettingsBody(configPath) {
     compactionStrategy: brief.compaction_strategy ?? "llm",
     archiveRetention: brief.compaction_archive_retention ?? 5,
     reserve: brief.compaction_reserve_tokens ?? 32768,
-    threshold: brief.compression_threshold ?? 0.5,
+    threshold: brief.compression_threshold ?? 0.8,
     microRatio: brief.microcompact_ratio ?? 0.9,
     keepRecent: brief.microcompact_keep_recent ?? 5,
     parallelWidth: brief.parallel_tool_call_width ?? 4,
@@ -946,6 +1023,7 @@ function advancedSettingsBody(configPath) {
         <button type="button" class="${state.progressHud === "off" ? "active" : ""}" aria-pressed="${state.progressHud === "off"}" data-action="set-progress-hud" data-mode="off">Off</button>
       </div>`,
     })}
+    ${grugDefaultCard()}
     ${settingsCard({
       label: "New threads start in Full Access",
       desc: "Every thread you create in this app is armed with the pair the Full Access pill writes — approval policy = unattended, sandbox = full access — so you stop re-enabling it thread by thread.",
@@ -971,6 +1049,7 @@ function advancedSettingsBody(configPath) {
         ? `<select data-action="set-recovery-profile" data-commit="change" aria-label="Harness recovery profile">${recoveryOptions}</select>`
         : `<span class="hint">Loading…</span>`,
     })}
+    ${consultEnabledCard()}
     <form class="form-stack gateway-runtime-form" data-form="gateway-settings" novalidate>
       <h3>Gateway runtime</h3>
       <label>Background refresh<input name="background_refresh_seconds" type="number" min="${minimum}" value="${esc(settings.background_refresh_seconds ?? 60)}" required></label>
@@ -999,7 +1078,7 @@ function advancedSettingsBody(configPath) {
       <label class="check"><input name="repo_map" type="checkbox" ${loop.repoMap ? "checked" : ""}> Repository map <span class="hint">Inject the ranked symbol index into the volatile tail. Aimed at weak models that would otherwise grep blind; native <code>repo_context</code>/<code>repo_symbols</code> tools stay available either way.</span></label>
       <label>Instruction budget (all tiers)<input name="instruction_budget_chars" type="number" min="0" step="1024" value="${esc(loop.budget ?? 0)}"><span class="hint">Characters across all injected AGENTS.md combined; over budget the broadest tier drops whole; 0 = unbounded.</span><details class="hint-details"><summary>Why</summary>Characters across every injected AGENTS.md combined. Over budget the broadest convention is dropped whole before any file is shortened, so the file nearest your work survives intact, and the brief says what it dropped. 0 = unbounded; the shipped default is a backstop sized above an ordinary repo.</details></label>
       <label>Per-file cap<input name="max_instruction_file_chars" type="number" min="0" step="100" value="${esc(loop.cap ?? 0)}"><span class="hint">Characters per file, head-truncated with its structure intact. 0 injects each file whole.</span></label>
-      <label>Commit attribution<select name="commit_attribution"><option value="oxagent" ${loop.commitAttribution === "oxagent" ? "selected" : ""}>OxAgent co-author</option><option value="strip" ${loop.commitAttribution === "strip" ? "selected" : ""}>Strip model trailers</option><option value="off" ${loop.commitAttribution === "off" ? "selected" : ""}>Off — pass through</option></select><span class="hint">A managed hook drops model co-author trailers on session commits; OxAgent mode adds its own. Applies next commit.</span><details class="hint-details"><summary>Why</summary>A managed git hook rewrites commit messages in session workspaces: model co-author trailers (Claude, GPT, …) are dropped, and "OxAgent co-author" also appends <code>Co-Authored-By: OxAgent</code>. Off restores stock git behavior. Applies from the next commit.</details></label>
+      <label>Commit attribution<select name="commit_attribution"><option value="oxagent" ${loop.commitAttribution === "oxagent" ? "selected" : ""}>OxAgent co-author</option><option value="strip" ${loop.commitAttribution === "strip" ? "selected" : ""}>Strip model trailers</option><option value="off" ${loop.commitAttribution === "off" ? "selected" : ""}>Off — pass through</option></select><span class="hint">A managed hook drops model co-author trailers on session commits; OxAgent mode adds its own. Applies next commit.</span><details class="hint-details"><summary>Why</summary>A managed git hook rewrites commit messages in session workspaces: model co-author trailers (GPT, Gemini, …) are dropped, and "OxAgent co-author" also appends <code>Co-Authored-By: OxAgent</code>. Off restores stock git behavior. Applies from the next commit.</details></label>
       <h3>Context guardrails</h3>
       <p class="auto-help">Compaction and tiers keep long runs inside the model's context window; these set when they fire and how recoveries retry.</p>
 <details class="hint-details"><summary>Why</summary>How the loop keeps a long run inside the model's context window — every value here is yours to move. A run that fires hundreds of small tool calls cannot balloon the wire past the window; these set how early the tiers act and how often recovery retries.</details>
@@ -1077,7 +1156,7 @@ function configFileEditor(configPath) {
 }
 
 export function providerForm(provider = {}, existing = false) {
-  const preset = providerPreset(provider);
+  const preset = providerPreset(connectionById(provider.connection) || provider);
   const defaults = presetDefaults(preset);
   const currentModel = provider.model ?? defaults.model;
   const connectionId = provider.connection || "";
@@ -1101,7 +1180,7 @@ export function providerForm(provider = {}, existing = false) {
       : `<span class="hint">The API key is stored on the connection and is not copied into this model profile.</span>`)
     : `
     <div data-auth-scope="api_key"${planAuth ? " hidden" : ""}><label>API key<input name="api_key" type="password" autocomplete="new-password" data-input="provider-api-key" data-required-when-key="${defaults.keyRequired && !provider.api_key_configured ? 1 : 0}"${defaults.keyRequired && !provider.api_key_configured && !planAuth ? " required" : ""} placeholder="${provider.api_key_configured ? "Configured; leave blank to preserve" : defaults.keyRequired ? `Required for ${defaults.name}` : "Optional"}"></label><span class="hint">Stored locally in the OxAgent config dir (secrets.json, 0600). No OS keychain prompts.</span></div>
-    <div data-auth-scope="chatgpt_subscription"${planAuth ? "" : " hidden"}><div class="chatgpt-connect-row"><button type="button" class="primary" data-action="connect-chatgpt">Connect ChatGPT…</button><button type="button" data-action="signout-chatgpt" hidden>Sign out</button><span id="chatgptAuthStatus" class="hint" aria-live="polite">${planAuth ? "Checking sign-in…" : ""}</span></div><span class="hint">ChatGPT runs on the signed-in plan (Plus/Pro) — no API key, flat rate, Responses wire only. The sign-in opens in your browser; OxAgent never sees your ChatGPT password. Plan coverage needs the <code>chatgpt.tokens.use.direct</code> scope — run Connect again if a sign-in lacks it. Sign out drops the stored credential; the next Connect registers a different app.</span></div>`}
+    <div data-auth-scope="chatgpt_subscription"${planAuth ? "" : " hidden"}><div class="chatgpt-connect-row"><button type="button" class="primary" data-action="connect-chatgpt">Connect ChatGPT…</button><button type="button" data-action="signout-chatgpt" hidden>Sign out</button><span id="chatgptAuthStatus" class="hint" aria-live="polite">${planAuth ? "Checking sign-in…" : ""}</span></div><span class="hint">ChatGPT runs on the signed-in plan (Plus/Pro) — no API key, flat rate, Responses wire only. The sign-in opens in your browser; OxAgent never sees your ChatGPT password. Plan coverage needs the <code>chatgpt.tokens.use.direct</code> scope — run Connect again if a sign-in lacks it. Sign out removes local tokens but keeps the verified registration for reconnecting.</span></div>`}
 
     <label>Run length (turns)<input name="max_iterations" type="number" min="0" max="${MAX_ITERATIONS_CEILING}" step="1" value="${esc(provider.max_iterations ?? MAX_ITERATIONS_DEFAULT)}"><span class="hint">How many turns one run may take. At the limit the run stops and waits for your Continue — raise it for long jobs, lower it to cap a runaway, or set 0 for no turn limit.</span></label>
 
@@ -1119,8 +1198,8 @@ export function providerForm(provider = {}, existing = false) {
     <details class="advanced-settings"><summary>Advanced settings</summary>
       <div class="form-grid"><label>Temperature<input name="temperature" type="number" step="0.1" min="0" max="2" value="${esc(provider.temperature ?? TEMPERATURE_DEFAULT)}"></label><label>Timeout<input name="timeout_seconds" type="number" min="1" max="3600" step="1" value="${esc(provider.timeout_seconds ?? 60)}"></label><label>Retries<input name="max_retries" type="number" min="0" max="20" step="1" value="${esc(provider.max_retries ?? 3)}"></label><label>History window<input name="max_history_window" type="number" min="1" max="10000" step="1" value="${esc(provider.max_history_window ?? 40)}"></label><label>Tool output characters<input name="max_tool_output_chars" type="number" min="1" max="1000000" step="1" value="${esc(provider.max_tool_output_chars ?? 4000)}"></label><label>Context window (tokens)<input name="context_window_tokens" type="number" min="1000" max="10000000" step="1" value="${provider.context_window_tokens ? esc(provider.context_window_tokens) : ""}" placeholder="${provider.resolved_context_window_tokens ? `resolved: ${esc(provider.resolved_context_window_tokens)}` : "auto"}"><span class="hint">Leave blank to resolve from the model catalog; the discovered value prefills when the provider reports one.</span></label><label>Retained turn text (bytes)<input name="turn_text_char_cap" type="number" min="0" max="8000000" step="1" value="${esc(provider.turn_text_char_cap ?? "")}" placeholder="inherit"><span class="hint">Limit per field (reasoning and answer). Blank inherits the global limit; 0 uses the 8,000,000-byte host ceiling. The stream output cap below is separate.</span></label><label>Stream output cap<input name="stream_output_char_cap" type="number" min="1000" max="100000000" step="1" value="${provider.stream_output_char_cap ? esc(provider.stream_output_char_cap) : ""}" placeholder="default: 1000000"><span class="hint">Per-call streaming budget in characters (reasoning + answer + tool calls). Leave blank for the built-in 1,000,000-char runaway guard; raise it only for models that legitimately think longer.</span></label><label>Stream stall timeout (s)<input name="stream_stall_seconds" type="number" min="30" max="3600" step="1" value="${provider.stream_stall_seconds ? esc(provider.stream_stall_seconds) : ""}" placeholder="default: 600"><span class="hint">How long a stream may send keep-alives with no model output before it is reaped. Leave blank for the built-in 600 s; tighten it for models that never legitimately pause.</span></label></div>
       <label class="check"><input name="compact_mode" type="checkbox" ${provider.compact_mode ?? defaults.compactMode ? "checked" : ""}> Tiny model mode <span class="hint">— shorter prompts and tool schemas for small local models; unrelated to context compaction</span></label>
-      <label>Thinking style<select name="thinking_style">${thinkingStyleOptions(provider.thinking_style_pin ?? "")}</select><span class="hint">Auto detects from the endpoint and model name. Pin a style only when the endpoint accepts a dialect detection can't know (e.g. a numeric 0–100 reasoning scale) or to suppress one it rejects.</span></label>
-      <label>Thinking level<select name="reasoning_effort">${thinkingLevelOptions(provider.reasoning_effort ?? "")}</select><span class="hint">The profile-level default; the composer's thinking picker overrides it per session. Unset emits nothing — the request body stays untouched.</span></label>
+      <label>Thinking style<select name="thinking_style">${thinkingStyleOptions({ pin: provider.thinking_style_pin ?? "", resolved: provider.thinking_style ?? "", apiMode: provider.api_mode ?? defaults.apiMode })}</select><span class="hint">How reasoning is carried on the request. Auto reads the endpoint and model name — leave it there unless the endpoint rejects thinking keys or speaks a dialect Auto can't detect.</span></label>
+      <label>Thinking level<select name="reasoning_effort">${thinkingLevelOptions(provider.reasoning_effort ?? "")}</select><span class="hint">On Responses models without Off, Off requests Low. The profile-level default; the composer's thinking picker overrides it per session. Unset emits nothing — the request body stays untouched.</span></label>
       <label>Workspace action policy<select name="tool_use_policy"><option value="required_for_workspace_tasks" ${provider.tool_use_policy === "required_for_workspace_tasks" ? "selected" : ""}>Require an initial tool action</option><option value="auto" ${provider.tool_use_policy === "required_for_workspace_tasks" ? "" : "selected"}>Let the model decide</option></select><span class="hint">Let the model decide is the default. Required nudges a coding run that would finish on a planning sentence alone.</span></label>
       <label class="check"><input name="inline_images" type="checkbox" ${provider.inline_images !== false ? "checked" : ""}> Inline images</label>
       <label class="check"><input name="experimental_text_tool_protocol" type="checkbox" ${provider.experimental_text_tool_protocol ? "checked" : ""}> Use experimental text tool protocol for small local models</label>
@@ -1227,6 +1306,14 @@ export async function discoverModels(selectPreferred = false, formType = "provid
     return;
   }
   const data = formData(form);
+  const blocked = disabledTransportMessage(data);
+  if (blocked) {
+    setDiscoverTone(label, null);
+    label.textContent = blocked;
+    state.discoveredModels = [];
+    state.discoveredContextWindows = {};
+    return;
+  }
   // Plan-auth profiles discover against the pinned public API root with the
   // stored sign-in — no base URL and no key input is involved, so both
   // guards below stand down; the gateway owns the endpoint and the token.
@@ -1472,7 +1559,16 @@ function endpointConnectionFor(data) {
   return { id, displayName: String(data.display_name || "").trim() || id, create: true };
 }
 
+function disabledTransportMessage(data) {
+  if (data.connection && connectionById(data.connection)?.api_mode === "disabled") {
+    return "Choose a supported provider on the connection first.";
+  }
+  return data.preset === "disabled" ? "Select a supported provider before using this endpoint." : "";
+}
+
 export async function saveProvider(form, data) {
+  const blocked = disabledTransportMessage(data);
+  if (blocked) { showToast(blocked, "bad"); return; }
   const displayName = String(data.display_name || "").trim();
   // A blank name is a valid choice now — the profile is labeled from its model
   // — so the id falls back to the model (plus the role, which the form no
@@ -1567,10 +1663,10 @@ export async function saveProvider(form, data) {
           max_retries: Number(data.max_retries || 3),
           provider_type: presetDefaults(data.preset).providerType,
           // The preset select owns the wire mode for inline providers — picking
-          // Anthropic writes api_mode "messages" with no protocol jargon in the
-          // UI. Connection-backed profiles (chosen or endpoint-linked) omit the
-          // field (absent = no change): the connection owns transport and its
-          // api_mode wins at resolve time.
+          // a Responses preset writes api_mode "responses" with no protocol
+          // jargon in the UI. Connection-backed profiles (chosen or
+          // endpoint-linked) omit the field (absent = no change): the
+          // connection owns transport and its api_mode wins at resolve time.
           // A ChatGPT-plan profile keeps its wire mode: the subscription
           // route is responses-only, so a preset whose default is
           // chat_completions must never win on save. The preset — not a
@@ -1657,7 +1753,7 @@ export function connectionMissingFieldMessage(data) {
 }
 
 export async function saveConnection(form, data) {
-  const missing = connectionMissingFieldMessage(data);
+  const missing = disabledTransportMessage(data) || connectionMissingFieldMessage(data);
   if (missing) {
     showToast(missing, "bad");
     return;
@@ -1719,8 +1815,8 @@ export async function saveConnection(form, data) {
           reasoning_effort: data.reasoning_effort === "" ? null : data.reasoning_effort,
           // The preset select owns transport classification for the whole
           // connection — provider_type (local/cloud) and the wire mode the
-          // profiles on it resolve (Anthropic → "messages", the plan → the
-          // Responses wire its token is accepted by).
+          // profiles on it resolve (the plan → the Responses wire its token is
+          // accepted by).
           provider_type: presetDefaults(presetId).providerType,
           api_mode: planConnection ? "responses" : presetDefaults(presetId).apiMode,
         },
@@ -1754,11 +1850,6 @@ function chatgptAccountLine(account) {
     : `Connected as ${label} — plan scope MISSING; run Connect again`;
 }
 
-// The sign-out control appears only while a credential is stored. Connect
-// reuses the registration the server already issued, so a registration that has
-// spent its share of the plan stays spent; dropping the credential makes the
-// next Connect register a new app, which the operator's ChatGPT plan lists with
-// its own untouched share.
 function paintSignOut(form, connected) {
   const btn = form?.querySelector('[data-action="signout-chatgpt"]');
   if (btn) btn.hidden = !connected;
@@ -1851,10 +1942,6 @@ export async function refreshChatGptAuthStatus(form) {
   }
 }
 
-// Drop the stored ChatGPT credential. Connect would otherwise re-authorize the
-// same registration (the gateway passes the stored client id through), so an
-// app that has spent its share of the operator's plan cannot recover by
-// reconnecting — only by registering again, which this makes possible.
 export async function signOutChatGpt(form) {
   const statusEl = form?.querySelector("#chatgptAuthStatus, #chatgptAuthStatusConnection");
   const say = (text, isError = false) => {
@@ -1874,7 +1961,7 @@ export async function signOutChatGpt(form) {
     paintSignOut(form, false);
     const connectBtn = form?.querySelector('[data-action="connect-chatgpt"]');
     if (connectBtn) connectBtn.textContent = "Connect ChatGPT…";
-    say("Signed out. Connect again to register a fresh sign-in.");
+    say("Signed out. Connect again to sign in.");
   } catch (error) {
     say(`Couldn't sign out: ${error?.message ?? error}`, true);
   } finally {

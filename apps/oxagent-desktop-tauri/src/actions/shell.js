@@ -53,7 +53,7 @@ import { closeCanvas } from "../state/canvas.js";
 import { writeClipboardText } from "../lib/clipboard-write.js";
 import { dismissGatewayDown } from "../state/gateway-health.js";
 import { playRunSound } from "../state/sounds.js";
-import { mutate, gateway, loadAnalyticsTab, loadBenchmarkAnalytics, loadAgentAnalytics, loadAnalyticsRuns, loadRunCost, loadUsageStats, loadPivot, loadBrainRouterSettings, loadRecoverySettings, loadMemorySettings, loadAgentLoopSettings, saveConfigFile, loadCore, purgeMemory, setRecoveryProfile, setPersona, refreshAll, retryLastFailed, getSessionSettings, patchSessionSetting, getFullAccessState, setFullAccess, deriveFullAccess, refreshSwarmSettings, refreshSwarmCrews, refreshWorkspaceGitState, setAutonomous, setRoster, loadSupporting } from "../api.js";
+import { mutate, gateway, loadAnalyticsTab, loadBenchmarkAnalytics, loadAgentAnalytics, loadAnalyticsRuns, loadRunCost, loadUsageStats, loadPivot, loadBrainRouterSettings, loadRecoverySettings, loadConsultSettings, loadMemorySettings, loadAgentLoopSettings, saveConfigFile, loadCore, purgeMemory, setRecoveryProfile, setPersona, refreshAll, retryLastFailed, getSessionSettings, patchSessionSetting, getFullAccessState, setFullAccess, deriveFullAccess, refreshSwarmSettings, refreshSwarmCrews, refreshWorkspaceGitState, setAutonomous, setRoster, loadSupporting } from "../api.js";
 import { mountChart, disposeChart, disposeAllCharts } from "../render/chart.js";
 import {
   kickAllDevices,
@@ -1079,6 +1079,8 @@ export const clicks = {
     Promise.all([
       loadMemorySettings().catch(() => {}),
       loadRecoverySettings(),
+      loadConsultSettings().catch(() => {}),
+      refreshSwarmSettings(),
     ])
       .then(() => {
         if (!modalLoadAlive(load)) return; // closed mid-load — don't reopen
@@ -1120,9 +1122,6 @@ export const clicks = {
   "connect-chatgpt"({ target }) {
     void connectChatGpt(target.closest("form"));
   },
-  // The provider form's "Sign out": drops the stored ChatGPT credential so the
-  // next Connect registers a new app instead of re-authorizing one that has
-  // spent its share of the operator's plan.
   "signout-chatgpt"({ target }) {
     void signOutChatGpt(target.closest("form"));
   },
@@ -1693,6 +1692,29 @@ export const clicks = {
       onConfirm: () => applyFullAccess(sessionId, true),
     });
   },
+  async "grug-default"({ target }) {
+    const enabled = target.dataset.enabled === "on";
+    if (state.swarmConfig?.default_on === enabled) return;
+    const buttons = target.parentElement.querySelectorAll("button");
+    for (const button of buttons) button.disabled = true;
+    try {
+      const saved = await gateway("/api/v1/swarm-settings", {
+        method: "PATCH", body: { default_on: enabled },
+      });
+      if (saved?.default_on !== enabled) throw new Error("Gateway did not save the Grug Swarm default.");
+      state.swarmConfig = saved;
+      for (const button of buttons) {
+        const active = button === target;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      }
+      requestRender();
+    } catch (error) {
+      showToast(error?.message || "Could not save the Grug Swarm default.", "warn");
+    } finally {
+      for (const button of buttons) button.disabled = false;
+    }
+  },
   // Settings → Advanced: the new-thread Full Access default. Arming it runs the
   // SAME consent modal a per-thread enable does — the grants list is what the
   // operator accepts for every thread they create from then on — then persists
@@ -1730,6 +1752,26 @@ export const clicks = {
     } catch (error) {
       showToast(`Couldn't save recovery profile: ${esc(String(error?.message ?? error))}`, "error");
     }
+  },
+  // Settings → Advanced: the `[consult] enabled` switch. The gateway reloads
+  // the generation, so the `consult` tool is registered or unregistered for
+  // runs started after this lands.
+  "set-consult-enabled"({ target }) {
+    const enabled = target.dataset.enabled !== "off";
+    return mutate(
+      async () => {
+        state.consultSettings = await gateway("/api/v1/consult-settings", {
+          method: "PATCH",
+          body: { enabled },
+        });
+      },
+      async () => {
+        settingsModal();
+        showToast(enabled
+          ? "Consult on — Small Brains can reach up to the Big Brain again."
+          : "Consult off — the `consult` tool is unregistered for new runs.", "good");
+      },
+    );
   },
   // The GLOBAL persona pin (Settings → Basic): one voice for every session
   // and every model — there is no per-model persona. "" (No persona) clears

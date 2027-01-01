@@ -17,7 +17,7 @@ import {
 } from "../state.js";
 import { raiseFloatWindow } from "../state/float.js";
 import { closeFloatWindowSurface } from "./float-windows.js";
-import { loadCommandCenter, pauseRun, resumeRun, cancelRun, compactSession, loadSession, lastUserMessageFor, mutate, patchGoal, refreshDelegations, startCommandCenterPoll } from "../api.js";
+import { loadCommandCenter, pauseRun, resumeRun, cancelRun, compactSession, loadSession, lastUserTurnFor, mutate, patchGoal, refreshDelegations, startCommandCenterPoll } from "../api.js";
 import { reconcileContextFrame, compactionState, noteCompactionStarted, noteCompactionSettled } from "../state/context-usage.js";
 import { showToast } from "../render.js";
 import { toggleCommandCenterSection } from "../render/command-center.js";
@@ -100,8 +100,18 @@ async function restartSession(sessionId, resolveMessage, appNudge = false) {
     return;
   }
   let message;
+  let editMessageIndex;
   try {
-    message = await resolveMessage();
+    const resolved = await resolveMessage();
+    // A turn resolver (Retry) hands back the durable user turn with its
+    // persisted index: re-running it in place keeps ONE user bubble instead of
+    // appending a duplicate on every retry click.
+    if (resolved && typeof resolved === "object") {
+      message = resolved.content;
+      if (Number.isInteger(resolved.index)) editMessageIndex = resolved.index;
+    } else {
+      message = resolved;
+    }
   } catch (error) {
     showToast(error.message, "bad");
     return;
@@ -121,7 +131,11 @@ async function restartSession(sessionId, resolveMessage, appNudge = false) {
   // A message the app authored — the no-user-message fallback or the Continue
   // verb's prompt — is the app's voice: `origin: "continue"` renders it as the
   // nudge chip, never a You-bubble. A replayed operator message keeps its bubble.
-  streamSend(message, [], { sessionId, origin: nudged || appNudge ? "continue" : undefined }).catch(() => {});
+  streamSend(message, [], {
+    sessionId,
+    origin: nudged || appNudge ? "continue" : undefined,
+    editMessageIndex,
+  }).catch(() => {});
   if (nudged) showToast("No user message to re-send — sent a continue nudge instead.", "info");
   await loadCommandCenter();
   requestRender();
@@ -231,7 +245,7 @@ export const clicks = {
   // failure, so reaching it never requires opening the thread first.
   "command-retry"({ target }) {
     const sessionId = target.dataset.session;
-    return sessionId ? restartSession(sessionId, () => lastUserMessageFor(sessionId)) : undefined;
+    return sessionId ? restartSession(sessionId, () => lastUserTurnFor(sessionId)) : undefined;
   },
   // Carry on from a run that stopped at its turn bound (the same split the
   // thread banner draws: re-sending the original request would redo the work

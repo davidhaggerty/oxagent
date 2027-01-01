@@ -1,22 +1,17 @@
 // Link clicks in rendered content (transcript markdown, About, docs).
 //
-// The webview IS the app shell, so an anchor must never navigate it. The
-// renderer already stamps absolute http(s) links with `target="_blank"`
-// (lib/markdown.js), but a Tauri webview has no window to hand a `_blank`
-// click to and no default new-window handler — so the click landed on the
-// floor: nothing opened, nothing appeared, no error. That is the dead-link
-// report (it read as "links don't work", PR links included).
+// The webview IS the app shell, so an anchor must never navigate it. A plain
+// click goes straight to the destination the link names: a loopback http(s)
+// target opens in the in-app Canvas when the Canvas is enabled (the panel
+// opens/focuses on the tab, and the gateway push reuses an open tab at that
+// URL), everything else opens in the operator's browser (the shell's
+// `open_in_browser`, scheme-gated http/https).
 //
-// A click now opens the same menu surface the cards use, offering the two
-// places a link can actually go: the operator's browser (the shell's
-// `open_in_browser`, scheme-gated http/https) and the in-app Canvas browser
-// when the target is loopback, which is the only host the Canvas policy
-// frames. Copy Link rides along because a link you cannot open is still a
+// Modified clicks (⌘/Ctrl/Shift/Alt) and middle clicks always go to the
+// browser — the platform habit for "I already know where I want this".
+// Right-click opens the link menu — Open in Browser, Open in Canvas (loopback,
+// Canvas enabled) and Copy Link — because a link you cannot open is still a
 // link you want on the clipboard.
-//
-// Modified clicks (⌘/Ctrl/Shift/Alt) and middle clicks skip the menu and go
-// straight to the browser — the platform habit for "I already know where I
-// want this".
 
 import { state, openUrlInCanvas, selectedSession } from "../state.js";
 import { invoke } from "@tauri-apps/api/core";
@@ -197,12 +192,13 @@ export function isLoopbackLink(href) {
 }
 
 /// The menu for one link. Order is the decision order: the browser is always
-/// available, the Canvas only for a loopback target, then the clipboard.
+/// available, the Canvas only for a loopback target while the Canvas is on,
+/// then the clipboard.
 export function linkMenuItems(href) {
   const url = String(href || "").trim();
   if (!isWebLink(url)) return [];
   const items = [{ action: "link-open-browser", label: "Open in Browser", dataset: { url } }];
-  if (isLoopbackLink(url)) {
+  if (isLoopbackLink(url) && state.canvasEnabled) {
     items.push({ action: "link-open-canvas", label: "Open in Canvas", dataset: { url } });
   }
   items.push("hr", { action: "link-copy", label: "Copy Link", dataset: { url } });
@@ -226,10 +222,10 @@ function menuPoint(anchor) {
   return { x: rect.left, y: rect.bottom + 4 };
 }
 
-function openLinkMenu(anchor, href) {
+function openLinkMenu(anchor, href, point = null) {
   const items = linkMenuItems(href);
   if (!items.length) return;
-  const { x, y } = menuPoint(anchor);
+  const { x, y } = point || menuPoint(anchor);
   state.contextMenu = { kind: "link", x, y, items, trigger: anchor };
   renderContextMenu();
 }
@@ -295,7 +291,11 @@ export function installLinkMenu() {
           openInBrowser(href);
           return;
         }
-        openLinkMenu(anchor, href);
+        if (isLoopbackLink(href) && state.canvasEnabled) {
+          openUrlInCanvas(href);
+          return;
+        }
+        openInBrowser(href);
         return;
       }
       // A schemeless href has no window and no page to fall back on: the shell
@@ -320,6 +320,22 @@ export function installLinkMenu() {
       if (!isWebLink(href)) return;
       event.preventDefault();
       openInBrowser(href);
+    },
+    true,
+  );
+  document.addEventListener(
+    "contextmenu",
+    (event) => {
+      const anchor = event.target?.closest?.("a[href]");
+      if (!anchor) return;
+      const href = anchor.getAttribute("href") || "";
+      if (!isWebLink(href)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const point = event.clientX || event.clientY
+        ? { x: event.clientX, y: event.clientY }
+        : menuPoint(anchor);
+      openLinkMenu(anchor, href, point);
     },
     true,
   );

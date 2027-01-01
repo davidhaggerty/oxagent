@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from '../../fixtures/vendor/three-r187/three.module.js';
-import {createFigurine} from '../../fixtures/harmonic-wonderland-v2/figurine.mjs';
+import {createFigurine} from './figurine.mjs';
 
 function snapshot(root) {
   const nodes=[];

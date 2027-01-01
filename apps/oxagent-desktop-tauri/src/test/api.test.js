@@ -290,6 +290,7 @@ describe("nextBackgroundRefreshSeconds — active runs keep the loop fast", () =
     [{}, { oxloop: { run_id: "r" } }, 3, "active gateway run"],
     [{}, { streaming: { sessionId: "s" } }, 3, "client stream"],
     [{}, { swarm: { status: "running" } }, 3, "swarm running"],
+    [{}, { swarm: { status: "launching" } }, 3, "swarm launching"],
     [{}, { router: { status: "streaming" } }, 3, "router streaming"],
     [{}, { swarm: { status: "done" } }, 60, "finished swarm does not hold the fast tick"],
   ];

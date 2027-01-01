@@ -17,7 +17,7 @@
 //!   timestamp successful sends.
 
 use base64::Engine;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::{sec1::ToSec1Point, Generate};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use shared::error::{Error, Result};
@@ -67,8 +67,8 @@ impl VapidKeys {
     }
 
     fn generate_now() -> Self {
-        let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
-        let public = secret.public_key().to_encoded_point(false);
+        let secret = p256::SecretKey::generate();
+        let public = secret.public_key().to_sec1_point(false);
         Self {
             private_key: hex(&secret.to_bytes()),
             public_key: base64url(public.as_bytes()),
@@ -174,8 +174,8 @@ pub fn encrypt_payload(user_p256dh: &str, user_auth: &str, payload: &[u8]) -> Re
     let auth_secret = base64url_decode(user_auth)?;
 
     // The sender's key pair is ephemeral per message: one record, one use.
-    let eph_secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
-    let eph_public = eph_secret.public_key().to_encoded_point(false);
+    let eph_secret = p256::SecretKey::generate();
+    let eph_public = eph_secret.public_key().to_sec1_point(false);
 
     // The RFC 8291 key schedule: ikm₁ = ECDH(ephemeral, user); prk =
     // HKDF(ikm₁, salt = auth secret, info = "WebPush: info" ‖ 0x00 ‖
@@ -186,7 +186,7 @@ pub fn encrypt_payload(user_p256dh: &str, user_auth: &str, payload: &[u8]) -> Re
     let mut ikm = Vec::with_capacity(14 + 1 + 65 + 65 + 32);
     ikm.extend_from_slice(b"WebPush: info");
     ikm.push(0u8);
-    ikm.extend_from_slice(user_public.to_encoded_point(false).as_bytes());
+    ikm.extend_from_slice(user_public.to_sec1_point(false).as_bytes());
     ikm.extend_from_slice(eph_public.as_bytes());
     let mut prk = [0u8; 32];
     Hkdf::<Sha256>::new(Some(&auth_secret), shared.raw_secret_bytes())
@@ -536,14 +536,23 @@ mod tests {
             .unwrap();
         let secret = decode_hex(&keys.private_key).unwrap();
         let secret_key = p256::SecretKey::from_slice(&secret).unwrap();
-        let derived = secret_key.public_key().to_encoded_point(false);
+        let derived = secret_key.public_key().to_sec1_point(false);
         assert_eq!(derived.as_bytes(), raw.as_slice());
         drop(dir);
     }
 
     #[test]
-    fn vapid_authorization_header_carries_a_verifiable_jwt() {
-        let (_dir, keys) = temp_keys();
+    fn persisted_vapid_identity_signs_a_verifiable_jwt() {
+        // Lock the on-disk format to a test key with an independently derived public point.
+        let dir = tempfile::tempdir().unwrap();
+        let public_key = concat!(
+            "BG_wO5SSQc4drdQ1GeaWDgqFtBppoFwygQOqK84VlMoW",
+            "PE91OlW_AdxT9sCwx-7ni0DG_30lqW4igrmJzvccFEo"
+        );
+        let fixture = serde_json::json!({"private_key": "01".repeat(32), "public_key": public_key});
+        std::fs::write(VapidKeys::path(dir.path()), fixture.to_string()).unwrap();
+        let keys = VapidKeys::load_or_create(dir.path());
+        assert_eq!(keys.public_key_b64url(), public_key);
         let now = chrono::Utc::now();
         let header = sign_vapid(&keys, "https://push.example/send/abc", now).unwrap();
         let rest = header.strip_prefix("vapid t=").expect("vapid header shape");
@@ -585,7 +594,7 @@ mod tests {
         // Play the browser: mint the client keys, encrypt as the gateway
         // would, then check the wire shape the Push API expects.
         let client_secret = p256::SecretKey::from_slice(&random_32_bytes()).unwrap();
-        let client_public = client_secret.public_key().to_encoded_point(false);
+        let client_public = client_secret.public_key().to_sec1_point(false);
         let auth_secret: [u8; 16] = rand::Rng::gen(&mut rand::rngs::OsRng);
         let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
 
@@ -769,9 +778,9 @@ mod delivery_tests {
     }
 
     fn encode_test_key() -> String {
-        let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+        let secret = p256::SecretKey::generate();
         base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(secret.public_key().to_encoded_point(false).as_bytes())
+            .encode(secret.public_key().to_sec1_point(false).as_bytes())
     }
 
     fn encode_test_auth() -> String {

@@ -113,6 +113,58 @@ describe("chatSubagentsStrip", () => {
     expect(html).toContain("1/1 done");
     expect(html).not.toContain('data-action="stop-child"');
   });
+
+  it("folds finished children into one chip per specialist and phase", () => {
+    const spawn = (index, profile, status) => {
+      const session = `0189c1d2-0000-7000-8000-00000000000${index}`;
+      const swarm = { ...ref, child_index: index, worker_slot: index, profile_id: profile };
+      applyChatSubagentEnvelope("s1", {
+        sequence: 1,
+        session_id: session, channel: "swarm-task", swarm,
+        activity: { type: "run_started" },
+      });
+      applyChatSubagentEnvelope("s1", {
+        sequence: 2,
+        session_id: session, channel: "swarm-task", swarm,
+        activity: { type: "run_completed", status },
+      });
+    };
+    spawn(1, "researcher", "completed");
+    spawn(2, "researcher", "completed");
+    spawn(3, "researcher", "completed");
+    spawn(4, "builder", "completed");
+    spawn(5, "builder", "completed");
+    spawn(6, "builder", "cancelled");
+    const html = chatSubagentsStrip();
+    // No per-child rows once every child is settled — one chip per group.
+    expect(html).not.toContain("chat-subagents-row");
+    expect(html.match(/chat-subagents-chip swarm-child--/g)).toHaveLength(3);
+    expect(html).toContain("5/6 done");
+    expect(html).toContain("×3");
+    expect(html).toContain("×2");
+    expect(html).toContain("Stopped");
+  });
+
+  it("keeps a live child on its own row while finished ones fold into chips", () => {
+    applyChatSubagentEnvelope("s1", {
+      sequence: 1,
+      session_id: childSession, channel: "swarm-task",
+      swarm: ref,
+      activity: { type: "run_started" },
+    });
+    hydrateChatSubagents("s1", [
+      { session_id: childSession, channel: "swarm-task", specialist: "worker-a", status: "started" },
+      {
+        session_id: "0189c1d2-0000-7000-8000-000000000009",
+        channel: "swarm-task", specialist: "done-worker", status: "completed",
+      },
+    ]);
+    const html = chatSubagentsStrip();
+    expect(html).toContain("chat-subagents-row swarm-child--started");
+    expect(html).not.toContain("chat-subagents-row swarm-child--completed");
+    expect(html).toContain("chat-subagents-chip swarm-child--completed");
+    expect(html).toContain('data-action="stop-child"');
+  });
 });
 
 describe("delegation window — chat-run children", () => {
@@ -186,15 +238,56 @@ describe("delegation roster rebuilt from the durable child rows", () => {
     expect(swarmActivityWindow()).not.toContain("spinner");
   });
 
-  it("merges task records without overwriting live state and excludes Consults", () => {
+  it("merges task records without overwriting a live card and excludes Consults", () => {
     applyChatSubagentEnvelope("s1", { session_id: childSession, swarm: ref, activity: { type: "run_started" } });
     hydrateChatSubagents("s1", [
-      { session_id: childSession, channel: "swarm-task", task_preview: "investigate", status: "completed" },
+      { session_id: childSession, channel: "swarm-task", task_preview: "investigate", status: "started" },
       { session_id: "consult", channel: "consult", task_preview: "not a worker" },
     ]);
     const cards = state.chatSubagents.s1.waves["1"].children;
     expect(cards).toHaveLength(1);
     expect(cards[0]).toMatchObject({ taskPreview: "investigate", phase: "started" });
+  });
+
+  it("settles a live card from a terminal record when the envelope was missed", () => {
+    // The parent turn ended before this child did, so its `run_completed`
+    // envelope went to a closed chat stream. The record is the only witness.
+    applyChatSubagentEnvelope("s1", {
+      sequence: 1,
+      session_id: childSession,
+      swarm: ref,
+      activity: { type: "run_started" },
+    });
+    applyChatSubagentEnvelope("s1", {
+      sequence: 2,
+      session_id: childSession,
+      swarm: ref,
+      activity: { type: "tool_started", tool_call_id: "t1", tool_name: "read", summary: "read a file" },
+    });
+    expect(chatSubagentsStrip()).toContain('data-action="stop-child"');
+
+    hydrateChatSubagents("s1", [
+      { session_id: childSession, channel: "swarm-task", task_preview: "investigate", status: "completed" },
+    ]);
+
+    const card = state.chatSubagents.s1.waves["1"].children[0];
+    expect(card.phase).toBe("completed");
+    expect(card.activeTool).toBeNull();
+    expect(chatSubagentsStrip()).toContain("1/1 done");
+    expect(chatSubagentsStrip()).not.toContain('data-action="stop-child"');
+  });
+
+  it("never downgrades a settled card from a live-looking record", () => {
+    applyChatSubagentEnvelope("s1", {
+      sequence: 1,
+      session_id: childSession,
+      swarm: ref,
+      activity: { type: "run_completed", status: "completed" },
+    });
+    hydrateChatSubagents("s1", [
+      { session_id: childSession, channel: "swarm-task", status: "started" },
+    ]);
+    expect(state.chatSubagents.s1.waves["1"].children[0].phase).toBe("completed");
   });
 
   it("dismiss hides the strip but keeps the roster and the window", () => {

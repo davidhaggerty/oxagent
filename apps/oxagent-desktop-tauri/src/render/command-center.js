@@ -149,7 +149,7 @@ export function commandCenterPanel() {
     // above pass null because a stamp beside a skeleton or a failure would
     // claim a freshness the data doesn't have.
     return `${hero(cc.runs, cc.lastRefresh)}
-      ${ended.length || (cc.endedFilter || "all") !== "all" ? "" : `<p class="empty">Nothing in flight — every session is idle.</p>`}
+      ${ended.length || (cc.endedFilter || "all") !== "all" ? "" : `<p class="empty cc-empty">Nothing in flight — every session is idle. Run an agent or a benchmark.</p>`}
       ${recentlyEndedSection(ended)}`;
   }
   const { agentWork, benchmarks } = partitionRuns(cc.runs);

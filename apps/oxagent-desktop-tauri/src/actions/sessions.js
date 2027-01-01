@@ -5,8 +5,8 @@
 // receives { event, form, data, id }.
 
 import { invoke } from "@tauri-apps/api/core";
-import { state, esc, getSwarmLaunchArmed, setSwarmLaunchArmed, selectedSession, markRendered, streamSend, streamStop, cancelActiveRun, retryLastStream, continueLastStream, isStreaming, streamFor, queuedMessages, queueMessage, removeQueuedMessage, midRunSendBehavior, drainQueuedWhenIdle, restoreComposerWords, isSwarmActive, isRouterActive, launchSwarm, launchRouter, getPickerAuto, setPickerAuto, getComposingSlashCommand, setComposingSlashCommand, setCenterTab, setPlanModeMirror, freshThreadTitle, currentDraft, closeSidePanel, toggleFloatWindow, requestRender, requestSessionRender, sidePanelTabByType } from "../state.js";
-import { mutate, gateway, loadSession, patchGoal, clearGoal, verifyGoal, loadArchivedSessions, refreshAll, refreshSessions, pickProjectFolder, loadProjectTree, getCheckpoints, getCheckpointDiff, restoreCheckpoint, clearSession, getSessionConsults, getProjectMemory, setProjectMemory, clearProjectMemory, getSessionSchedules, createSessionSchedule, updateSessionSchedule, deleteSessionSchedule, getSessionWork, deleteInboxItem, retryInboxItem, exportSession, sendSteer, putMessageFeedback, deleteMessageFeedback, getSessionFeedbackEntries, deleteSessionFeedbackEntry, getSessionSystemPrompt, setSessionSystemPrompt, loadPromptPresets, getSessionFeedback, getApprovedPrefixes, clearApprovedPrefixes, getSessionGuidance, addSessionGuidance, loadPromptDrafts, createPromptDraft, updatePromptDraft, deletePromptDraft, fetchSessionTextFile, revokeProjectMedia, compactSession, armNewThreadFullAccess, hydrateAccessMirrors } from "../api.js";
+import { state, esc, getSwarmLaunchArmed, setSwarmLaunchArmed, selectedSession, markRendered, streamSend, streamStop, cancelActiveRun, retryLastStream, regenerateAnswer, continueLastStream, isStreaming, streamFor, queuedMessages, queueMessage, removeQueuedMessage, midRunSendBehavior, drainQueuedWhenIdle, restoreComposerWords, isSwarmActive, isRouterActive, launchSwarm, launchRouter, getPickerAuto, setPickerAuto, getComposingSlashCommand, setComposingSlashCommand, setCenterTab, setPlanModeMirror, freshThreadTitle, currentDraft, closeSidePanel, toggleFloatWindow, requestRender, requestSessionRender, sidePanelTabByType } from "../state.js";
+import { mutate, gateway, loadSession, patchGoal, clearGoal, verifyGoal, loadArchivedSessions, refreshAll, refreshSessions, pickProjectFolder, loadProjectTree, getCheckpoints, getCheckpointDiff, restoreCheckpoint, clearSession, getSessionConsults, getProjectMemory, setProjectMemory, clearProjectMemory, getSessionSchedules, createSessionSchedule, updateSessionSchedule, deleteSessionSchedule, getSessionWork, deleteInboxItem, retryInboxItem, exportSession, sendSteer, putMessageFeedback, deleteMessageFeedback, getSessionFeedbackEntries, deleteSessionFeedbackEntry, getSessionSystemPrompt, setSessionSystemPrompt, loadPromptPresets, getSessionFeedback, getApprovedPrefixes, clearApprovedPrefixes, getSessionGuidance, addSessionGuidance, loadPromptDrafts, createPromptDraft, updatePromptDraft, deletePromptDraft, fetchSessionTextFile, revokeProjectMedia, compactSession, armNewThreadFullAccess, armBenchmarkMode, hydrateAccessMirrors } from "../api.js";
 import { copyCodeFromButton } from "../lib/markdown.js";
 import { writeClipboardText } from "../lib/clipboard-write.js";
 import { transcriptToMarkdown } from "../render/markdown-export.js";
@@ -379,6 +379,99 @@ function flashCopiedGlyph(button) {
   return true;
 }
 
+/// Arm benchmark mode on a just-created thread, best-effort like the Full
+/// Access stamp: the thread already exists server-side, so a failed arm names
+/// itself and the thread still opens instead of stranding the operator.
+async function stampBenchmarkMode(sessionId) {
+  try {
+    await armBenchmarkMode(sessionId);
+  } catch (error) {
+    showToast(
+      `Thread created, but benchmark mode did not arm: ${esc(String(error?.message ?? error))}`,
+      "error",
+    );
+  }
+}
+
+/// Put text in a thread's composer draft before its first paint and persist it
+/// with the rest of the drafts map (the same storage the input handler writes).
+function seedComposerDraft(sessionId, draft) {
+  state.drafts[sessionId] = draft;
+  localStorage.setItem("oxagent.drafts", JSON.stringify(state.drafts));
+}
+
+/// Seat the caret at the end of a just-seeded draft once the thread paints —
+/// the operator can type straight after the prefill.
+function focusComposerDraftEnd() {
+  requestAnimationFrame(() => {
+    const draft = document.querySelector('textarea[data-input="draft"]');
+    if (!draft) return;
+    draft.focus();
+    draft.setSelectionRange(draft.value.length, draft.value.length);
+  });
+}
+
+/// Create a thread and land in it — the one flow behind New Thread, New Thread
+/// in Folder, and the Bench tab's chat-first authoring entry. Returns the new
+/// session id (null when a create was already in flight). `armBenchmark`
+/// stamps the benchmark-engineer prompt + domain tools before the thread is
+/// selected so the very first send is already in benchmark mode; `draft`
+/// seeds the composer once the thread loads.
+export async function createThread({
+  projectRoot = null,
+  armBenchmark = false,
+  draft = "",
+  reveal = null,
+} = {}) {
+  if (!beginThreadCreate()) return null;
+  if (leavingActiveRun()) {
+    showToast("Run still active in the previous thread — it keeps running in the background.", "info");
+  }
+  let sessionId = null;
+  try {
+    await mutate(
+      async () => {
+        const body = { title: freshThreadTitle() };
+        if (projectRoot) body.project_root = projectRoot;
+        const result = await withTimeout(
+          gateway("/api/v1/sessions", { method: "POST", body }),
+          "Thread creation",
+        );
+        sessionId = result.session_id;
+        await stampNewThreadAccess(sessionId);
+        if (armBenchmark) await stampBenchmarkMode(sessionId);
+        state.selectedSessionId = sessionId;
+        localStorage.setItem("oxagent.selectedSession", sessionId);
+        state.attachments = [];
+        clearSessionRenderState();
+        closeSidebarDrawer();
+        // Suppress the tab-switch render — the refresh callback renders once
+        // with the new thread already in the list (no stale-sidebar flash).
+        setCenterTab("chat", { render: false });
+        if (draft) seedComposerDraft(sessionId, draft);
+      },
+      // loadSession alone leaves state.sessions stale, so a brand-new thread
+      // stays invisible in the sidebar ("No threads yet", count 0) until some
+      // unrelated refreshAll. Fetch the list alongside the session load so the
+      // row appears immediately. The reveal runs even when a refresh leg
+      // fails — the thread exists server-side and the user must land in it;
+      // a partial failure downgrades to a toast instead of stranding them.
+      async () => {
+        const settled = await Promise.allSettled([refreshSessions(), loadSession()]);
+        if (reveal) reveal(sessionId);
+        else revealNewThread(sessionId);
+        if (draft) focusComposerDraftEnd();
+        if (settled.some((entry) => entry.status === "rejected")) {
+          showToast("Thread created — it appears on the next sidebar refresh.", "info");
+        }
+      },
+    );
+  } finally {
+    endThreadCreate();
+  }
+  return sessionId;
+}
+
 export const clicks = {
   // Copy a failed tool row's error text. The button lives in the
   // row's <summary>, whose own behavior is to fold the cell: copying must
@@ -497,96 +590,23 @@ export const clicks = {
   },
   "create-session"() {
     // Create a plain chat thread, then select + load it so the composer is
-    // immediately ready. The mutate refresh fetches the new row into the list;
-    // selecting before loadCore settles would race, so we do it inside the
-    // refresh callback once the session exists server-side.
-    if (!beginThreadCreate()) return;
-    if (leavingActiveRun()) {
-      showToast("Run still active in the previous thread — it keeps running in the background.", "info");
-    }
-    (async () => {
-      try {
-        await mutate(
-          async () => {
-            const result = await withTimeout(
-              gateway("/api/v1/sessions", { method: "POST", body: { title: freshThreadTitle() } }),
-              "Thread creation",
-            );
-            await stampNewThreadAccess(result.session_id);
-            state.selectedSessionId = result.session_id;
-            localStorage.setItem("oxagent.selectedSession", state.selectedSessionId);
-            state.attachments = [];
-            clearSessionRenderState();
-            closeSidebarDrawer();
-            // Suppress the tab-switch render — the refresh callback renders once
-            // with the new thread already in the list (no stale-sidebar flash).
-            setCenterTab("chat", { render: false });
-          },
-          // loadSession alone leaves state.sessions stale, so a brand-new thread
-          // stays invisible in the sidebar ("No threads yet", count 0) until some
-          // unrelated refreshAll. Fetch the list alongside the session load so the
-          // row appears immediately. The reveal runs even when a refresh leg
-          // fails — the thread exists server-side and the user must land in it;
-          // a partial failure downgrades to a toast instead of stranding them.
-          async () => {
-            const settled = await Promise.allSettled([refreshSessions(), loadSession()]);
-            revealNewThread(state.selectedSessionId);
-            if (settled.some((entry) => entry.status === "rejected")) {
-              showToast("Thread created — it appears on the next sidebar refresh.", "info");
-            }
-          }
-        );
-      } finally {
-        endThreadCreate();
-      }
-    })();
+    // immediately ready (createThread owns the latch, selection, and reveal).
+    void createThread();
   },
   // Create a sibling thread bound to the same project folder as the group the
-  // user right-clicked. Mirrors create-session but threads the project_root
-  // through so the new session lands in the same group immediately.
+  // user right-clicked: threads the project_root through so the new session
+  // lands in the same group immediately, with the where-it-landed reveal
+  // (un-collapse the group, scroll to the row, name the project in a toast).
   "create-session-here"({ target }) {
     const projectRoot = target.dataset.projectRoot;
     if (!projectRoot) return;
-    if (!beginThreadCreate()) return;
-    if (leavingActiveRun()) {
-      showToast("Run still active in the previous thread — it keeps running in the background.", "info");
-    }
-    (async () => {
-      try {
-        await mutate(
-          async () => {
-            const result = await withTimeout(
-              gateway("/api/v1/sessions", { method: "POST", body: { title: freshThreadTitle(), project_root: projectRoot } }),
-              "Thread creation",
-            );
-            await stampNewThreadAccess(result.session_id);
-            state.selectedSessionId = result.session_id;
-            localStorage.setItem("oxagent.selectedSession", state.selectedSessionId);
-            state.attachments = [];
-            clearSessionRenderState();
-            closeSidebarDrawer();
-            // Same single-render contract as create-session (see above).
-            setCenterTab("chat", { render: false });
-          },
-          // Same list-refresh contract as create-session (see above), plus the
-          // where-it-landed reveal: un-collapse the group, scroll to the row, and
-          // name the project in a toast. The reveal survives a partial refresh
-          // failure for the same reason create-session's does.
-          async () => {
-            const settled = await Promise.allSettled([refreshSessions(), loadSession()]);
-            revealNewThread(state.selectedSessionId, {
-              projectRoot,
-              label: projectGroupLabel(projectRoot),
-            });
-            if (settled.some((entry) => entry.status === "rejected")) {
-              showToast("Thread created — it appears on the next sidebar refresh.", "info");
-            }
-          }
-        );
-      } finally {
-        endThreadCreate();
-      }
-    })();
+    void createThread({
+      projectRoot,
+      reveal: (sessionId) => revealNewThread(sessionId, {
+        projectRoot,
+        label: projectGroupLabel(projectRoot),
+      }),
+    });
   },
   // Open the New Project modal. Two paths: pick an existing folder (native
   // picker) or name a new folder under a user-selected parent. The configured
@@ -1850,7 +1870,16 @@ export const clicks = {
   "cancel-active-run"() {
     cancelActiveRun();
   },
-  "retry-stream"() {
+  "retry-stream"({ target }) {
+    // The regenerate icon carries the answer's message index: re-run THAT
+    // turn's prompt in place (edit_message_index truncates the stale answer).
+    // The failed-run Retry/Resume controls carry no index and keep the
+    // last-message retry.
+    const messageIndex = Number.parseInt(target?.dataset?.messageIndex, 10);
+    if (Number.isInteger(messageIndex)) {
+      regenerateAnswer(messageIndex);
+      return;
+    }
     retryLastStream();
   },
   "continue-stream"() {

@@ -38,33 +38,35 @@ static SQL_BLOCKS: std::sync::OnceLock<HashMap<&'static str, &'static str>> =
     std::sync::OnceLock::new();
 
 fn sql_blocks() -> &'static HashMap<&'static str, &'static str> {
-    SQL_BLOCKS.get_or_init(|| {
-        let mut map = HashMap::new();
-        for file in SQLITE_QUERY_FILES {
-            let mut search_from = 0;
-            while let Some(prefix_start) = file[search_from..].find(SQL_NAME_PREFIX) {
-                let prefix_start = search_from + prefix_start;
-                let name_start = prefix_start + SQL_NAME_PREFIX.len();
-                let name_end = file[name_start..]
-                    .find('\n')
-                    .map(|offset| name_start + offset)
-                    .unwrap_or_else(|| file.len());
-                let name = &file[name_start..name_end];
+    SQL_BLOCKS.get_or_init(|| parse_sql_blocks(SQLITE_QUERY_FILES))
+}
 
-                // The statement body runs from the line after the name marker
-                // up to the next `-- name:` marker (or end of file).
-                let body_start = name_end + 1;
-                let body_end = file[body_start..]
-                    .find("\n-- name: ")
-                    .map(|offset| body_start + offset)
-                    .unwrap_or_else(|| file.len());
-                let body = file[body_start..body_end].trim();
-                map.insert(name, body);
-                search_from = body_end;
-            }
+fn parse_sql_blocks(files: &[&'static str]) -> HashMap<&'static str, &'static str> {
+    let mut map = HashMap::new();
+    for file in files {
+        let mut search_from = 0;
+        while let Some(prefix_start) = file[search_from..].find(SQL_NAME_PREFIX) {
+            let prefix_start = search_from + prefix_start;
+            let name_start = prefix_start + SQL_NAME_PREFIX.len();
+            let name_end = file[name_start..]
+                .find('\n')
+                .map(|offset| name_start + offset)
+                .unwrap_or_else(|| file.len());
+            let name = file[name_start..name_end].trim();
+
+            // The statement body runs from the line after the name marker
+            // up to the next `-- name:` marker (or end of file).
+            let body_start = name_end + 1;
+            let body_end = file[body_start..]
+                .find("\n-- name: ")
+                .map(|offset| body_start + offset)
+                .unwrap_or_else(|| file.len());
+            let body = file[body_start..body_end].trim();
+            map.insert(name, body);
+            search_from = body_end;
         }
-        map
-    })
+    }
+    map
 }
 
 /// Look up a named SQL block with no variable substitution. This is the hot
@@ -120,4 +122,22 @@ pub(crate) fn sql(name: &str, vars: &[(&str, &str)]) -> Cow<'static, str> {
         text = text.replace(&format!("{{{key}}}"), value);
     }
     Cow::Owned(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_sql_blocks_handles_lf_and_crlf_line_endings() {
+        let lf: &[&'static str] = &["-- name: first\nSELECT 1;\n-- name: second\nSELECT 2;\n"];
+        let crlf: &[&'static str] =
+            &["-- name: first\r\nSELECT 1;\r\n-- name: second\r\nSELECT 2;\r\n"];
+
+        for files in [lf, crlf] {
+            let blocks = parse_sql_blocks(files);
+            assert_eq!(blocks.get("first"), Some(&"SELECT 1;"));
+            assert_eq!(blocks.get("second"), Some(&"SELECT 2;"));
+        }
+    }
 }

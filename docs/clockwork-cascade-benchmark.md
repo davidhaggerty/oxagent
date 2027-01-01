@@ -9,7 +9,7 @@ and tool allowlist.
 
 | Setting | Value |
 |---|---|
-| Template / version | `clockwork-cascade` / 1 |
+| Template / version | `clockwork-cascade` / 2 |
 | Task | `clockwork-cascade:procedural_kinetic_sculpture` |
 | Workspace fixture | [`fixtures/clockwork-cascade`](../fixtures/clockwork-cascade/README.md): Three.js r187 and matching OrbitControls, locally vendored |
 | Deliverable | `clockwork-cascade.html` at the cell root, plus any needed relative HTML/JS/CSS files |

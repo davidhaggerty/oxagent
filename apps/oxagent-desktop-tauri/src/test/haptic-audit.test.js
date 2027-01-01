@@ -16,7 +16,7 @@
 
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 
 const SRC = join(import.meta.dirname, "..");
 const haptics = () => readFileSync(join(SRC, "lib/haptics.js"), "utf8");
@@ -55,7 +55,7 @@ function callSites() {
       if (full.endsWith(join("lib", "haptics.js"))) continue;
       const text = readFileSync(full, "utf8");
       if (/\bhapticTick\s*\(/.test(text)) {
-        sites.push(full.slice(SRC.length + 1));
+        sites.push(relative(SRC, full).split(sep).join("/"));
       }
     }
   };

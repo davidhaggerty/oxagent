@@ -491,10 +491,9 @@ pub struct HoldState {
     /// final answer, one chance to finish or reconcile an open todo list.
     /// Bounded — the gate adds a checkpoint, never a hard block.
     pub(crate) completion_gate_nudges: u8,
-    /// Bounded waits for in-flight background children before a final
-    /// answer terminalizes the run. After the budget is spent, leftover
-    /// children detach to complete durably.
-    pub(crate) background_waits: u8,
+    /// Charge time, not completions: fast siblings must not exhaust the wait.
+    pub(crate) background_wait_spent: std::time::Duration,
+    pub(crate) background_abandoned: bool,
     /// Tool-required hold: fires at most once when the send expected
     /// workspace action and the model answered prose-only.
     pub(crate) tool_required_hold_fired: bool,
@@ -538,6 +537,11 @@ pub struct HoldState {
     /// One retry is the whole ladder: a profile that refuses media keeps
     /// refusing it, so the second refusal surfaces as the run's error.
     pub(crate) media_refusals: usize,
+    /// How many times this run dropped inline audio after the endpoint
+    /// rejected the `input_audio` variant. Kept separate from image refusals
+    /// so disabling audio never removes a supported image, and checked before
+    /// re-sending a `listen_audio` clip after recovery.
+    pub(crate) audio_refusals: usize,
     /// Trusted-tier advisory ladders: chains of consecutive identical
     /// succeeding/failing calls (see [`AdvisoryLadder`]).
     pub(crate) advisory_success: AdvisoryLadder,

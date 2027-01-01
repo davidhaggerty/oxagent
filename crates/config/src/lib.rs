@@ -143,7 +143,7 @@ fn normalize_declared_roots(
         // contract pins.
         let resolved = canonicalize_deepest_existing(&path);
         for mask in masked_dirs {
-            let mask = mask.canonicalize().unwrap_or_else(|_| mask.clone());
+            let mask = canonicalize_deepest_existing(mask);
             if resolved.starts_with(&mask) || mask.starts_with(&resolved) {
                 return Err(Error::Config(format!(
                     "{label} entry '{trimmed}' overlaps masked operator \
@@ -544,7 +544,7 @@ impl Default for AgentConfig {
             ),
             system_prompt_ids: Vec::new(),
             resolved_system_prompt: None,
-            max_iterations: 200,
+            max_iterations: llm_providers::DEFAULT_MAX_ITERATIONS,
             // Vendor reasoning models publish eval configs at temperature
             // 1.0 and degrade under greedy decoding; determinism is opted
             // into per profile, per session, or per conversation. The scored

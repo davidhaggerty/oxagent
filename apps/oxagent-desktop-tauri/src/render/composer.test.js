@@ -297,6 +297,19 @@ describe("thinkingPicker — shape follows the profile's resolved control", () =
     expect(values).toEqual(["off", "low", "high", "max"]);
   });
 
+  it("shows Low for a retained Off pin after switching to a Responses model without Off", () => {
+    state.providerConfig.providers = [{
+      ...profile("effort", ["low", "medium", "high", "max"]),
+      thinking_style: "responses_effort",
+    }];
+    localStorage.setItem("oxagent.lastAgent", "p1");
+    state.reasoningOverrides.s1 = { value: "off", default: null };
+    const node = parse(thinkingPicker("s1"));
+    expect(node.querySelector("summary").textContent).toContain("Low");
+    expect(node.querySelector('[data-value="low"][aria-checked="true"]')).not.toBeNull();
+    expect(node.textContent).toContain("Off is unavailable");
+  });
+
   it("the summary names the max tier — an override at max reads Max, never Unset", () => {
     state.providerConfig.providers = [profile("effort", ["low", "high", "max"])];
     localStorage.setItem("oxagent.lastAgent", "p1");

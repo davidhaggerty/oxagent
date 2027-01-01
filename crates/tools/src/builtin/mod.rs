@@ -683,6 +683,25 @@ fn escape_sandbox_value(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
+/// Strip Windows' `\\?\` verbatim device prefix (and the `\\?\UNC\` form) from
+/// a path spelling. Pure string rule so tests cover Windows paths on any host.
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Model-facing path spelling: no `\\?\` device prefix and no Debug string
+/// escaping of backslashes or quotes.
+fn clean_display_path(path: &Path) -> String {
+    strip_verbatim_prefix(path).to_string_lossy().into_owned()
+}
+
 /// The negative twin of [`allow_sandbox_path`]: a positive `deny` for one
 /// subtree, in both path spellings. Deliberately emits no ancestor rules —
 /// denying an ancestor would break the `realpath` walk that
@@ -929,17 +948,39 @@ fn mask_paths_from(candidates: Vec<PathBuf>, workspace: &Path) -> Vec<PathBuf> {
     shared::workspace::workspace_state_masks(candidates, workspace)
 }
 
-/// Fail-closed runner probe: bwrap must resolve and run on this system. When
-/// it is absent, the Linux sandbox errors rather than passing the command
-/// through unconfined.
+/// Fail-closed runner probe: bwrap must resolve and run a minimal sandbox on
+/// this system. `--version` alone is not enough — Ubuntu 24.04 blocks
+/// unprivileged user namespaces via AppArmor, so bwrap can answer `--version`
+/// while every sandbox setup fails. When this probe fails, the Linux sandbox
+/// falls through to the Landlock rung instead of selecting a broken bwrap.
 fn bwrap_available() -> bool {
-    std::process::Command::new("bwrap")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let version_ok = std::process::Command::new("bwrap")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        version_ok
+            && std::process::Command::new("bwrap")
+                .args([
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--unshare-user",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "true",
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+    })
 }
 
 /// The Darwin per-user temp/cache dirs, resolved once via `getconf`
@@ -1095,6 +1136,8 @@ fn build_macos_sandbox_profile_with_masks(
         "/private/var/db/xcode_select_link",
         "/var/select/developer_dir",
         "/private/var/select/developer_dir",
+        "/var/select/sh",
+        "/private/var/select/sh",
         "/Library/Developer/CommandLineTools",
         "/Applications/Xcode.app",
     ] {
@@ -1246,19 +1289,17 @@ fn resolve_path_command(command: &str, cwd: &Path) -> Result<PathBuf> {
 /// candidate invents a failure the host does not have. Windows has no execute
 /// bit, so existence is the whole test there.
 fn is_runnable_candidate(candidate: &Path) -> bool {
-    if !candidate.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(candidate)
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+        candidate.is_file()
+            && std::fs::metadata(candidate)
+                .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
     }
     #[cfg(not(unix))]
     {
-        true
+        candidate.is_file()
     }
 }
 
@@ -1381,7 +1422,9 @@ fn host_rustup_home() -> Option<PathBuf> {
 /// the sandboxed child's PATH already carries the rustup toolchain dirs.
 fn host_cargo_bin() -> Option<PathBuf> {
     let configured = std::env::var_os("CARGO_HOME").map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
     let dir = configured
         .map(|cargo_home| cargo_home.join("bin"))
         .or_else(|| home.map(|path| path.join(".cargo").join("bin")))?;
@@ -1562,9 +1605,9 @@ fn prepare_child_environment(
     // synthetic identity the product's own repo-init commits use
     // (`git::initialize_empty_repository`); commits made by the agent are
     // attributed to OxAgent, which is the honest authorship.
-    command.env("GIT_AUTHOR_NAME", "OxAgent");
+    command.env("GIT_AUTHOR_NAME", GIT_FALLBACK_NAME);
     command.env("GIT_AUTHOR_EMAIL", "agent@localhost");
-    command.env("GIT_COMMITTER_NAME", "OxAgent");
+    command.env("GIT_COMMITTER_NAME", GIT_FALLBACK_NAME);
     command.env("GIT_COMMITTER_EMAIL", "agent@localhost");
 
     // Operator-declared machine facts (`[security] extra_child_env`): a
@@ -1590,6 +1633,36 @@ fn prepare_child_environment(
 /// rather than the `GIT_AUTHOR_*` seeding the sandboxed child needs.
 const GIT_FALLBACK_EMAIL: &str = "agent@localhost";
 
+/// The full-access child name when the host configures no `user.name`. Git has
+/// `EMAIL` for the lowest-precedence email but no equivalent name variable:
+/// with no `user.name` and no `GIT_AUTHOR_NAME` it falls back to the passwd
+/// gecos field, which is empty on GitHub Linux runners (`empty ident name`).
+/// Seeded only when `git config --get user.name` finds nothing, so a host
+/// identity is never overridden.
+const GIT_FALLBACK_NAME: &str = "OxAgent";
+
+fn fallback_git_name(host_name: Option<&str>) -> Option<&'static str> {
+    match host_name.map(str::trim) {
+        None | Some("") => Some(GIT_FALLBACK_NAME),
+        Some(_) => None,
+    }
+}
+
+fn host_git_user_name() -> Option<String> {
+    let output = Command::new("git")
+        .args(["config", "--get", "user.name"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 /// Prepare a full-access child with the host's normal Git/SSH/GitHub lookup
 /// paths, without forwarding arbitrary secret-bearing environment variables.
 /// Credentials remain in the host auth stores; they are never placed in the
@@ -1609,7 +1682,10 @@ const GIT_FALLBACK_EMAIL: &str = "agent@localhost";
 /// gitconfig — but a machine without one gets "Author identity unknown" from
 /// every `git commit` the agent runs, because git rejects its own auto-detected
 /// address when the host name carries no domain. [`GIT_FALLBACK_EMAIL`] is
-/// seeded ahead of the passthrough list for exactly that host.
+/// seeded ahead of the passthrough list for exactly that host. Email has git's
+/// `EMAIL` lowest-precedence fallback, but name has none: a host with no
+/// `user.name` gets [`GIT_FALLBACK_NAME`] through `GIT_AUTHOR_NAME` and
+/// `GIT_COMMITTER_NAME` so CI machines with an empty passwd gecos can commit.
 /// The gateway's own PATH plus the toolchain directories the product already
 /// knows about — [`SAFE_CHILD_PATH`], the rustup toolchain dirs, the cargo shim
 /// dir — with the host's entries kept in order, and no duplicates.
@@ -1698,6 +1774,12 @@ fn prepare_host_environment(
         // identity keeps it (it lands next) and an operator's declared value
         // outranks both (it lands last).
         .env("EMAIL", GIT_FALLBACK_EMAIL);
+
+    if let Some(name) = fallback_git_name(host_git_user_name().as_deref()) {
+        command
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_COMMITTER_NAME", name);
+    }
 
     for name in HOST_ENVIRONMENT {
         if let Some(value) = std::env::var_os(name) {
@@ -2023,21 +2105,22 @@ pub(crate) fn spawn_host_command_detached(
     spool_file: &std::fs::File,
 ) -> Result<DetachedSpawn> {
     let scratch = TempDirBuilder::new().prefix(scratch_prefix).tempdir()?;
-    let mut command = Command::new(command_path);
+    let spawn_path = strip_verbatim_prefix(command_path);
+    let mut command = Command::new(&spawn_path);
     command.args(args).current_dir(working_dir);
     if inherit_host_environment {
         prepare_host_environment(&mut command, extra_path_dirs, configured_env)?;
     } else {
         prepare_child_environment(
             &mut command,
-            command_path,
+            &spawn_path,
             scratch.path(),
             &[],
             &[],
             configured_env,
         )?;
     }
-    let child = spawn_command_detached(command, &command_path.display().to_string(), spool_file)?;
+    let child = spawn_command_detached(command, &clean_display_path(&spawn_path), spool_file)?;
     Ok(DetachedSpawn { child, scratch })
 }
 
@@ -2142,7 +2225,8 @@ fn execute_host_command_timed(
     configured_env: &[(String, String)],
     timeout: Duration,
 ) -> Result<TimedCommandResult> {
-    let mut command = Command::new(command_path);
+    let spawn_path = strip_verbatim_prefix(command_path);
+    let mut command = Command::new(&spawn_path);
     command
         .args(args)
         .current_dir(working_dir)
@@ -2153,18 +2237,37 @@ fn execute_host_command_timed(
     } else {
         prepare_child_environment(
             &mut command,
-            command_path,
+            &spawn_path,
             scratch_dir,
             extra_env,
             &[],
             configured_env,
         )?;
     }
-    timed_command_result(command, &command_path.display().to_string(), timeout)
+    timed_command_result(command, &clean_display_path(&spawn_path), timeout)
 }
 
 /// [`execute_guarded_command_timed`] with the deadline discarded — a thin
 /// convenience for callers that classify the result elsewhere.
+/// Spawn failures from a momentarily exhausted process/memory table (ENOMEM,
+/// EAGAIN) are transient: another process releases memory within milliseconds.
+fn is_transient_spawn_error(err: &Error) -> bool {
+    let Error::Tool(message) = err else {
+        return false;
+    };
+    if !message.starts_with("Failed to execute '") {
+        return false;
+    }
+    [
+        "Cannot allocate memory",
+        "os error 12",
+        "Resource temporarily unavailable",
+        "os error 11",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+}
+
 pub(crate) fn execute_guarded_command_timed(
     ctx: &ToolContext,
     command_path: &Path,
@@ -2186,7 +2289,11 @@ pub(crate) fn execute_guarded_command_timed(
         .map_err(|_| Error::Tool("Sandbox execution lock was poisoned".to_string()))?;
     let scratch = TempDirBuilder::new().prefix("oxagent-sandbox-").tempdir()?;
 
-    for attempt in 0..3 {
+    // A full parallel suite on a busy host can keep fork()/exec under transient
+    // ENOMEM/EAGAIN for seconds, so the spawn retry carries a bounded ~4.5s
+    // budget; a rejected macOS profile still settles fast at 25ms a step.
+    const GUARDED_EXEC_ATTEMPTS: u32 = 12;
+    for attempt in 0..GUARDED_EXEC_ATTEMPTS {
         let command = build_guarded_command(
             ctx,
             command_path,
@@ -2200,11 +2307,18 @@ pub(crate) fn execute_guarded_command_timed(
             success: false,
             output,
         }) if output.contains("sandbox-exec: sandbox_apply: Operation not permitted"));
-        if transient_profile_error && attempt < 2 {
-            // macOS occasionally rejects a just-created profile even while
-            // serialized. A short bounded retry handles that kernel race and
-            // never changes the command or its sandbox permissions.
-            std::thread::sleep(Duration::from_millis(25 * (attempt + 1)));
+        let transient_spawn_error = matches!(&outcome, Err(err) if is_transient_spawn_error(err));
+        if attempt + 1 < GUARDED_EXEC_ATTEMPTS && (transient_profile_error || transient_spawn_error)
+        {
+            // macOS occasionally rejects a fresh profile; busy CI hosts also
+            // drop fork() under transient ENOMEM/EAGAIN. Bounded backoff
+            // changes neither the command nor its sandbox permissions.
+            let step_ms = if transient_spawn_error {
+                (100 * (attempt as u64 + 1)).min(500)
+            } else {
+                25
+            };
+            std::thread::sleep(Duration::from_millis(step_ms));
             continue;
         }
         return outcome;
@@ -3215,6 +3329,48 @@ pub use view_image::*;
 pub use web::*;
 pub use workspace::*;
 // ──────────────────────────── Tests ────────────────────────────
+
+#[cfg(test)]
+mod path_and_git_fallback_unit_tests {
+    use super::*;
+
+    #[test]
+    fn strip_verbatim_prefix_handles_drive_unc_and_plain_paths() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Users\op\repo")),
+            PathBuf::from(r"C:\Users\op\repo")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\dir")),
+            PathBuf::from(r"\\server\share\dir")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\Users\op\repo")),
+            PathBuf::from(r"C:\Users\op\repo")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("/tmp/repo")),
+            PathBuf::from("/tmp/repo")
+        );
+    }
+
+    #[test]
+    fn clean_display_path_never_emits_verbatim_prefix_or_quotes() {
+        let cleaned = clean_display_path(Path::new(r"\\?\C:\Users\op\repo"));
+        assert_eq!(cleaned, r"C:\Users\op\repo");
+        assert!(!cleaned.contains("\\\\?\\"));
+        assert!(!cleaned.contains('"'));
+    }
+
+    #[test]
+    fn fallback_git_name_only_seeds_when_host_name_absent() {
+        assert_eq!(fallback_git_name(None), Some("OxAgent"));
+        assert_eq!(fallback_git_name(Some("")), Some("OxAgent"));
+        assert_eq!(fallback_git_name(Some("   \n")), Some("OxAgent"));
+        assert_eq!(fallback_git_name(Some("Dana Reviewer")), None);
+        assert_eq!(fallback_git_name(Some("  Dana  ")), None);
+    }
+}
 
 #[cfg(test)]
 mod tests;

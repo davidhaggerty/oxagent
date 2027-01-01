@@ -12,6 +12,10 @@ on:
         description: 'Run clippy -D warnings (slower, catches platform-only lints)'
         type: boolean
         default: true
+      tests:
+        description: 'Run all Rust workspace tests on Linux and Windows'
+        type: boolean
+        default: false
       shell:
         description: 'Check and test the Tauri desktop shell'
         type: boolean
@@ -40,7 +44,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.96.0
+          toolchain: 1.100.1
           components: clippy, rustfmt
 
       - name: Cache Cargo
@@ -62,6 +66,10 @@ jobs:
         if: inputs.clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Test native workspace
+        if: inputs.tests
+        run: cargo test --workspace --no-fail-fast
+
   shell:
     name: Desktop shell (${{ matrix.platform }})
     if: inputs.shell
@@ -78,7 +86,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.96.0
+          toolchain: 1.100.1
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -88,7 +96,7 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 26
           cache: npm
           cache-dependency-path: apps/oxagent-desktop-tauri/package-lock.json
 

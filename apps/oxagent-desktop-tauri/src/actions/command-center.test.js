@@ -138,6 +138,25 @@ describe("command-retry", () => {
     expect(JSON.parse(send[1].body).message).toBe("fix the build");
   });
 
+  // Same rule as the thread banner's Retry: the failed attempt left its user
+  // row in the transcript, so re-running it as a fresh send appended a copy on
+  // every click. The turn's persisted index rides `edit_message_index`.
+  it("re-runs the durable last turn in place so Retry never appends a copy", async () => {
+    const sessionId = freshSession();
+    state.sessions = [{ session_id: sessionId, title: "Fix the build", agent_id: "local" }];
+    mockGateway(sessionId, [
+      { id: 1, role: "user", content: "first ask" },
+      { id: 2, role: "assistant", content: "answered" },
+      { id: 3, role: "user", content: "fix the build" },
+    ]);
+    const { clicks } = await import("./command-center.js");
+    await clicks["command-retry"](row(sessionId));
+    const send = invokeMock.mock.calls.find(([command]) => command === "stream_agent_activity");
+    const sent = JSON.parse(send[1].body);
+    expect(sent.message).toBe("fix the build");
+    expect(sent.edit_message_index).toBe(2);
+  });
+
   it("refuses a second send while the thread already has a run in flight", async () => {
     const sessionId = freshSession();
     state.sessions = [{ session_id: sessionId, title: "Fix the build", agent_id: "local" }];
@@ -248,22 +267,24 @@ describe("command-continue", () => {
   });
 });
 
-describe("lastUserMessageFor", () => {
-  it("skips past assistant and blank rows to the newest real user turn", async () => {
+describe("lastUserTurnFor", () => {
+  it("skips past assistant and blank rows to the newest real user turn, with its index", async () => {
     mockGateway("s-hist", [
       { id: 1, role: "user", content: "first ask" },
       { id: 2, role: "user", content: "second ask" },
       { id: 3, role: "assistant", content: "working on it" },
       { id: 4, role: "user", content: "   " },
     ]);
-    const { lastUserMessageFor } = await import("../api.js");
-    expect(await lastUserMessageFor("s-hist")).toBe("second ask");
+    const { lastUserTurnFor } = await import("../api.js");
+    const turn = await lastUserTurnFor("s-hist");
+    expect(turn.content).toBe("second ask");
+    expect(turn.index).toBe(1);
   });
 
   it("returns null when the transcript holds no user message", async () => {
     mockGateway("s-empty", [{ id: 1, role: "assistant", content: "unprompted" }]);
-    const { lastUserMessageFor } = await import("../api.js");
-    expect(await lastUserMessageFor("s-empty")).toBeNull();
+    const { lastUserTurnFor } = await import("../api.js");
+    expect(await lastUserTurnFor("s-empty")).toBeNull();
   });
 });
 

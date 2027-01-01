@@ -3,12 +3,12 @@
 //!
 //! Both surfaces reduce through the same pure `benchmarks::pivot`. The only
 //! difference is the caller: the gateway handler calls
-//! `runtime::analytics::compute_pivot`, while this broker inlines the same
-//! three-step orchestration (recover abandoned runs → list → pivot) because
-//! `bench_query` cannot depend on `runtime` (that would form a cycle). The
-//! duplication is the recover+list preamble — two lines — and is the same
-//! preamble every gateway list/analytics handler shared before
-//! `list_runs_with_recovery` extracted it.
+//! `runtime::analytics::compute_pivot`, while this broker lists then pivots
+//! because `bench_query` cannot depend on `runtime` (that would form a cycle).
+//! The run-query shape is shared with the REST pivot handler via
+//! `benchmarks::run_query_from_pivot` so the surfaces can't drift. Unlike the
+//! gateway handlers, this broker is declared read-only (`is_mutation()` is
+//! false), so it never runs abandoned-run recovery.
 
 use std::sync::Arc;
 
@@ -111,16 +111,15 @@ impl BenchmarkQueryBroker for Broker {
 }
 
 impl Broker {
-    /// The recover→list preamble shared by `pivot` and `report`, mirrored from
-    /// `runtime::analytics::compute_pivot`. `bench_query` can't call that
-    /// function (runtime → bench_query → runtime cycle), so the two-line
-    /// preamble is inlined here. Recover first so stale "running" rows from a
-    /// crashed gateway don't skew the window. The run-query shape is shared
-    /// with the REST pivot handler via `run_query_from_pivot` so the surfaces
-    /// can't drift on the limit cap (DUP-004). The in-process model/provider
-    /// task-run filters mirror `benchmarks::pivot`'s exact-match semantics.
+    /// The list preamble shared by `pivot` and `report`. `bench_query` is a
+    /// read-only analytics surface (the tool declares `is_mutation() == false`),
+    /// so it never runs `recover_abandoned_runs`: an abandoned-looking row
+    /// stays exactly as stored and only the lifecycle sweeps (CLI run start,
+    /// gateway boot) re-queue it. The run-query shape is shared with the REST
+    /// pivot handler via `run_query_from_pivot` so the surfaces can't drift on
+    /// the limit cap (DUP-004). The in-process model/provider task-run filters
+    /// mirror `benchmarks::pivot`'s exact-match semantics.
     async fn window(&self, query: &BenchmarkPivotQuery) -> Result<Vec<BenchmarkRun>> {
-        benchmarks::recover_abandoned_runs(&self.store).await?;
         let runs = self
             .store
             .list_benchmark_runs(benchmarks::run_query_from_pivot(query))

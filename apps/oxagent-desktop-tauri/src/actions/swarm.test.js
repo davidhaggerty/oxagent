@@ -51,6 +51,7 @@ describe("set-agents-mode focus contract (R33)", () => {
     // Arm a non-Off mode so the switch has somewhere to come back from.
     setAgentsMode("on", "s1");
     state.grugRosters = { s1: { surface: "on" } };
+    invokeMock.mockResolvedValue({ status: 200, body: JSON.stringify({ surface: "off" }) });
     document.activeElement?.blur?.();
 
     await clicks["set-agents-mode"]({ target: modeTarget("off") });
@@ -236,9 +237,9 @@ describe("set-agents-mode — the Grug pill's delegation control", () => {
 
     await clicks["set-agents-mode"]({ target: modeTarget("on") });
 
-    // The mode still moved (a client-side choice); the surface mirror snapped
-    // back to server truth and the failure is on screen.
-    expect(getAgentsMode("s1")).toBe("on");
+    // A failed save must not leave a local pin that masks the gateway default.
+    expect(getAgentsMode("s1")).toBe("off");
+    expect(state.agentsMode.s1).toBeUndefined();
     expect(grugSurface("s1")).toBe("auto");
     expect(state.toasts.some((toast) => toast.message === "boom")).toBe(true);
   });
@@ -534,5 +535,78 @@ describe("toggle-grug-arm — the privileged-children arms", () => {
     const { clicks } = await import("./swarm.js");
     await clicks["toggle-grug-arm"]({ target: armTarget("yolo", true) });
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "gateway_request")).toHaveLength(0);
+  });
+});
+
+describe("swarm-settings submit — the dials delegated waves read", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockResolvedValue({
+      status: 200,
+      body: JSON.stringify({ roster: { workers: [], worker_count: 24 }, surface: "on" }),
+    });
+    state.swarmConfig = {
+      max_workers: 64,
+      default_workers: 3,
+      child_channel: true,
+      max_iterations: null,
+    };
+    state.swarmWorkerCounts = {};
+  });
+
+  it("raises the live slot bound without changing the selected count", async () => {
+    const { submits } = await import("./swarm.js");
+    const slots = { max: "64", value: "3" };
+    const form = { elements: { max_workers: { value: "2049" } },
+      parentElement: { querySelector: () => slots } };
+    await submits["swarm-ceiling"]({ form });
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "gateway_request")).toHaveLength(0);
+    form.elements.max_workers.value = "1500";
+    invokeMock.mockResolvedValue({ status: 200, body: JSON.stringify({ max_workers: 1500 }) });
+    await submits["swarm-ceiling"]({ form });
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === "gateway_request");
+    expect(JSON.parse(call[1].body)).toEqual({ max_workers: 1500 });
+    expect(slots).toEqual({ max: "1500", value: "3" });
+    expect(state.swarmConfig.max_workers).toBe(1500);
+  });
+
+  function settingsForm({ workerCount = "24", maxIterations = "" } = {}) {
+    return {
+      elements: {
+        worker_count: { value: workerCount },
+        approval_policy: { value: "workspace" },
+        child_channel: { checked: true },
+        swarm_max_iterations: { value: maxIterations },
+      },
+      querySelectorAll(selector) {
+        if (selector.startsWith('input[name="swarm-worker"]')) return [{ value: "grug" }];
+        return [];
+      },
+      querySelector() {
+        return null;
+      },
+    };
+  }
+
+  it("persists the worker slot count onto the session roster", async () => {
+    const { submits } = await import("./swarm.js");
+    await submits["swarm-settings"]({ form: settingsForm({ workerCount: "24" }) });
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === "gateway_request");
+    expect(call[1].path).toBe("/api/v1/sessions/s1/grug-roster");
+    expect(call[1].method).toBe("PATCH");
+    expect(JSON.parse(call[1].body).roster.worker_count).toBe(24);
+  });
+
+  it("sends the 0 clear for max_iterations even before the settings cache loads", async () => {
+    // A null cache must not make `want === have` (0 === 0) skip the PATCH:
+    // the server's saved override would survive a 0 save.
+    const { submits } = await import("./swarm.js");
+    state.swarmConfig = null;
+    await submits["swarm-settings"]({ form: settingsForm({ workerCount: "4", maxIterations: "0" }) });
+    const settingsCall = invokeMock.mock.calls.find(
+      ([cmd, opts]) => cmd === "gateway_request" && opts.path === "/api/v1/swarm-settings",
+    );
+    expect(settingsCall).toBeTruthy();
+    expect(JSON.parse(settingsCall[1].body)).toEqual({ max_iterations: 0 });
   });
 });

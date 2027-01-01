@@ -76,7 +76,7 @@ impl tools::Tool for GrugAgentLikeTool {
             "grug_agent",
             "Run ONE subagent on a bounded, self-contained task.\n\n\
              background: true detaches — the result arrives as a system note\n\
-             when the child finishes. For 3+ independent chunks prefer\n\
+             when the child finishes. For two or more independent tasks prefer\n\
              swarm_spawn (a fanned wave); this is one agent.",
             serde_json::json!({ "type": "object" }),
         )
@@ -1486,6 +1486,147 @@ async fn stamped_session_row_admits_swarm_tools_through_the_live_override_read()
     assert!(
         surface.iter().any(|s| s.name == "swarm_spawn"),
         "a stamped session's run surface must admit the delegation tools"
+    );
+}
+
+#[tokio::test]
+async fn grug_chat_default_admits_tools_and_prompt_without_pinning_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = test_config(dir.path());
+    config.swarm.default_on = true;
+    let memory = dummy_memory(&dir).await;
+    let catalog = tools::ToolCatalogBuilder::new()
+        .register(SwarmSpawnLikeTool)
+        .register(GrugAgentLikeTool)
+        .register_builtins(&config.tools)
+        .build();
+    let agent =
+        Agent::new_with_catalog(Arc::new(config), mock_llm(), memory.clone(), catalog, None)
+            .await
+            .unwrap();
+    for (id, pin, expected) in [
+        ("unpinned", None, GrugSurface::On),
+        ("inherit", Some("auto"), GrugSurface::On),
+        ("disabled", Some("off"), GrugSurface::Off),
+        ("child", None, GrugSurface::Auto),
+    ] {
+        let mut meta = shared::types::SessionMetadata::default();
+        if id == "child" {
+            meta.parent_session_id = Some("parent".into());
+        }
+        shared::types::apply_grug_roster(
+            &mut meta,
+            Some(shared::types::GrugRoster {
+                surface: pin.map(str::to_owned),
+                workers: Some(vec!["worker-a".into()]),
+                ..Default::default()
+            }),
+        );
+        let session_id = id.to_owned();
+        memory
+            .create_session(session_id.clone(), meta)
+            .await
+            .unwrap();
+        let overrides = agent.session_overrides(&session_id).await;
+        assert_eq!(overrides.grug_surface, expected, "{id}");
+        assert!(!overrides.swarm_tools);
+        let surface = agent.build_tool_schemas(
+            false,
+            overrides.swarm_tools,
+            overrides.grug_surface,
+            &overrides.domain_admissions,
+            false,
+            false,
+        );
+        let enabled = expected == GrugSurface::On;
+        for name in ["grug_agent", "swarm_spawn"] {
+            assert_eq!(surface.iter().any(|s| s.name == name), enabled, "{id}");
+        }
+        assert_eq!(
+            agent
+                .build_system_prompt(&overrides)
+                .contains("Grug on — roster: worker-a"),
+            enabled
+        );
+        let saved = memory.get_session_metadata(&session_id).await.unwrap();
+        assert_eq!(
+            shared::types::grug_roster_override(&saved)
+                .unwrap()
+                .surface
+                .as_deref(),
+            pin
+        );
+    }
+}
+
+#[tokio::test]
+async fn grug_pill_surface_resolves_the_prompt_roster_and_wave_tools_together() {
+    // The Subagents pill (`oxagent.grug_roster.surface = "on"`) is the same
+    // enable the wave pair rides: an armed chat must carry both the delegation
+    // schemas and the "Grug on" roster preamble, never the wire admitting the
+    // family while the prompt claims it is off.
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path());
+    let memory = dummy_memory(&dir).await;
+    let session_id = "grug-pill-armed-session".to_string();
+    memory
+        .create_session(
+            session_id.clone(),
+            shared::types::SessionMetadata::default(),
+        )
+        .await
+        .unwrap();
+    memory
+        .update_session_metadata(&session_id, |meta| {
+            shared::types::apply_grug_roster(
+                meta,
+                Some(shared::types::GrugRoster {
+                    surface: Some("on".to_string()),
+                    workers: Some(vec!["worker-a".to_string()]),
+                    worker_count: Some(24),
+                    ..Default::default()
+                }),
+            );
+        })
+        .await
+        .unwrap();
+    let catalog = tools::ToolCatalogBuilder::new()
+        .register(SwarmSpawnLikeTool)
+        .register(GrugAgentLikeTool)
+        .register_builtins(&config.tools)
+        .build();
+    let agent =
+        Agent::new_with_catalog(Arc::new(config), mock_llm(), memory.clone(), catalog, None)
+            .await
+            .unwrap();
+
+    let overrides = agent.session_overrides(&session_id).await;
+    assert_eq!(overrides.grug_surface, GrugSurface::On);
+    assert_eq!(overrides.delegation_roster, vec!["worker-a".to_string()]);
+    assert_eq!(
+        overrides.delegation_worker_slots, 24,
+        "the session roster's worker_count reaches the prompt budget"
+    );
+    let surface = agent.build_tool_schemas(
+        false,
+        overrides.swarm_tools,
+        overrides.grug_surface,
+        &overrides.domain_admissions,
+        false,
+        false,
+    );
+    assert!(surface.iter().any(|s| s.name == "grug_agent"));
+    assert!(surface.iter().any(|s| s.name == "swarm_spawn"));
+    let prompt = agent.build_system_prompt(&overrides);
+    assert!(
+        prompt.contains("Grug on — roster: worker-a"),
+        "the armed prompt must name the roster: {prompt}"
+    );
+    assert!(prompt.contains("`grug_agent`"));
+    assert!(prompt.contains("one `swarm_spawn` call"));
+    assert!(
+        prompt.contains("Worker slots: 24"),
+        "the prompt states the wave seat budget the roster dial set: {prompt}"
     );
 }
 
@@ -3492,6 +3633,8 @@ async fn fallback_buffer_lowers_the_auto_compaction_budget() {
     let workspace = tempfile::tempdir().unwrap();
     let mut config = test_config(workspace.path());
     config.agent.loop_config.compaction_strategy = config::CompactionStrategy::Preview;
+    // Pin the threshold the fixture's budget math assumes.
+    config.agent.loop_config.compression_threshold = 0.5;
     // 28 messages × ~120 chars ≈ 840 estimated tokens. Budget without a
     // buffer: 2000 × 0.5 = 1000 → no compaction. Budget with a 600-token
     // buffer: (2000 − 600) × 0.5 = 700 → compaction.
@@ -3585,6 +3728,8 @@ async fn dual_scope_fixture(scope: config::AutoCompactTokenLimitScope) -> (Agent
     config.agent.loop_config.compaction_strategy = config::CompactionStrategy::Preview;
     config.agent.loop_config.context_window_tokens = 2_000;
     config.agent.loop_config.fallback_buffer_tokens = Some(600);
+    // Pin the threshold the fixture's budget comments assume.
+    config.agent.loop_config.compression_threshold = 0.5;
     config.agent.loop_config.token_limit_scope = scope;
     let memory_dir = tempfile::tempdir().unwrap();
     let memory = persistent_store(memory_dir.path()).await;
@@ -6899,7 +7044,7 @@ async fn a_spiral_never_ends_the_run() {
 /// Shared setup for the pause-gate tests: a throttled stub provider (so a
 /// broken gate has time to reveal itself via `calls`), a temp memory, and
 /// bindings carrying a [`RunPauseSignal`] wired like the gateway does.
-async fn pause_gate_agent(
+pub(super) async fn pause_gate_agent(
     calls: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> (
     Arc<Agent>,
@@ -6945,6 +7090,135 @@ async fn pause_gate_agent(
         sandbox_read_only: false,
     };
     (agent, session_id, bindings, cancellation, pause)
+}
+
+#[derive(Debug)]
+pub(super) struct PlannerStream {
+    pending: std::sync::Mutex<std::collections::VecDeque<shared::swarm::BackgroundUpdate>>,
+    parked: tokio::sync::Notify,
+    live: bool,
+}
+
+#[async_trait::async_trait]
+impl tools::SwarmOrchestrator for PlannerStream {
+    fn run_context(&self) -> shared::swarm::SwarmRunContext {
+        unreachable!()
+    }
+
+    fn for_run(&self, _: shared::swarm::SwarmRunContext) -> Arc<dyn tools::SwarmOrchestrator> {
+        unreachable!()
+    }
+
+    async fn swarm_spawn(
+        &self,
+        _: shared::swarm::SwarmSpawnRequest,
+    ) -> shared::error::Result<shared::swarm::SwarmSpawnOutcome> {
+        unreachable!()
+    }
+
+    async fn grug_agent(
+        &self,
+        _: shared::swarm::GrugAgentRequest,
+    ) -> shared::error::Result<shared::swarm::GrugAgentOutcome> {
+        unreachable!()
+    }
+
+    async fn apply_child(
+        &self,
+        _: &std::path::Path,
+        _: usize,
+    ) -> shared::error::Result<shared::swarm::ApplyOutcome> {
+        unreachable!()
+    }
+
+    fn background_in_flight(&self) -> usize {
+        usize::from(self.live || self.pending.lock().unwrap().len() > 1)
+    }
+
+    fn drain_background_updates(&self) -> Vec<shared::swarm::BackgroundUpdate> {
+        self.pending
+            .lock()
+            .unwrap()
+            .pop_front()
+            .into_iter()
+            .collect()
+    }
+
+    async fn wait_background_updates(&self) -> Vec<shared::swarm::BackgroundUpdate> {
+        let batch = self.drain_background_updates();
+        if self.live && batch.is_empty() {
+            self.parked.notify_one();
+            std::future::pending().await
+        } else {
+            batch
+        }
+    }
+}
+
+pub(super) fn planner_stream(children: usize, live: bool) -> Arc<PlannerStream> {
+    use shared::swarm::BackgroundUpdate;
+    let pending = (0..children)
+        .map(|index| BackgroundUpdate::Finished {
+            result: Box::new(super::support::background_update_injection_tests::result(
+                &index.to_string(),
+            )),
+        })
+        .collect();
+    Arc::new(PlannerStream {
+        pending: std::sync::Mutex::new(pending),
+        parked: tokio::sync::Notify::new(),
+        live,
+    })
+}
+
+#[tokio::test]
+async fn background_last_result_reaches_planner_even_with_zero_in_flight() {
+    for children in [1, 4] {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (agent, session_id, mut bindings, _, _) = pause_gate_agent(&calls).await;
+        bindings.swarm = Some(planner_stream(children, false));
+        agent
+            .process_message_with_bindings(session_id, "Hello", "cli", None, bindings, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            children + 1,
+            "one follow-up per result batch, then finish"
+        );
+    }
+}
+
+#[tokio::test]
+async fn background_start_does_not_restart_inference_and_stop_unparks_the_planner() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (agent, session_id, mut bindings, cancellation, _) = pause_gate_agent(&calls).await;
+    let stream = planner_stream(0, true);
+    stream
+        .pending
+        .lock()
+        .unwrap()
+        .push_back(shared::swarm::BackgroundUpdate::Started {
+            child_index: 1,
+            specialist: "worker".into(),
+            session_id: "child".into(),
+        });
+    bindings.swarm = Some(stream.clone());
+    let run = agent.process_message_with_bindings(session_id, "Hello", "cli", None, bindings, None);
+    let stop = async {
+        stream.parked.notified().await;
+        cancellation.cancel();
+    };
+    let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(run, stop)
+    })
+    .await
+    .expect("Stop must wake the final gate");
+    assert!(response
+        .unwrap()
+        .content
+        .contains("Cancelled before the next model call"));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -7930,10 +8204,15 @@ async fn delegation_roster_preamble_rides_only_when_armed() {
     let agent = domain_gate_agent(&dir).await;
     let armed = agent.build_system_prompt(&SessionOverrides {
         delegation_roster: vec!["deepseek-flash".to_string(), "glm".to_string()],
+        delegation_worker_slots: 4,
         ..SessionOverrides::from_config(&agent.config)
     });
     assert!(armed.contains("Grug on"));
     assert!(armed.contains("deepseek-flash, glm"));
+    // The slot budget rides with the roster so the planner sizes its first
+    // wave against the real per-wave cap.
+    assert!(armed.contains("Worker slots: 4 —"), "{armed}");
+    assert!(armed.contains("at most 4 task(s)/resume(s)"), "{armed}");
     // The choice rides with the roster: one task → grug_agent, independent
     // tasks → one wave, dependent tasks → sequence.
     assert!(armed.contains("`grug_agent`"));
@@ -8945,6 +9224,8 @@ async fn the_report_prices_the_prompt_the_run_sends() {
     // short fixture: the run must shed a real prefix to fit.
     config.agent.max_history_window = 8;
     config.agent.loop_config.protect_last_n = 4;
+    // Pin the threshold this fixture was calibrated against.
+    config.agent.loop_config.compression_threshold = 0.5;
     let memory = dummy_memory(&dir).await;
 
     let session_id: SessionId = "report-basis".to_string();

@@ -2,7 +2,7 @@ OxAgent Desktop incorporates the following third-party software under the
 terms reproduced below. Vendored modules include ES module export adapters.
 
 ────────────────────────────────────────────────────────────────────────
-Chart.js v4.4.3 — https://www.chartjs.org
+Chart.js v4.6.3 — https://www.chartjs.org
 ────────────────────────────────────────────────────────────────────────
 Copyright (c) 2014-2024 Chart.js Contributors
 
@@ -25,11 +25,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ────────────────────────────────────────────────────────────────────────
-@kurkle/color v0.3.2 — https://github.com/kurkle/color (bundled in Chart.js)
+@kurkle/color v0.6.6 — https://github.com/kurkle/color (bundled in Chart.js)
 ────────────────────────────────────────────────────────────────────────
 The MIT License (MIT)
 
-Copyright (c) 2018-2021 Jukka Kurkela
+Copyright (c) 2018-2024 Jukka Kurkela
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 

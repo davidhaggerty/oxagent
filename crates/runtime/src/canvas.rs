@@ -15,9 +15,9 @@ use arc_swap::ArcSwap;
 use config::Config;
 use memory::Store;
 use shared::canvas::{
-    artifact_file_name, canvas_artifact_dir, canvas_content_path, kind_for_extension,
-    resolve_canvas_artifact, validate_canvas_url, CanvasTab, CanvasTabInput, CANVAS_KIND_BROWSER,
-    CANVAS_KIND_PDF, CANVAS_MAX_ARTIFACT_BYTES, CANVAS_SOURCE_OPERATOR,
+    artifact_file_name, canvas_artifact_dir, canvas_content_path, default_browser_title,
+    kind_for_extension, resolve_canvas_artifact, validate_canvas_url, CanvasTab, CanvasTabInput,
+    CANVAS_KIND_BROWSER, CANVAS_KIND_PDF, CANVAS_MAX_ARTIFACT_BYTES, CANVAS_SOURCE_OPERATOR,
 };
 use shared::error::Error;
 
@@ -101,10 +101,40 @@ impl CanvasService {
             .map_err(|error| Error::Config(error.to_string()))?;
         let parsed = url::Url::parse(&normalized)
             .map_err(|error| Error::Config(format!("canvas URL re-parse failed: {error}")))?;
-        let default_title = match parsed.port() {
-            Some(port) => format!("{}:{port}", parsed.host_str().unwrap_or("browser")),
-            None => parsed.host_str().unwrap_or("browser").to_string(),
-        };
+        let default_title = default_browser_title(&parsed);
+        // One tab per URL: pushing a URL that already has an open browser tab
+        // focuses that tab instead of forking a duplicate row.
+        let existing = self
+            .store
+            .list_canvas_tabs(&session_id.to_string())
+            .await?
+            .into_iter()
+            .find(|tab| {
+                tab.kind == CANVAS_KIND_BROWSER && tab.url.as_deref() == Some(normalized.as_str())
+            });
+        if let Some(existing) = existing {
+            let title = title
+                .map(|title| title.trim().to_string())
+                .filter(|title| !title.is_empty() && title != &existing.title);
+            let Some(title) = title else {
+                return Ok(existing);
+            };
+            return self
+                .store
+                .update_canvas_tab(
+                    &session_id.to_string(),
+                    &existing.id,
+                    CanvasTabInput {
+                        kind: CANVAS_KIND_BROWSER.to_string(),
+                        title,
+                        url: existing.url.clone(),
+                        content_path: existing.content_path.clone(),
+                        source: existing.source.clone(),
+                    },
+                )
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("canvas tab vanished during reuse"));
+        }
         let tab = self
             .store
             .create_canvas_tab(
@@ -538,6 +568,23 @@ mod tests {
             .push_url("s1", "file:///etc/passwd", None)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn push_url_reuses_a_tab_at_the_same_url_and_titles_by_path() {
+        let (_dir, service, _runtime) = service().await;
+        let first = service
+            .push_url("s1", "http://127.0.0.1:4173/oxagent", None)
+            .await
+            .unwrap();
+        assert_eq!(first.title, "127.0.0.1:4173/oxagent");
+        let again = service
+            .push_url("s1", "http://127.0.0.1:4173/oxagent", None)
+            .await
+            .unwrap();
+        assert_eq!(again.id, first.id, "the same URL focuses the open tab");
+        let tabs = service.snapshot("s1").await.unwrap();
+        assert_eq!(tabs.len(), 1, "one tab per URL");
     }
 
     #[tokio::test]

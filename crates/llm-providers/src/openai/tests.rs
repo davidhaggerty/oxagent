@@ -935,35 +935,6 @@ fn output_cap_outranks_request_options_on_responses() {
     );
 }
 
-/// Same precedence on the Messages wire, where the cap rides the struct's
-/// first-class `max_tokens` (before the thinking-budget floor applies).
-#[test]
-fn output_cap_outranks_request_options_on_messages() {
-    let config = ProviderConfig {
-        request_options: [("max_tokens".to_string(), serde_json::json!(64_000))].into(),
-        ..test_provider_config(
-            "http://localhost:1234/v1",
-            "local-small",
-            super::ProviderType::Local,
-            super::ApiMode::Messages,
-        )
-    };
-    let provider = OpenAIProvider::with_provider_config(
-        "local-small",
-        super::ProviderType::Local,
-        &config,
-        None,
-    );
-    let capped = provider
-        .with_output_cap_owned(4_096)
-        .request_body(&[ChatMessage::text("user", "summarize this")], &[], false)
-        .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&capped).unwrap()["max_tokens"],
-        4_096
-    );
-}
-
 #[test]
 fn test_local_request_uses_text_tool_protocol_only_when_enabled() {
     let config = ProviderConfig {
@@ -1112,101 +1083,6 @@ fn test_responses_mode_request_and_response_normalize_tool_calls() {
     assert_eq!(response.content, "reading");
     assert_eq!(response.tool_calls.unwrap()[0].name, "files.read");
     assert_eq!(response.usage.total_tokens, 7);
-}
-
-#[test]
-fn test_messages_mode_request_and_response_normalize_tool_calls() {
-    let config = test_provider_config(
-        "https://messages.example.com/v1",
-        "glm-5.2",
-        super::ProviderType::Cloud,
-        super::ApiMode::Messages,
-    );
-    let provider =
-        OpenAIProvider::with_provider_config("messages", super::ProviderType::Cloud, &config, None);
-
-    let tools = vec![ToolSchema {
-        name: "files.read".to_string(),
-        description: "Read file".to_string(),
-        parameters: std::sync::Arc::new(serde_json::json!({"type":"object"})),
-    }];
-    let body = provider
-        .request_body(
-            &[
-                ChatMessage::text("system", "be useful"),
-                ChatMessage::text("user", "hello"),
-            ],
-            &tools,
-            false,
-        )
-        .unwrap();
-    let request: Value = serde_json::from_str(&body).unwrap();
-    // With `cache_control_breakpoints` on (the default), the system is a
-    // block array whose last block carries the cache breakpoint — the
-    // shape the wire requires for marking the prefix cacheable.
-    assert_eq!(request["system"][0]["type"], "text");
-    assert_eq!(request["system"][0]["text"], "be useful");
-    assert_eq!(request["system"][0]["cache_control"]["type"], "ephemeral");
-    assert_eq!(request["tools"][0]["input_schema"]["type"], "object");
-    assert_eq!(request["tools"][0]["cache_control"]["type"], "ephemeral");
-    // The latest user message's text block carries the sliding breakpoint.
-    assert_eq!(
-        request["messages"][0]["content"][0]["cache_control"]["type"],
-        "ephemeral"
-    );
-
-    let response = provider
-        .normalize_messages_response(serde_json::json!({
-            "content": [
-                {"type": "text", "text": "reading"},
-                {"type": "tool_use", "id": "toolu_1", "name": "files.read", "input": {"path": "README.md"}}
-            ],
-            "stop_reason": "tool_use",
-            "usage": {"input_tokens": 5, "output_tokens": 6}
-        }))
-        .unwrap();
-    assert_eq!(response.content, "reading");
-    assert_eq!(response.tool_calls.unwrap()[0].id, "toolu_1");
-    assert_eq!(response.usage.total_tokens, 11);
-}
-
-#[test]
-fn cache_control_breakpoints_are_opt_out_and_plain_when_disabled() {
-    // The historical wire shape (plain system string, no breakpoints) is
-    // restored wholesale when `cache_control_breakpoints` is disabled —
-    // The wire only accepts `cache_control` on the block form, so the
-    // flag switches the system shape with it.
-    let config = test_provider_config(
-        "https://messages.example.com/v1",
-        "glm-5.2",
-        super::ProviderType::Cloud,
-        super::ApiMode::Messages,
-    );
-    let provider =
-        OpenAIProvider::with_provider_config("messages", super::ProviderType::Cloud, &config, None)
-            .with_cache_control_breakpoints(false);
-    let tools = vec![ToolSchema {
-        name: "files.read".to_string(),
-        description: "Read file".to_string(),
-        parameters: std::sync::Arc::new(serde_json::json!({"type":"object"})),
-    }];
-    let body = provider
-        .request_body(
-            &[
-                ChatMessage::text("system", "be useful"),
-                ChatMessage::text("user", "hello"),
-            ],
-            &tools,
-            false,
-        )
-        .unwrap();
-    let request: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(request["system"], "be useful");
-    assert!(request["system"].is_string());
-    assert!(request["tools"][0].get("cache_control").is_none());
-    assert!(request["messages"][0]["content"][0]
-        .get("cache_control")
-        .is_none());
 }
 
 #[test]
@@ -1398,33 +1274,6 @@ fn usage_parses_automatic_prefix_cache_fields() {
     assert_eq!(deepseek.cache_miss_tokens, Some(10));
     assert_eq!(deepseek.cache_hit_rate(), Some(0.9));
 
-    // Messages wire shape: cache_read/cache_creation. `prompt_tokens` is
-    // normalized to input + read + creation (everything the provider
-    // processed), the uncached remainder is the miss, and the hit rate is
-    // computed against the normalized total — never above 100%.
-    let wire_usage = parse_messages_usage(&serde_json::json!({
-        "input_tokens": 100,
-        "output_tokens": 20,
-        "cache_read_input_tokens": 95,
-        "cache_creation_input_tokens": 5
-    }));
-    assert_eq!(wire_usage.prompt_tokens, 200);
-    assert_eq!(wire_usage.cached_input_tokens, Some(95));
-    assert_eq!(wire_usage.cache_write_tokens, Some(5));
-    assert_eq!(wire_usage.cache_miss_tokens, Some(100));
-    assert_eq!(wire_usage.cache_hit_rate(), Some(0.475));
-
-    // First Messages-wire turn on a fresh prefix: all creation, no reads.
-    let cold_wire = parse_messages_usage(&serde_json::json!({
-        "input_tokens": 40,
-        "output_tokens": 10,
-        "cache_creation_input_tokens": 160
-    }));
-    assert_eq!(cold_wire.prompt_tokens, 200);
-    assert_eq!(cold_wire.cached_input_tokens, None);
-    assert_eq!(cold_wire.cache_write_tokens, Some(160));
-    assert_eq!(cold_wire.cache_miss_tokens, Some(40));
-
     // No cache breakdown → None (never estimated, never zero-inflated).
     let plain = parse_chat_usage(&serde_json::json!({
         "prompt_tokens": 10,
@@ -1463,9 +1312,9 @@ fn mid_run_system_nudges_reach_every_wire_shape() {
     // Loop nudges (repeat advisories, pressure wind-downs) ride as
     // mid-conversation `system` messages pushed between iterations. Each
     // api_mode has a different protocol spot for them — the chat array
-    // carries the role, the Anthropic-shaped `messages` wire and the
-    // subscription Responses route lift system parts to the top level, and
-    // the plain Responses wire keeps them as input items. The pairing must
+    // carries the role and the subscription Responses route lifts system
+    // parts to the top level, while the plain Responses wire keeps them as
+    // input items. The pairing must
     // never silently DROP the text, or a nudge that never arrives keeps the
     // model in the loop it was meant to break (ZCode solves the same shape
     // with its tagged system-reminder channel). This pins all three shapes.
@@ -1492,21 +1341,6 @@ fn mid_run_system_nudges_reach_every_wire_shape() {
             .to_string()
             .contains(nudge),
         "{body}"
-    );
-
-    // messages (Anthropic shape): no mid-array system role exists — every
-    // system part lifts into the top-level `system` (position lost, text
-    // kept). Emitted as a text-block array under the default cache
-    // breakpoints.
-    let provider = wire_shape_provider(super::ApiMode::Messages);
-    let body = provider.request_body(&messages, &tools, false).unwrap();
-    let request: Value = serde_json::from_str(&body).unwrap();
-    let system_text = request["system"].to_string();
-    assert!(system_text.contains("base prompt"), "{body}");
-    assert!(system_text.contains(nudge), "{body}");
-    assert!(
-        !request["messages"].to_string().contains(nudge),
-        "lifted out of the conversation, not duplicated: {body}"
     );
 
     // responses (plain): system rides as an input item with its role.
@@ -3824,31 +3658,6 @@ fn responses_mode_ships_image_attachments() {
 }
 
 #[test]
-fn messages_mode_rejects_image_attachments() {
-    // The Messages wire shape this builder emits cannot carry images. A
-    // request with an image must hard-error instead of silently dropping it.
-    let config = ProviderConfig {
-        temperature: 0.0,
-        max_retries: 0,
-        ..test_provider_config(
-            "https://messages.example.com/v1",
-            "glm-5.2",
-            super::ProviderType::Cloud,
-            super::ApiMode::Messages,
-        )
-    };
-    let provider =
-        OpenAIProvider::with_provider_config("messages", super::ProviderType::Cloud, &config, None);
-    let error = provider
-        .request_body(&[image_message()], &[], false)
-        .expect_err("messages mode must reject image attachments");
-    assert!(
-        error.to_string().contains("messages"),
-        "error must name the unsupported mode: {error}"
-    );
-}
-
-#[test]
 fn parse_sse_data_line_emits_terminal_usage_chunk_with_empty_choices() {
     // When `stream_options.include_usage` is set, OpenAI sends a final SSE
     // chunk with an empty `choices` array carrying the turn's `usage`.
@@ -4188,8 +3997,7 @@ async fn garbage_200_body_error_carries_status_content_type_and_body() {
     // attached (status, content-type, capped body) so a provider sending
     // an HTML error page or SSE frame with 200 is diagnosable from the
     // error string alone — not the old opaque "error decoding response
-    // body". Pinned on the Messages wire: the one wire still served by a
-    // whole-request POST (every translating wire streams).
+    // body".
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = std::sync::Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
     let addr = listener.local_addr().unwrap();
@@ -4208,18 +4016,21 @@ async fn garbage_200_body_error_carries_status_content_type_and_body() {
         socket.write_all(response.as_bytes()).await.unwrap();
         socket.flush().await.unwrap();
     });
+    // The whole-turn JSON path is the one that reads the body directly — the
+    // experimental text-tool protocol is what still selects it.
     let provider = OpenAIProvider::with_provider_config(
         "garbage-200",
-        super::ProviderType::Cloud,
+        super::ProviderType::Local,
         &ProviderConfig {
             temperature: 0.0,
             timeout_seconds: 30,
             max_retries: 0,
+            experimental_text_tool_protocol: true,
             ..test_provider_config(
                 format!("http://{addr}").as_str(),
                 "test",
-                super::ProviderType::Cloud,
-                super::ApiMode::Messages,
+                super::ProviderType::Local,
+                super::ApiMode::ChatCompletions,
             )
         },
         None,
@@ -4241,9 +4052,6 @@ async fn truncated_200_body_read_is_classified_as_timeout() {
     // the honest timeout message (retriable, operator-actionable), not as
     // a decode failure. The server promises Content-Length: 1024 but sends
     // 16 bytes and hangs; a 1s profile timeout aborts the body read.
-    // Pinned on the Messages wire: the one wire still served by a
-    // whole-request POST (every translating wire streams, so its long
-    // generations are bounded per-phase instead of by this deadline).
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = std::sync::Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
     let addr = listener.local_addr().unwrap();
@@ -4272,16 +4080,17 @@ async fn truncated_200_body_read_is_classified_as_timeout() {
     });
     let provider = OpenAIProvider::with_provider_config(
         "truncated-body",
-        super::ProviderType::Cloud,
+        super::ProviderType::Local,
         &ProviderConfig {
             temperature: 0.0,
             timeout_seconds: 1,
             max_retries: 0,
+            experimental_text_tool_protocol: true,
             ..test_provider_config(
                 format!("http://{addr}").as_str(),
                 "test",
-                super::ProviderType::Cloud,
-                super::ApiMode::Messages,
+                super::ProviderType::Local,
+                super::ApiMode::ChatCompletions,
             )
         },
         None,
@@ -4479,12 +4288,14 @@ async fn discovery_returns_empty_when_catalog_is_empty() {
 #[tokio::test]
 async fn discovery_classifies_unreachable_endpoint() {
     // Bind a listener purely to learn a free port, then drop it so the
-    // discovery client gets connection refused.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // discovery client hits a closed port. Windows retransmits SYNs after the
+    // first RST and reports ECONNREFUSED only after ~2s, so the request
+    // timeout must stay well above that floor rather than racing refusal.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let url = format!("http://127.0.0.1:{port}/v1");
-    let err = fetch_available_models_detailed(&url, "", 2)
+    let err = fetch_available_models_detailed(&url, "", 10)
         .await
         .unwrap_err();
     match err {
@@ -4547,6 +4358,7 @@ fn key_probe_target_maps_openrouter_bases_to_the_key_endpoint() {
     // Any other host has no generically-probeable key endpoint.
     assert_eq!(key_probe_target("https://api.deepseek.com/v1"), None);
     assert_eq!(key_probe_target("http://localhost:8080/v1"), None);
+    assert_eq!(key_probe_target("https://api.example.org/v1"), None);
     // A pathless openrouter base still probes correctly.
     assert_eq!(
         key_probe_target("https://openrouter.ai").as_deref(),
@@ -4555,74 +4367,12 @@ fn key_probe_target_maps_openrouter_bases_to_the_key_endpoint() {
 }
 
 #[test]
-fn key_probe_target_maps_anthropic_bases_to_the_models_endpoint() {
-    // Anthropic's catalog is authed, so /v1/models with the key is the probe.
-    assert_eq!(
-        key_probe_target("https://api.anthropic.com/v1").as_deref(),
-        Some("https://api.anthropic.com/v1/models")
-    );
-    assert_eq!(
-        key_probe_target("https://api.anthropic.com").as_deref(),
-        Some("https://api.anthropic.com/v1/models")
-    );
-}
-
-#[test]
-fn anthropic_endpoints_are_detected_by_host() {
-    assert!(is_anthropic_endpoint("https://api.anthropic.com/v1"));
-    // Detection is case-insensitive on the host.
-    assert!(is_anthropic_endpoint("https://API.Anthropic.com/v1"));
-    assert!(is_anthropic_endpoint("http://api.anthropic.com"));
-    // A pathless base still resolves through the host.
-    assert!(is_anthropic_endpoint("https://api.anthropic.com"));
-    // Same-TLD look-alikes and other providers must not match.
-    assert!(!is_anthropic_endpoint(
-        "https://anthropic.com.evil.example/v1"
-    ));
-    assert!(!is_anthropic_endpoint("https://notanthropic.com/v1"));
-    assert!(!is_anthropic_endpoint("https://api.deepseek.com/v1"));
-    assert!(!is_anthropic_endpoint("https://openrouter.ai/api/v1"));
-    assert!(!is_anthropic_endpoint("http://localhost:8080/v1"));
-}
-
-#[test]
-fn anthropic_discovery_auth_sends_x_api_key_and_version_not_bearer() {
+fn discovery_auth_sends_bearer_only() {
     let client = Client::new();
-    let request = apply_discovery_auth(
-        client.get("https://api.anthropic.com/v1/models"),
-        "https://api.anthropic.com/v1",
-        "sk-ant-test",
-    )
-    .build()
-    .unwrap();
-    let headers = request.headers();
-    assert_eq!(
-        headers
-            .get("x-api-key")
-            .and_then(|value| value.to_str().ok()),
-        Some("sk-ant-test")
-    );
-    assert_eq!(
-        headers
-            .get("anthropic-version")
-            .and_then(|value| value.to_str().ok()),
-        Some("2023-06-01")
-    );
-    assert!(headers.get(reqwest::header::AUTHORIZATION).is_none());
-}
-
-#[test]
-fn non_anthropic_discovery_auth_keeps_bearer_only() {
-    let client = Client::new();
-    let request = apply_discovery_auth(
-        client.get("https://api.deepseek.com/v1/models"),
-        "https://api.deepseek.com/v1",
-        "sk-test",
-    )
-    .build()
-    .unwrap();
+    let request = apply_discovery_auth(client.get("https://api.deepseek.com/v1/models"), "sk-test")
+        .build()
+        .unwrap();
     assert!(request.headers().get("x-api-key").is_none());
-    assert!(request.headers().get("anthropic-version").is_none());
     assert_eq!(
         request
             .headers()
@@ -4635,11 +4385,8 @@ fn non_anthropic_discovery_auth_keeps_bearer_only() {
 #[test]
 fn discovery_without_a_key_sends_no_auth_headers_anywhere() {
     let client = Client::new();
-    for base in [
-        "https://api.anthropic.com/v1",
-        "https://api.deepseek.com/v1",
-    ] {
-        let request = apply_discovery_auth(client.get(format!("{base}/models")), base, "   ")
+    for base in ["https://api.deepseek.com/v1", "https://api.openai.com/v1"] {
+        let request = apply_discovery_auth(client.get(format!("{base}/models")), "   ")
             .build()
             .unwrap();
         assert!(request.headers().get("x-api-key").is_none(), "{base}");
@@ -4754,7 +4501,7 @@ fn effort_style_emits_reasoning_effort_and_off_emits_absence() {
 fn openrouter_style_emits_nested_reasoning_effort() {
     let provider = thinking_provider(
         "https://openrouter.ai/api/v1",
-        "anthropic/claude-x",
+        "deepseek/deepseek-v4-flash",
         None,
         Some(TestReasoningEffort::Medium),
     );
@@ -4958,36 +4705,6 @@ fn session_override_scoped_copy_shadows_profile_knob() {
     assert_eq!(body_json(&provider)["thinking"]["type"], "enabled");
     let overridden = provider.with_reasoning_effort_owned(TestReasoningEffort::Off);
     assert_eq!(body_json(&overridden)["thinking"]["type"], "disabled");
-}
-
-#[test]
-fn messages_budget_style_emits_thinking_and_raises_max_tokens() {
-    let config = ProviderConfig {
-        temperature: 0.0,
-        reasoning_effort: Some(TestReasoningEffort::High),
-        ..test_provider_config(
-            "https://api.anthropic.com/v1",
-            "claude-x",
-            super::ProviderType::Cloud,
-            super::ApiMode::Messages,
-        )
-    };
-    let provider =
-        OpenAIProvider::with_provider_config("m", super::ProviderType::Cloud, &config, None);
-    let body = provider
-        .request_body_with_tool_choice(
-            &[ChatMessage::text("user", "hi")],
-            &[],
-            false,
-            super::ToolChoice::Auto,
-        )
-        .unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(parsed["thinking"]["type"], "enabled");
-    assert_eq!(parsed["thinking"]["budget_tokens"], 24576);
-    assert_eq!(parsed["max_tokens"], 24576 + 4096);
-    // Extended thinking rejects any temperature ≠ 1 — the key must be absent.
-    assert!(parsed.get("temperature").is_none());
 }
 
 // ── OpenCode endpoints carry a client-generated x-opencode-session ──
@@ -5819,6 +5536,31 @@ fn image_carrying_turns_are_detected_across_message_shapes() {
     ]));
 }
 
+#[tokio::test]
+async fn disabled_transport_never_probes_or_sends_even_with_a_pinned_model() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let config = test_provider_config(
+        &url,
+        "vendor/custom",
+        super::ProviderType::Local,
+        super::ApiMode::Disabled,
+    );
+    let provider =
+        crate::create_named_provider("retired", super::ProviderType::Local, &config, None)
+            .await
+            .unwrap();
+    assert!(!provider.health_check().await);
+    let error = provider.chat(&[], &[]).await.unwrap_err();
+    assert!(error.to_string().contains("transport disabled"));
+    assert!(provider.chat_stream(&[], &[]).await.is_err());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(10), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
 #[test]
 fn streaming_request_url_dispatches_by_wire_mode() {
     // One dispatch, `request_url`, serves both the whole-turn and the
@@ -5830,7 +5572,6 @@ fn streaming_request_url_dispatches_by_wire_mode() {
     for (mode, suffix) in [
         (super::ApiMode::ChatCompletions, "/chat/completions"),
         (super::ApiMode::Responses, "/responses"),
-        (super::ApiMode::Messages, "/messages"),
     ] {
         let config = test_provider_config(
             "https://api.openai.com/v1",
@@ -5844,7 +5585,7 @@ fn streaming_request_url_dispatches_by_wire_mode() {
             &config,
             None,
         );
-        let url = provider.request_url();
+        let url = provider.request_url().unwrap();
         assert!(
             url.ends_with(suffix),
             "{mode:?} must stream to {suffix}, got {url}"
@@ -6054,28 +5795,6 @@ async fn unreachable_discovery_candidates_back_off_after_the_first_pass() {
     assert_eq!(
         after_first, after_second,
         "the backoff must skip the probes on the second pass"
-    );
-}
-
-#[test]
-fn compaction_reserve_covers_the_default_completion_cap() {
-    // The compaction reserve exists so the boundary always has room for one
-    // compact + rebuild to land; the wire's completion cap is the largest
-    // single allocation inside that room. The two knobs are configured
-    // independently — the reserve is `[agent.loop] compaction_reserve_tokens`
-    // (default `shared::compaction::DEFAULT_COMPACTION_RESERVE_TOKENS`), the
-    // cap is per-provider `request_options` `max_tokens` — so their DEFAULTS
-    // carry the relation: if the Messages fallback cap ever grows past the
-    // reserve default, a run sitting at the compaction trigger can cross the
-    // model's window on its next completion before any boundary can react.
-    // (Operators raising `max_tokens` above the reserve should raise the
-    // reserve to match — the contract doc records that boundary.)
-    assert!(
-        shared::compaction::DEFAULT_COMPACTION_RESERVE_TOKENS as u64
-            >= crate::DEFAULT_MAX_OUTPUT_TOKENS,
-        "the reserve default ({}) must cover the completion-cap default ({})",
-        shared::compaction::DEFAULT_COMPACTION_RESERVE_TOKENS,
-        crate::DEFAULT_MAX_OUTPUT_TOKENS,
     );
 }
 

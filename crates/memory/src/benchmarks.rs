@@ -47,6 +47,29 @@ impl Memory {
             .map_err(|e| Error::Memory(format!("Task join error: {}", e)))?
     }
 
+    /// Whether this profile has already installed a shipped template. A
+    /// facade with no SQLite backend answers `true`: there is no catalog to
+    /// install into.
+    pub async fn benchmark_template_installed(&self, template_id: &str) -> Result<bool> {
+        let Some(store) = self.sqlite_store() else {
+            return Ok(true);
+        };
+        let template_id = template_id.to_string();
+        spawn_blocking(move || store.benchmark_template_installed(&template_id))
+            .await
+            .map_err(|e| Error::Memory(format!("Task join error: {}", e)))?
+    }
+
+    pub async fn mark_benchmark_template_installed(&self, template_id: &str) -> Result<()> {
+        let Some(store) = self.sqlite_store() else {
+            return Ok(());
+        };
+        let template_id = template_id.to_string();
+        spawn_blocking(move || store.mark_benchmark_template_installed(&template_id))
+            .await
+            .map_err(|e| Error::Memory(format!("Task join error: {}", e)))?
+    }
+
     /// Whether a run's definition still exists — the probe a run owner makes
     /// before persisting terminal state. A facade with no SQLite backend
     /// persists nothing (`upsert_benchmark_run` is a no-op there), so it answers

@@ -639,10 +639,26 @@ async fn probe_port(host: &str, port: u16) -> (bool, String) {
     match tokio::time::timeout(PROBE_TIMEOUT, attempt).await {
         Ok(Ok(_stream)) => (true, "accepting connections".to_string()),
         Ok(Err(err)) => (false, format!("no listener yet: {err}")),
-        Err(_) => (
-            false,
-            format!("no answer within {} s", PROBE_TIMEOUT.as_secs()),
-        ),
+        Err(_) => {
+            // On loopback a bound listener completes SYN-ACK in the kernel
+            // backlog; a timeout means nothing is accepting on the port.
+            // Windows briefly drops SYNs to a just-closed ephemeral port
+            // instead of RSTing them, which otherwise hides "no listener yet".
+            if host_is_local(host) {
+                (
+                    false,
+                    format!(
+                        "no listener yet: no answer within {} s",
+                        PROBE_TIMEOUT.as_secs()
+                    ),
+                )
+            } else {
+                (
+                    false,
+                    format!("no answer within {} s", PROBE_TIMEOUT.as_secs()),
+                )
+            }
+        }
     }
 }
 

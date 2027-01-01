@@ -57,19 +57,20 @@ pub const ROLLUPS: &[Rollup] = &[
     },
     Rollup {
         name: "recent_failures",
-        summary: "Runs that did not finish clean, newest first, with the error head",
+        summary: "Runs that failed, newest first, with the error head",
         sql: "SELECT run_id, session_id, model, status, started_at, finished_at, \
                      provider_attempts AS attempts, total_tool_calls AS calls, \
                      prompt_tokens AS prompt_tokens, \
                      substr(replace(coalesce(error, ''), char(10), ' '), 1, 200) AS error \
               FROM agent_runs \
-              WHERE status NOT IN ('completed', 'succeeded') \
+              WHERE status NOT IN ('completed', 'succeeded', 'running', 'blocked', \
+                                   'cancelled', 'canceled', 'interrupted') \
               ORDER BY started_at DESC \
               LIMIT 40",
     },
     Rollup {
         name: "failure_taxonomy",
-        summary: "Non-clean runs grouped by the cause their error text names",
+        summary: "Failed runs grouped by the cause their error text names",
         sql: "SELECT CASE \
                        WHEN error IS NULL OR error = '' THEN '(no error text)' \
                        WHEN error LIKE '%usage_limit%' OR error LIKE '%quota%' THEN 'quota / usage limit' \
@@ -87,7 +88,8 @@ pub const ROLLUPS: &[Rollup] = &[
                      MIN(started_at) AS first_seen, \
                      MAX(started_at) AS last_seen \
               FROM agent_runs \
-              WHERE status NOT IN ('completed', 'succeeded') \
+              WHERE status NOT IN ('completed', 'succeeded', 'running', 'blocked', \
+                                   'cancelled', 'canceled', 'interrupted') \
               GROUP BY cause, status \
               ORDER BY runs DESC \
               LIMIT 40",
@@ -313,6 +315,61 @@ mod tests {
             taxonomy[0][0].1,
             serde_json::Value::from("quota / usage limit")
         );
+        assert_eq!(taxonomy[0][2].1, serde_json::Value::from(1));
+    }
+
+    #[tokio::test]
+    async fn failure_rollups_exclude_live_and_cancelled_runs() {
+        // M4: `recent_failures` and `failure_taxonomy` are failure reports, not
+        // "anything non-success" reports. A live run (`running`, `blocked`) is
+        // in flight, and a cancelled/interrupted run is an operator or host
+        // event, not a model failure (runtime::analytics::is_failed_agent_run
+        // draws the same line). Only genuine terminal failures belong here.
+        let dir = tempdir().unwrap();
+        let path = database(&dir);
+        let _memory = crate::Memory::load_persistent(&path).await.unwrap();
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO sessions (id, created_at, updated_at) \
+                     VALUES ('s1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                    [],
+                )
+                .unwrap();
+            for (run, status, started, error) in [
+                ("live", "running", "2026-01-01T00:00:01Z", None),
+                ("blocked", "blocked", "2026-01-01T00:00:02Z", None),
+                ("ok", "completed", "2026-01-01T00:00:03Z", None),
+                ("ok2", "succeeded", "2026-01-01T00:00:04Z", None),
+                ("cancel", "cancelled", "2026-01-01T00:00:05Z", None),
+                ("stop", "interrupted", "2026-01-01T00:00:06Z", None),
+                (
+                    "bad",
+                    "llm_error",
+                    "2026-01-01T00:00:07Z",
+                    Some("provider 429"),
+                ),
+            ] {
+                connection
+                    .execute(
+                        "INSERT INTO agent_runs \
+                         (run_id, session_id, channel, model, status, started_at, error, thread_id) \
+                         VALUES (?1, 's1', 'api', 'm', ?2, ?3, ?4, 't1')",
+                        rusqlite::params![run, status, started, error],
+                    )
+                    .unwrap();
+            }
+        }
+        let failures = run_rollup(&path, "recent_failures").unwrap();
+        let ids: Vec<_> = failures
+            .iter()
+            .map(|row| row[0].1.as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(ids, vec!["bad"], "only genuine failures belong here");
+        let taxonomy = run_rollup(&path, "failure_taxonomy").unwrap();
+        assert_eq!(taxonomy.len(), 1);
+        assert_eq!(taxonomy[0][0].1, serde_json::Value::from("rate limited"));
         assert_eq!(taxonomy[0][2].1, serde_json::Value::from(1));
     }
 

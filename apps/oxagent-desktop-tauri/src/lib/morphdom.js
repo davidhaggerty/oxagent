@@ -7,7 +7,8 @@
 // Source: morphdom@2.7.8 (https://github.com/patrick-steele-idem/morphdom),
 // ESM build, vendored as a single file so there is no npm dependency, lockfile
 // entry, or transitive tree. To upgrade, replace this file with the contents of
-// dist/morphdom-esm.js from a newer release and re-run `npm test`.
+// dist/morphdom-esm.js from a newer release, retain the local frozen-prefix
+// option in indexTree and morphChildren, and re-run `npm test`.
 //
 // MIT License — the upstream notice that travels with this file:
 //
@@ -460,9 +461,14 @@ function morphdomFactory(morphAttrs) {
     //     }
     // }
 
+    // A frozen prefix belongs to neither keyed lookup nor the positional diff.
+    function firstMutableChild(node) {
+      return node === fromNode && options.afterChild ? options.afterChild.nextSibling : node.firstChild;
+    }
+
     function indexTree(node) {
       if (node.nodeType === ELEMENT_NODE || node.nodeType === DOCUMENT_FRAGMENT_NODE$1) {
-        var curChild = node.firstChild;
+        var curChild = firstMutableChild(node);
         while (curChild) {
           var key = getNodeKey(curChild);
           if (key) {
@@ -569,7 +575,7 @@ function morphdomFactory(morphAttrs) {
     function morphChildren(fromEl, toEl) {
       var skipFrom = skipFromChildren(fromEl, toEl);
       var curToNodeChild = toEl.firstChild;
-      var curFromNodeChild = fromEl.firstChild;
+      var curFromNodeChild = firstMutableChild(fromEl);
       var curToNodeKey;
       var curFromNodeKey;
 

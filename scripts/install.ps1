@@ -1,6 +1,6 @@
 # Install the published Windows x64 desktop bundle (not a source build).
 $ErrorActionPreference = 'Stop'
-$Repo = "davidhaggerty/oxagent"
+$Repo = "oxagent/oxagent"
 $ApiUrl = "https://api.github.com/repos/$Repo/releases/latest"
 $Release = Invoke-RestMethod -Uri $ApiUrl -Headers @{ 'User-Agent' = 'OxAgent-Installer' }
 $Version = $Release.tag_name

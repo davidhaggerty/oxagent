@@ -55,7 +55,7 @@ jobs:
   # Cheapest job first: it decides whether there is anything to build and fails
   # on missing credentials before any platform runner is reserved.
   plan:
-    if: github.repository == 'davidhaggerty/oxagent' || github.event_name == 'workflow_dispatch'
+    if: github.repository == 'oxagent/oxagent' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

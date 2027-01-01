@@ -18,7 +18,7 @@ the same **OxLoop** runtime, and **OxMark** runs benchmarks across models.
 
 [Get started](#get-started) · [Enable Grug Swarm](#how-to-enable-grug-swarm) · [Compare models](#compare-models-with-oxmark) · [CLI guide](docs/cli.md)
 
-Download an installer from [Releases](https://github.com/davidhaggerty/oxagent/releases/latest)
+Download an installer from [Releases](https://github.com/oxagent/oxagent/releases/latest)
 or [build from source](#install-the-desktop-app-from-source) for changes not yet in a release.
 
 ![OxAgent Desktop chat and a Git diff in Review](assets/screenshots/chat.png)
@@ -183,7 +183,7 @@ Clone the repository and run the source installer script from its root. In an
 existing checkout, pull the source changes you want and rerun the last command.
 
 ```bash
-git clone https://github.com/davidhaggerty/oxagent.git
+git clone https://github.com/oxagent/oxagent.git
 cd oxagent
 bash scripts/install-from-source.sh
 ```
@@ -285,8 +285,6 @@ for scripting and benchmark commands. See the [CLI guide](docs/cli.md).
   server, command line, and shared storage.
 - [Canvas orbit video](docs/canvas-orbit-video.md): cut one labeled,
   side-by-side orbit clip of HTML artifacts for a model comparison.
-- [Release notes (0.6.0)](docs/release-notes-0.6.0.md): Grug worker limits,
-  chat-first benchmarks, provider migration and upgrade instructions.
 - [Release notes (0.5.2)](docs/release-notes-0.5.2.md): the instruction-authority,
   live-turn, and benchmark release.
 - [Release notes (0.3.0)](docs/release-notes-0.3.0.md): the runtime

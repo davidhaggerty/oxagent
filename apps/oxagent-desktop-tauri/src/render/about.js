@@ -20,7 +20,7 @@ export function aboutModal(info) {
   // fact must not render in two shapes across surfaces.
   const version = info?.version ? `v${info.version}` : "—";
   const build = typeof info?.build === "string" && info.build ? info.build : "dev";
-  const repository = "https://github.com/davidhaggerty/oxagent";
+  const repository = "https://github.com/oxagent/oxagent";
   const source = /^(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(build)
     ? `${repository}/tree/${build}`
     : info?.version ? `${repository}/releases/tag/v${encodeURIComponent(info.version)}`
@@ -32,7 +32,7 @@ export function aboutModal(info) {
         <div class="about-product-row"><span>Version</span><strong>${esc(version)}</strong></div>
         <div class="about-product-row"><span>Build</span><strong>${esc(build)}</strong></div>
         <div class="about-links">
-          <a href="https://github.com/davidhaggerty/oxagent" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/oxagent/oxagent" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a data-source href="${esc(source)}" target="_blank" rel="noopener noreferrer">Source for this build</a>
         </div>
       </div>

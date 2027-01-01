@@ -22,9 +22,9 @@ as a second argument (`--check 0.5.2`, for example) to reject a stale or
 regressed version. The manually dispatched full CI checks branch versions
 against main on ordinary branches, while release branches check that their
 eight version locations agree without being required to outrun main's private
-per-PR counter. A release publishes the
-version in the selected archive branch, and the release tag carries that
-number; the public line may therefore skip unpublished numbers. A build
+per-PR counter. A release
+publishes whatever version the archive has reached, and the release tag carries
+that number; the public line may therefore skip unpublished numbers. A build
 names its commit beside the version (`oxagent --version`). Registry versions
 are immutable, so only a published number is spent; skipped archive numbers
 never reach the mirror. The 0.4.x line predates the mirror split, so its archive
@@ -57,14 +57,14 @@ line.
 Development lives in the archive (`davidhaggerty/oxagent-archive`, private):
 pull requests land there, and each PR bumps the patch so every private build has
 its own number. Unpublished numbers are private to the archive and climb with
-merged work; the public mirror (`davidhaggerty/oxagent`) is a publication
+merged work; the public mirror (`oxagent/oxagent`) is a publication
 target, not a development branch. It receives one condensed digest commit per
 publish, so intermediate work stays private and the mirror lags the archive by
 design. Publishes run through `publish-public` (the dotfiles
 `publish-public-mirrors` skill): it builds the digest from the archive tree and
-pushes it to the mirror. The Release workflow creates the tag. The mirror takes
-no direct pushes and no hand-made tags, and a publish that cannot run through
-that tool is a blocker to report, not a reason to push by hand.
+pushes it with the tag. The mirror takes no direct pushes and no hand-made tags,
+and a publish that cannot run through that tool is a blocker to report, not a
+reason to push by hand.
 
 The two lines diverge on purpose, and only the published one is a promise. A
 publish is where the lines meet: the version in the archive tree is the one the
@@ -74,29 +74,6 @@ the mirror's line may skip unpublished numbers — `0.5.0`, then `0.5.12` after
 twelve archive PRs — and never decreases. Unpublished numbers were never spent.
 The first publish is the initial snapshot of an empty mirror, and it carries the
 first published version.
-
-### Cutting an unpublished minor release
-
-The default source is private `main`. If its per-PR counter has advanced past
-an unpublished minor version, cut a private release-only branch from the
-reviewed archive commit (for example, `release/0.6.0-fresh`). Never rewind `main`
-or merge a lower version back into it. Carry fixes and documentation back
-through normal PRs with advancing versions, excluding the release renumbering.
-
-1. Check public tags, drafts and published artifacts, including the updater
-   channel. Stop if the number is taken or a distributed build would see a
-   downgrade. A tag alone can already point at a different tree.
-2. Set the branch version with `bash scripts/bump-version.sh 0.6.0`. Run
-   `bash scripts/bump-version.sh --check 0.5.2` against the **last public
-   release** in this example, then run the full local checks on the candidate.
-   The ordinary PR check against private main still applies to every main PR.
-3. After review, verify the clean candidate commit equals the private remote
-   branch tip. Check `publish-public status --source-branch release/0.6.0-fresh`.
-   The publisher reads the remote branch, not the working directory. Use the
-   same explicit source branch for the authorized digest publish; omitting it
-   would release the version on main instead.
-4. Verify the mirror tree, tag and draft assets against the candidate. Test
-   the signed upgrade from the last public version before releasing the draft.
 
 ### Native CI diagnostics
 
@@ -204,7 +181,7 @@ What follows from the version line:
 - CI creates the tag from the published commit, so the tag, the archives, and
   the source offer always describe one revision.
 
-Every release has a manual gate: notarized bundle,
+The first published release is still a manual gate: notarized bundle,
 clean-machine install, updater check, and the source archive downloadable
 beside the binaries, all verified on the draft before it is published.
 The source archive must remain downloadable beside the matching binaries.

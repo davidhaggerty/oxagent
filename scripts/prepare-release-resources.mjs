@@ -25,8 +25,8 @@ const commit = revision.split(" ", 1)[0];
 mkdirSync(resources, { recursive: true });
 copyFileSync(path.join(root, "LICENSE"), path.join(resources, "LICENSE"));
 copyFileSync(path.join(app, "src/third-party-notices.txt"), path.join(resources, "third-party-notices.txt"));
-const sourceUrl = `https://github.com/davidhaggerty/oxagent/releases/download/v${version}/oxagent-source-${version}.tar.gz`;
+const sourceUrl = `https://github.com/oxagent/oxagent/releases/download/v${version}/oxagent-source-${version}.tar.gz`;
 const source = `OxAgent ${version}\nCommit: ${revision}\n` +
-  `Source archive: ${sourceUrl}\nSource tree: https://github.com/davidhaggerty/oxagent/tree/${commit}\n\n` +
+  `Source archive: ${sourceUrl}\nSource tree: https://github.com/oxagent/oxagent/tree/${commit}\n\n` +
   readFileSync(path.join(root, "SOURCE.md"), "utf8");
 writeFileSync(path.join(resources, "SOURCE.txt"), source);

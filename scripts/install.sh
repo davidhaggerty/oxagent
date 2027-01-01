@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO="davidhaggerty/oxagent"
+REPO="oxagent/oxagent"
 API_URL="https://api.github.com/repos/$REPO/releases/latest"
 
 echo "==> OxAgent installer"

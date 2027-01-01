@@ -15,7 +15,7 @@ const history = [
   {
     role: "assistant",
     content:
-      "It renders: http://127.0.0.1:4173/pagoda.html and the PR is [here](https://github.com/davidhaggerty/oxagent/pull/9).",
+      "It renders: http://127.0.0.1:4173/pagoda.html and the PR is [here](https://github.com/oxagent/oxagent/pull/9).",
     reasoning_content: "",
     timestamp: "2026-10-31T00:00:01Z",
   },
@@ -122,7 +122,7 @@ describe("transcript links", () => {
   it("a plain click on a public link opens the browser directly", () => {
     leftClick(anchorFor("github.com"));
     const call = invokeMock.mock.calls.find(([command]) => command === "open_in_browser");
-    expect(call?.[1]).toEqual({ url: "https://github.com/davidhaggerty/oxagent/pull/9" });
+    expect(call?.[1]).toEqual({ url: "https://github.com/oxagent/oxagent/pull/9" });
     expect(document.querySelector("#threadContextMenu")).toBeNull();
   });
 
@@ -139,13 +139,13 @@ describe("transcript links", () => {
     rightClick(anchorFor("github.com"));
     document.querySelector('#threadContextMenu [data-action="link-open-browser"]').click();
     const call = invokeMock.mock.calls.find(([command]) => command === "open_in_browser");
-    expect(call?.[1]).toEqual({ url: "https://github.com/davidhaggerty/oxagent/pull/9" });
+    expect(call?.[1]).toEqual({ url: "https://github.com/oxagent/oxagent/pull/9" });
   });
 
   it("Copy Link writes the URL to the clipboard", () => {
     rightClick(anchorFor("github.com"));
     document.querySelector('#threadContextMenu [data-action="link-copy"]').click();
-    expect(clipboardSpy).toHaveBeenCalledWith("https://github.com/davidhaggerty/oxagent/pull/9");
+    expect(clipboardSpy).toHaveBeenCalledWith("https://github.com/oxagent/oxagent/pull/9");
   });
 
   it("Open in Canvas pushes a browser tab for a loopback URL", async () => {
@@ -174,7 +174,7 @@ describe("transcript links", () => {
     leftClick(anchorFor("github.com"), { metaKey: true });
     expect(document.querySelector("#threadContextMenu")).toBeNull();
     const call = invokeMock.mock.calls.find(([command]) => command === "open_in_browser");
-    expect(call?.[1]).toEqual({ url: "https://github.com/davidhaggerty/oxagent/pull/9" });
+    expect(call?.[1]).toEqual({ url: "https://github.com/oxagent/oxagent/pull/9" });
   });
 
   it("a mailto: href keeps its native behavior", () => {
@@ -200,7 +200,7 @@ describe("workspace links in the transcript", () => {
       role: "assistant",
       content:
         "The [README](README.md) is ready, the [checklist](docs/release.md#steps) is separate,"
-        + " and the [PR](https://github.com/davidhaggerty/oxagent/pull/9) is open.",
+        + " and the [PR](https://github.com/oxagent/oxagent/pull/9) is open.",
       reasoning_content: "",
       timestamp: "2026-11-30T07:10:00Z",
     },

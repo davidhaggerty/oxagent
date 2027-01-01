@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
-const slug = "davidhaggerty/oxagent";
+const slug = "oxagent/oxagent";
 
 const publicSurfaces = [
   "../README.md",

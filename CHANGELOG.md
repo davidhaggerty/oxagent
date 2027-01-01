@@ -7,28 +7,17 @@ releases may include breaking changes.
 
 ## [Unreleased]
 
-## [0.6.0]
-
-See the [0.6.0 release notes](docs/release-notes-0.6.0.md) for upgrade
-steps, the new wave limit, retired settings and installer support.
-
 ### Added
 
-- **Chat-first benchmark authoring.** Describe a new benchmark in chat or
-  select **Build by hand** to open the form. Existing definitions can also
-  be refined in chat.
-- **Desktop worker ceiling.** Set up to 2,048 slots without editing TOML.
-  The default ceiling remains 64, with 3 slots per thread. Each wave can
-  hold 1,024 shared notes. Worker names stay distinct across rotations.
 - **Grug Swarm by default.** Settings → Advanced sets the gateway default
   for new and existing chats (`[swarm] default_on`, initially false). A thread
   can override it or choose **Use Settings default** without resetting workers.
 - **A wave budget setting for Grug Swarm.** `[swarm] max_waves` now defaults
   to 64 (was 4) and is editable outside `config.toml`: `GET`/`PATCH
   /api/v1/swarm-settings` carries it, and the desktop **Workers & permissions**
-  modal adds a **Max waves per swarm run** field (`0` is rejected; a large value
+  modal adds a **Wave budget** field (`0` is rejected; a large value
   effectively unbinds). The planner is told the budget and a wave past it is
-  refused. The planner progress ledger retains up to 64 waves within 512 KiB,
+  refused. The planner progress ledger retains up to 64 waves within 64 KiB,
   evicting the oldest waves first. See [the
   `[swarm]` settings reference](docs/config-reference.md#swarm).
 - **Built-in benchmark templates install once.** A shipped suite is installed
@@ -119,21 +108,6 @@ steps, the new wave limit, retired settings and installer support.
   0.7.12 to resolve RUSTSEC-2026-0387 without changing stored VAPID keys.
 
 ### Fixed
-
-- **Worker permissions and cancellation.** Tasks without an individual
-  access setting now inherit the batch setting. Stopping a worker during a
-  tool call records a cancellation. Rejected steering notes explain why
-  the board refused them.
-- **Native compatibility.** Windows gateway startup checks for conflicting
-  listeners, and worker changes can be captured on Windows. Linux command
-  execution retries transient process creation failures.
-- A retry replaces the selected turn in place. Streaming patches the changing
-  suffix of the answer and batches worker updates without delaying approvals.
-- The planner wakes when background workers finish. If a model rejects audio,
-  the run announces the rejection and retries without the clip, keeping images.
-- Step 5 and Hy4 Flash resolve to their documented 1M-token context windows.
-- Profiles with a retired `[multi_agent.routing]` table load with a warning;
-  `config migrate` parks it under `[legacy]`. Review `[brain_router]` separately.
 
 - With commit attribution set to `oxagent`, a human co-author trailer in the
   last trailer position was replaced by the OxAgent trailer. The hook now

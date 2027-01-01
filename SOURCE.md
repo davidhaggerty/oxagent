@@ -11,7 +11,7 @@ an intermediary. Compatibility alone does not disqualify an API, SDK, or provide
 The software comes without warranty. Dependencies retain their own licenses
 and notices.
 
-Find the source at [davidhaggerty/oxagent](https://github.com/davidhaggerty/oxagent).
+Find the source at [oxagent/oxagent](https://github.com/oxagent/oxagent).
 Release assets must include `oxagent-source-<version>.tar.gz` beside the
 binaries. The archive contains the exact tagged application source, both Rust
 lockfiles, vendored Rust dependencies, frontend runtime package source, and

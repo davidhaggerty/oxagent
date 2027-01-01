@@ -71,7 +71,7 @@ describe("aboutModal — product info + license disclosure", () => {
     aboutModal({ version: "0.4.171", build: "543e3ac81829" });
     const body = document.getElementById("modalContent");
     expect(body.querySelector("a[data-source]").href)
-      .toBe("https://github.com/davidhaggerty/oxagent/tree/543e3ac81829");
+      .toBe("https://github.com/oxagent/oxagent/tree/543e3ac81829");
     expect(body.textContent).toContain("OxPL-1.1");
     expect(body.textContent).toContain("OxAgent Public License 1.1.0");
     expect(body.textContent).toContain("No Anthropic or Claude: Anthropic, PBC");
@@ -92,6 +92,6 @@ describe("aboutModal — product info + license disclosure", () => {
   it("offers release source when the build id is not a commit", () => {
     aboutModal({ version: "0.4.171", build: "1777777777" });
     expect(document.querySelector("a[data-source]").href)
-      .toBe("https://github.com/davidhaggerty/oxagent/releases/tag/v0.4.171");
+      .toBe("https://github.com/oxagent/oxagent/releases/tag/v0.4.171");
   });
 });

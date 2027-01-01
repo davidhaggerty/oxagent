@@ -1,4 +1,4 @@
-# OxAgent — workspace version 0.6.0
+# OxAgent — workspace version 0.6.32
 
 ## Before editing
 

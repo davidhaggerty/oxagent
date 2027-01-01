@@ -620,16 +620,16 @@
         <div class="box">
           <h3>Desktop App</h3>
           <p class="muted">Source preview. macOS on Apple Silicon is the primary target; Linux and Windows builds are experimental.</p>
-          <p><a href="https://github.com/davidhaggerty/oxagent#get-started">Build OxAgent Desktop from source</a></p>
+          <p><a href="https://github.com/oxagent/oxagent#get-started">Build OxAgent Desktop from source</a></p>
           <p class="muted">See <a href="https://v2.tauri.app/start/prerequisites/">Tauri’s platform prerequisites</a>.</p>
         </div>
         <div class="box">
           <h3>CLI</h3>
-<pre>git clone https://github.com/davidhaggerty/oxagent.git
+<pre>git clone https://github.com/oxagent/oxagent.git
 cd oxagent
 cargo build --locked --release -p oxagent
 ./target/release/oxagent onboard</pre>
-          <p><a href="https://github.com/davidhaggerty/oxagent/blob/main/docs/cli.md">CLI guide</a> · Start a local model server first if you are using one.</p>
+          <p><a href="https://github.com/oxagent/oxagent/blob/main/docs/cli.md">CLI guide</a> · Start a local model server first if you are using one.</p>
         </div>
       </div>
     </section>
@@ -768,7 +768,7 @@ flowchart TB
          ══════════════════════════════════════════════════════════ -->
     <section class="card" id="releases">
       <h2>Releases</h2>
-      <p class="muted">Published OxAgent releases appear here as they become available. Today, OxAgent installs from source: follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a>. Published downloads also appear on the <a href="https://github.com/davidhaggerty/oxagent/releases">GitHub releases page</a>.</p>
+      <p class="muted">Published OxAgent releases appear here as they become available. Today, OxAgent installs from source: follow the <a href="https://github.com/oxagent/oxagent#get-started">source-build instructions</a>. Published downloads also appear on the <a href="https://github.com/oxagent/oxagent/releases">GitHub releases page</a>.</p>
       <div id="release-list" aria-live="polite">
         <div class="loading"><div class="spinner"></div><p>Loading releases…</p></div>
       </div>
@@ -782,11 +782,11 @@ flowchart TB
        FOOTER
        ══════════════════════════════════════════════════════════ -->
   <footer>
-    <a href="https://github.com/davidhaggerty/oxagent">GitHub</a>
-    &middot; <a href="https://github.com/davidhaggerty/oxagent/blob/main/README.md">README</a>
-    &middot; <a href="https://github.com/davidhaggerty/oxagent/blob/main/CONTRIBUTING.md">Contributing</a>
-    &middot; <a href="https://github.com/davidhaggerty/oxagent/blob/main/LICENSE">OxPL-1.1</a>
-    &middot; <a href="https://github.com/davidhaggerty/oxagent/blob/main/SOURCE.md">Source</a>
+    <a href="https://github.com/oxagent/oxagent">GitHub</a>
+    &middot; <a href="https://github.com/oxagent/oxagent/blob/main/README.md">README</a>
+    &middot; <a href="https://github.com/oxagent/oxagent/blob/main/CONTRIBUTING.md">Contributing</a>
+    &middot; <a href="https://github.com/oxagent/oxagent/blob/main/LICENSE">OxPL-1.1</a>
+    &middot; <a href="https://github.com/oxagent/oxagent/blob/main/SOURCE.md">Source</a>
   </footer>
 
   <!-- ══════════════════════════════════════════════════════════
@@ -866,7 +866,7 @@ flowchart TB
     async function refreshFeed(force) {
       const list = document.getElementById('release-list');
       const intro = document.querySelector('#releases p.muted');
-      const owner = 'davidhaggerty';
+      const owner = 'oxagent';
       const repo = 'oxagent';
       const cached = readFeedCache();
       const cacheNote = cached ? `Showing releases cached at ${new Date(cached.fetchedAt).toLocaleTimeString()} — refreshing…` : null;
@@ -900,7 +900,7 @@ flowchart TB
           list.innerHTML = `
             <div class="release-empty">
               <p>${reason}</p>
-              <p>OxAgent installs from source — follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a>, visit the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>, or <a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">retry the feed</a>.</p>
+              <p>OxAgent installs from source — follow the <a href="https://github.com/oxagent/oxagent#get-started">source-build instructions</a>, visit the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>, or <a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">retry the feed</a>.</p>
             </div>`;
           return;
         }
@@ -920,7 +920,7 @@ flowchart TB
           }
           list.innerHTML = `
             <div class="release-empty">
-              <p>The release feed returned an unreadable response. OxAgent installs from source — follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a>, visit the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>, or <a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">retry the feed</a>.</p>
+              <p>The release feed returned an unreadable response. OxAgent installs from source — follow the <a href="https://github.com/oxagent/oxagent#get-started">source-build instructions</a>, visit the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>, or <a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">retry the feed</a>.</p>
             </div>`;
           return;
         }
@@ -930,7 +930,7 @@ flowchart TB
           try { localStorage.removeItem(RELEASE_CACHE_KEY); } catch (err) {}
           list.innerHTML = `
             <div class="release-empty">
-              <p>No releases have been published yet. OxAgent installs from source today — follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a> to get started now.</p>
+              <p>No releases have been published yet. OxAgent installs from source today — follow the <a href="https://github.com/oxagent/oxagent#get-started">source-build instructions</a> to get started now.</p>
             </div>`;
           return;
         }
@@ -949,14 +949,14 @@ flowchart TB
           : 'The release feed could not be reached.';
         list.innerHTML = `
           <div class="release-empty">
-            <p>${reason} OxAgent installs from source — follow the <a href="https://github.com/davidhaggerty/oxagent#get-started">source-build instructions</a>, visit the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>, or <a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">retry the feed</a>.</p>
+            <p>${reason} OxAgent installs from source — follow the <a href="https://github.com/oxagent/oxagent#get-started">source-build instructions</a>, visit the <a href="https://github.com/${owner}/${repo}/releases">GitHub releases page</a>, or <a href="#releases" class="retry-link" onclick="refreshFeed(true); return false;">retry the feed</a>.</p>
           </div>`;
       }
     }
     function startFeed() {
       const list = document.getElementById('release-list');
       const intro = document.querySelector('#releases p.muted');
-      const owner = 'davidhaggerty';
+      const owner = 'oxagent';
       const repo = 'oxagent';
       // Instant content from the cache regardless of scroll position; the
       // network fetch waits until the Releases card nears the viewport so
